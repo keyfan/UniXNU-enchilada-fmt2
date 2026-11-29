@@ -42,10 +42,13 @@ images until this path resolves and builds.
    `../UniXNU-sdm845-common` now carries the CPU topology, PSCI, GICv3, timer,
    TLMM, the GCC/RSC windows, UFS host and PHY, the apps and Adreno SMMUs, the
    GPUCC power domains, and the GPU/GMU nodes with their upstream windows,
-   register names, interrupts and power/IOMMU references (`dts/sdm845.dtsi`).
-   Still missing: the clock and OPP phandles (the draft cannot include
-   `dt-bindings`, so the symbolic clock IDs are comments, and the board code
-   votes the clocks itself), the RPMh/PDC driver, and the SoC-owned XNU patches.
+   register names, interrupts and power/IOMMU references, plus the GPU/GMU OPP
+   tables as raw-cell `opp-table` nodes (`dts/sdm845.dtsi`). `scripts/check-opp-tables.py`
+   keeps those rows in step with the board startup table, because the two live
+   in different repositories. Still missing: the clock phandles (symbolic clock
+   IDs are comments because `dt-bindings` is not on the include path, and the
+   board code votes the clocks itself), the RPMh/PDC driver, and the SoC-owned
+   XNU patches.
 2. **Board DTS.** Must be authored from the format 1 ADT facts
    (`enchilada-facts/`, `scripts/make-enchilada-adt.py`). The GPU wiring now
    arrives from the SoC dtsi; the board file still describes only the reserved
@@ -176,6 +179,20 @@ this host; the Linux runner does it as part of the normal checkout.
 The lock is committed: `status` now shows every feed pinned except `sdm845`,
 which stays `local = "../UniXNU-sdm845-common"` until the SoC layer is published
 as a git feed, hence the "not reproducible: 1 local source(s)" line.
+
+## Measured: the SoC OPP tables
+
+`python scripts/check-opp-tables.py --soc ../UniXNU-sdm845-common` exits 0 and
+prints `ok: 7 gpu rows and 1 gmu rows agree with package/Sdm845Gmu.c (1 higher
+gmu row not used by the cold start)`. The check parses the two `opp-table`
+nodes out of the SoC dtsi and the `gpu_hz`/`gpu_level`/`gmu_hz`/`gmu_level`
+arrays out of `package/Sdm845Gmu.c`, then compares them row by row: the GPU
+tables must be identical apart from the off row, the GMU startup rows must be a
+subset because the cold start boots at 200 MHz while the device tree also
+declares the 400 MHz row the upstream driver later asks for. A drifted level is
+caught, not just a missing row: a copy with 596 MHz at level `0x100` makes the
+script exit 1 with `gpu: 596000000 Hz starts at level 320, the device tree says
+256`.
 
 ## Why this order
 

@@ -95,6 +95,13 @@ jobs:
             ./build/host/$test
           done
 
+      # The SoC layer owns the GPU/GMU OPP rows and the board startup table has to agree with them.
+      # The two live in different repositories, so this cross-check runs before the network steps.
+      - name: Check the SoC OPP tables against the board startup table
+        working-directory: device
+        run: |
+          python scripts/check-opp-tables.py --soc ../UniXNU-sdm845-common
+
       - name: Resolve feeds, components and patches
         working-directory: device
         run: |
