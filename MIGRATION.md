@@ -64,8 +64,10 @@ images until this path resolves and builds.
    (`package/Sdm845Rsc.c` writes a TCS command the way the driver's version-2.7
    table says to) and it has its first caller, `package/Sdm845Rpmpd.c`, which
    votes a CX corner through it — see "The RSC transport" and "The power-domain
-   vote". The address a vote carries is a cmd-db value the bootloader fills, so
-   nothing calls the voter until a payload can read cmd-db on the device. Still
+   vote". The address a vote carries is a cmd-db value the bootloader fills, and
+   `package/Sdm845CmdDb.c` now reads that table the way the driver does — see "The
+   command DB" — but nothing calls the reader yet, so the voter still has no
+   traffic. Still
    missing: the RPMh/PDC driver (the providers are described, nothing programs
    them), the UFS PHY's two gates are spelled but nothing votes them yet, and the
    SoC-owned XNU patches.
@@ -251,7 +253,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: twenty-seven checks, `all-checks True`, and a fifteen-step
+Measured on this host: twenty-eight checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -365,7 +367,7 @@ added are the `&rpmhcc`/`&gcc`/`&gpucc`/`&dispcc`/`&dsi0_phy` parents; the four
 PM8998 rails added the `&rsc` overlay and the `&vreg_*` supplies.
 
 `python scripts/check-dts-structure.py` exits 0 and prints `ok: 2 device trees,
-1029 lines, brackets and statements balanced`. It is the gate that replaces the
+1041 lines, brackets and statements balanced`. It is the gate that replaces the
 throwaway line filter this draft used earlier: a property value may span lines
 (`<0x0 0x01d84000 0x0 0x2500>`, the 103-byte panel command list), so the
 scanner accumulates text until a `;` with no `<`, `(` or `[` left open, tracks
@@ -914,13 +916,81 @@ tree's `opp-430000000` renamed `opp-431000000`. The checker scans only the
 `mdp_opp_table` block for the rate rows: a file-wide regex also reads the five
 `dsi_opp_table` rows and then reports nine of them as extra.
 
-Nothing calls the voter yet. `Sdm845DisplayBringUp` writes the DISPCC 200 MHz
-configuration directly and has no cmd-db reader, so a corner vote there would be a
-write to an address it cannot know before the payload has parsed cmd-db on the
-device. The transport, the voter and the shape are tested; the missing piece is a
-cmd-db read, and `scripts/check-rpmpd-vote.py` keeps the shape honest until then.
+Nothing calls the voter yet, because the address it must carry is a firmware value
+(see `## The command DB`).
 The GPU path is unaffected: its cold-start votes go through the GMU's own RSCC
 window at `0x506a000 + 0x23000`, which is a different block entirely.
+
+## The command DB
+
+A vote's address is not in the device tree. `rpmhpd.c` obtains it with
+`pd->addr = cmd_db_read_addr(pd->res_name)`, and SDM845's CX domain is declared
+`static struct rpmhpd cx_w_mx_parent = { .pd = { .name = "cx" }, .peer = &cx_ao_w_mx_parent, .parent = &mx.pd, .res_name = "cx.lvl", };`, so
+the identifier a vote needs is `"cx.lvl"`. The tree's own `qcom,cmd-db` node
+cannot supply the address either: on this device it reads
+
+    qcom,cmd-db@861e0000 {
+        compatible = "qcom,cmd-db";
+        reg = <0xc3f000c 0x8>;
+    };
+
+`/soc` declares `#address-cells = <1>` and `#size-cells = <1>`, so that is one
+address and an eight-byte length — the header alone is 144 bytes. The node name's
+`0x861e0000` falls inside the board's `removed_region` (`0x85fc0000 + 0x4b40000`,
+declared in `dts/enchilada.dts`), so the table lives in memory the vendor kernel
+hides from itself and the bootloader hands over the base and size. Nothing else in
+the FDT names `0x861e0000`.
+
+`drivers/soc/qcom/cmd-db.c` (v6.6) is therefore not an RPMh round trip:
+`cmd_db_dev_probe()` looks the region up as reserved memory and `memremap()`s it.
+The layout is `struct entry_header { u8 id[8]; __le32 priority[2]; __le32 addr;
+__le16 len; __le16 offset; }` (24 bytes), `struct rsc_hdr { __le16 slv_id,
+header_offset, data_offset, cnt, version; __le16 reserved[3]; }` (16 bytes), and
+`struct cmd_db_header { __le32 version; u8 magic[4]; struct rsc_hdr header[8];
+__le32 checksum; __le32 reserved; u8 data[]; }` (144 bytes) with
+`CMD_DB_MAGIC[] = { 0xdb, 0x30, 0x03, 0x0c }` and `MAX_SLV_ID 8`. A query is
+`strncpy`'d into an 8-byte buffer and compared over all eight bytes, which is why
+`package/Sdm845CmdDb.c` refuses a query longer than eight rather than truncating
+it: `"cxlvl"` and `"cx.lvl"` pad to the same bytes, and two keys that alias would
+be worse than a refusal.
+
+The reader takes the window as a parameter — `base`, `size`, a one-callback
+`Sdm845CmdDbIo` — and never hard-codes an address, because the address is data the
+payload receives, not a constant the port can claim. `Sdm845CmdDbAttach()` walks
+the slave headers until the terminator, `Sdm845CmdDbLookup()` matches an eight-byte
+key and reports the command address, `Sdm845CmdDbLookupAddress()` treats a stored
+zero as `IdNotFound`, and `Sdm845CmdDbReadAux()` copies the per-command payload
+from `data_offset` past the 144-byte header. Checksum verification, a write path
+and the `strncpy` aliasing are the three deliberate omissions, all recorded in the
+header comment.
+
+`package/test_sdm845cmddb.c` builds a table byte for byte in a 4 KiB region at
+`0x861e0000`: slave 0 is BCM (id 5) with `"cx.lvl"` → `0x00012C00` and
+`"ebi.lvl"` → `0x00013C00`, slave 1 is VRM (id 4) with `"ldoa14"` → `0x0002C100`
+and four auxiliary bytes, slave 2 is zeroed as the terminator. It then checks the
+attach counts, three hits, the auxiliary copy, nine misses (`"cx"`, `"cxlvl"`,
+`"CX.LVL"`, `"ldoa140"`, a nine-character key, an empty key, null arguments), a
+region shorter than a header, a zero-length region, a slave id past `MAX_SLV_ID`, a
+wrong magic, an auxiliary offset past the window, a stored zero address, four I/O
+failures inside the walk, and every status name.
+
+`python scripts/check-cmddb.py` exits 0 with `ok: package/Sdm845CmdDb.h's magic
+db 30 03 0c, 144-byte header, 24-byte entries and 8 slaves are
+drivers/soc/qcom/cmd-db.c's, the table is a caller-supplied window (the live FDT's
+qcom,cmd-db@861e0000 sits inside the board's removed@85fc0000 carve-out), and
+nothing in the module hard-codes a base`. Thirteen mutations under
+`work/tmp/cmddb_negatives.py` exit 1: the magic's last byte, the entry size, the
+slave-header size, the header size, the slave count, the slave shift, the minimum
+region (removed), an invented base literal in the module, the read-path guard
+replaced by `if (0)`, the header comment's "bootloader" reworded, the carve-out
+shrunk so the table falls outside it, the node-address sentence removed, and
+`"ldoa14"` renamed. Two prove the checker rather than the module: a `range_ok(`
+call moved out of the read path no longer satisfies the guard rule, and a bare
+string no longer satisfies the test's entry rule.
+
+Nothing calls the reader yet either. Calling it needs a payload that can read the
+region the bootloader advertises, and the next slice of work is to hand its result
+to `Sdm845RpmpdInit()` and let `Sdm845DisplayBringUp` ask for a corner.
 
 ## IOMMU cells
 

@@ -68,6 +68,15 @@
 			reg = <0x0 0x85e00000 0x0 0x100000>;
 			no-map;
 		};
+		/*
+		 * [LOCAL] The command DB lives inside this window.  The live FDT's
+		 * /soc/qcom,cmd-db@861e0000 node is named after 0x861e0000, which
+		 * falls inside 0x85fc0000 + 0x4b40000 -- the vendor kernel hides the
+		 * whole window from itself.  Its reg (<0xc3f000c 0x8>) is eight
+		 * bytes, far too small to be a table whose header alone is 144, so
+		 * the port takes the base and length as firmware data at run time:
+		 * see package/Sdm845CmdDb.c.
+		 */
 		removed_region: removed@85fc0000 {
 			reg = <0x0 0x85fc0000 0x0 0x4b40000>;
 			no-map;
