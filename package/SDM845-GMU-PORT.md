@@ -186,10 +186,17 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       word back, plans no blocks, and needs neither of the a650's icache and dummy windows.
       `scripts/check-gmu-firmware.py` holds the file's form and the loader's path together; the real image
       is driven through `package/test_sdm845gmu.c`.
-- [ ] The two remaining legacy differences, both recorded in `MIGRATION.md`: `GMU_OOB_GPU_SET` uses bits
-      16/24 on a legacy GMU (`a6xx_gmu.c:307`) where `Sdm845GmuPowerGx` uses 30/31, and upstream calls
-      `a6xx_gmu_gfx_rail_on` and, below the SPTP idle level, `a6xx_sptprac_enable` between the reset release
-      and the HFI start (`a6xx_gmu.c:818-829`).
+- [x] The legacy boot tail, run in phase 6 between the firmware's release and the HFI start, in upstream's
+      order (`a6xx_gmu.c:818-829`): `a6xx_gmu_gfx_rail_on` clears `BOOT_SLUMBER_OPTION` (`0x23f8`), splits
+      the highest level's arc vote into `GX_VOTE_IDX` (`0x23f9`, low byte) and `MX_VOTE_IDX` (`0x23fa`,
+      next byte) and waits for the boot-slumber answer on 22/30; then `a6xx_sptprac_enable` writes
+      `0x00778000` to `GMU_GX_SPTPRAC_POWER_CONTROL` (`0x81`) and waits for `(SPTPRAC_PWR_CLK_STATUS & 0x38) ==
+      0x28`. That mask is `GMU_UP_POWER_STATE | SPTPRAC_GDSC_POWER_ON`; the two GX headswitch bits (`0xc0`)
+      come down with the `GMU_OOB_GPU_SET` answer instead, which is why a warmed-up domain still reads
+      `0xc0 | 0x28`. A SPTPRAC timeout is logged and carried on from, as upstream does, with the raw word
+      left in `Sdm845GmuResult.sptprac_status`; the test runs that case with a fake that never reports ready.
+      `Sdm845GmuPowerGx` now picks 16/24 on a legacy device and 30/31 on a newer one
+      (`a6xx_gmu.c:259-293`, `:307`), and the device carries the legacy flag the load recorded.
 - [ ] Build the tree and the payload on Linux CI (the local Windows host has no dtc, no XNU build
       records and no Linux toolchain; `unixnu tree` itself now runs here through the junction fallback).
 

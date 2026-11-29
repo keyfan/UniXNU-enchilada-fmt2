@@ -154,7 +154,12 @@ def check_loader_path(blob_bytes):
     for needle, label in (
             ('GMU_CM3_ITCM_START + (uint32_t)(at / 4)', 'bulk copy into GMU_CM3_ITCM_START'),
             ('c->firmware_bytes > 0x8000', 'size refusal at 0x8000'),
-            ('if (!c->legacy &&', 'a650 geometry gate that a legacy image skips')):
+            ('if (!c->legacy &&', 'a650 geometry gate that a legacy image skips'),
+            ('if (c->legacy) {', 'legacy boot tail'),
+            ('OOB_GPU_SET_REQUEST_LEGACY', 'legacy out-of-band request bits'),
+            ('SPTPRAC_POWER_ON', 'SPTPRAC power-on step'),
+            ('if (status == Sdm845GmuTimeout) status = Sdm845GmuSuccess;',
+             'rule that a SPTPRAC timeout does not fail the boot')):
         if needle not in loader:
             fail(f'{LOADER.name}: no {label}')
 
@@ -167,6 +172,10 @@ def check_loader_path(blob_bytes):
         fail(f'{LOADER_TEST.name}: does not pin the first word of the real image ({FIRST_WORDS[0]:#010x})')
     if 'result.blocks == 0' not in test:
         fail(f'{LOADER_TEST.name}: does not assert the legacy load plans no blocks')
+    if 'expect_power_gx_legacy' not in test:
+        fail(f'{LOADER_TEST.name}: does not drive the legacy out-of-band pair through PowerGx')
+    if 'fake.sptprac_never_ready = 1;' not in test:
+        fail(f'{LOADER_TEST.name}: does not run the SPTPRAC-timeout case the tail has to swallow')
 
 
 def main():

@@ -11,7 +11,12 @@ request and the startup tables built from the command DB. The image is loaded th
 one: `Sdm845GmuConfig.legacy` (set by `Sdm845GmuBoardConfigInit`) selects the legacy branch
 (`a6xx_gmu.c:1640`, `:704`), which copies all 32 KiB into `GMU_CM3_ITCM_START` — the file continues
 into DTCM — and reads every word back, instead of planning `{addr, size, type, value}` blocks across
-four regions the way the a650 family does. `SDM845-GMU-PORT.md` lists every difference,
+four regions the way the a650 family does. After the release the same legacy path runs upstream's boot
+tail (`a6xx_gmu.c:818-829`): the rail request that clears `BOOT_SLUMBER_OPTION`, splits the highest
+level's arc vote into `GX_VOTE_IDX` and `MX_VOTE_IDX` and waits for the 22/30 answer, then SPTPRAC's
+`0x778000` and its `0x38 == 0x28` mask, whose timeout upstream logs and carries on from — the raw word
+stays in `Sdm845GmuResult.sptprac_status`. `Sdm845GmuPowerGx` then asks `GMU_OOB_GPU_SET` on 16/24,
+because the device the load filled in says this GMU is legacy. `SDM845-GMU-PORT.md` lists every difference,
 what the caller must supply, and what is still missing before a device boot.
 
 `Sdm845Gcc.c` / `Sdm845Gcc.h` vote the GCC half: `gcc_gpu_gpll0_clk_src` and
@@ -171,7 +176,9 @@ Host tests (they build and run on any host, no device needed):
 
 - `test_sdm845gmu.c`, with the documented transport double in `test_sdm845gmu_hfi.c`: the load-and-start
   phases 1-8, the a630 bulk copy of the real 32 KiB `Sdm845GmuFirmwareImage` (first word `0x00043f80`,
-  `blocks == 0`, the file's own zero at the DTCM version word selecting `0xbabeface`), then the cold
+  `blocks == 0`, the file's own zero at the DTCM version word selecting `0xbabeface`), the legacy boot
+  tail (the boot-slumber answer, SPTPRAC ready while the GX headswitch bits stay up, and a GMU that never
+  reports SPTPRAC ready still reaching phase 8), then the cold
   start's 4/3/14/10 startup messages, the frequency vote and the GX power
   request, against a fake GMU/RSCC/PDC register file. The HFI peer stands in for the GMU firmware
   because `AdrenoHfi.c` is little-endian AArch64 only; the kit's `test_hfi.c` and `test_startup.c`

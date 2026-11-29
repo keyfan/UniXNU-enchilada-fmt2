@@ -34,6 +34,7 @@ enum {
     CM3_ITCM_START = 0x0c00, CM3_DTCM_START = 0x1c00,
     GMU_ICACHE_CONFIG = 0x4c00, GMU_DCACHE_CONFIG = 0x4c01, GMU_SYS_BUS_CONFIG = 0x4c0f,
     GMU_CM3_SYSRESET = 0x5000, GMU_CM3_BOOT_CONFIG = 0x5001, GMU_CM3_FW_INIT_RESULT = 0x501c, GMU_CM3_CFG = 0x502d,
+    GMU_GX_SPTPRAC_POWER_CONTROL = 0x81, GMU_BOOT_SLUMBER_OPTION = 0x23f8, GMU_GX_VOTE_IDX = 0x23f9, GMU_MX_VOTE_IDX = 0x23fa,
     GMU_SPTPRAC_PWR_CLK_STATUS = 0x50d0,
     GMU_PWR_COL_INTER_FRAME_CTRL = 0x50c0, GMU_RPMH_CTRL = 0x50e8, GMU_CX_FAL_INTF = 0x50f0,
     GMU_CX_FALNEXT_INTF = 0x50f1, GMU_PWR_COL_CP_MSG = 0x5100, GMU_PWR_COL_CP_RESP = 0x5101,
@@ -53,8 +54,16 @@ enum {
 #define CM3_FATAL_BIT (1u << 23)     /* A6XX_HFI_IRQ_MASK's CM3_FAULT */
 #define RPMH_VOTES 0x00000f11u
 #define GX_OFF_BITS 0xc0u            /* GX_HM_GDSC_POWER_OFF | GX_HM_CLK_OFF, a6xx_gmu_gx_is_on */
+#define SPTPRAC_READY 0x28u          /* GMU_UP_POWER_STATE | SPTPRAC_GDSC_POWER_ON, a6xx_sptprac_enable's mask */
+#define SPTPRAC_POWER_ON 0x00778000u /* what the enable step writes */
 #define OOB_GPU_SET_ACK 31u          /* GMU2HOST_INTR_INFO's OOB_GPU_SET answer, a6xx_gmu_wait_for_ack */
 #define OOB_GPU_SET_REQUEST 30u      /* HOST2GMU_INTR_SET's GMU_OOB_GPU_SET request */
+/* a6xx_gmu_oob_bits: a legacy GMU answers the same request on 16/24 and the boot slumber request on 22/30 (a6xx_gmu.c:259),
+ * which is the pair this chip uses. */
+#define OOB_GPU_SET_ACK_LEGACY 24u
+#define OOB_GPU_SET_REQUEST_LEGACY 16u
+#define OOB_BOOT_SLUMBER_ACK 30u
+#define OOB_BOOT_SLUMBER_REQUEST 22u
 
 #define ICACHE_IOVA 0x4000u
 #define DUMMY_IOVA 0x60000000u
@@ -74,6 +83,8 @@ typedef struct {
     unsigned write_budget;                 /* zero: unlimited; else writes fail once this many have succeeded */
     unsigned oob_never_ack;                /* GMU_OOB_GPU_SET gets no answer: PowerGx's 100-poll timeout */
     unsigned gx_never_on;                  /* the GX domain stays off after the OOB request: StateMismatch */
+    unsigned boot_slumber_never_ack;       /* the legacy boot tail's GMU_OOB_BOOT_SLUMBER goes unanswered */
+    unsigned sptprac_never_ready;          /* SPTPRAC never reports ready: upstream logs it and carries on */
 } Fake;
 
 static Fake fake;
@@ -143,12 +154,25 @@ static int fake_write(void *cookie, unsigned window, size_t offset, uint32_t val
         f->core[dword] = value;
     } else if (dword == GMU_HOST2GMU_INTR_SET) {
         f->core[dword] = value;
-        /* The GMU firmware answers GMU_OOB_GPU_SET and turns GX on; a board whose GX never comes up leaves SPTPRAC's
-         * off bits set, which is what a6xx_gmu_gx_is_on reads. */
+        /* The GMU firmware answers the out-of-band requests it is given. A legacy GMU answers GMU_OOB_GPU_SET on bit 24
+         * (request 16) and the boot slumber on bit 30 (request 22); the newer one answers GPU_SET on bit 31 (request 30).
+         * The GX headswitch and clocks come up only with a GPU_SET answer, which is why SPTPRAC's enable step leaves
+         * GX_HM_GDSC_POWER_OFF and GX_HM_CLK_OFF set: those are the bits a6xx_gmu_gx_is_on reads. */
+        if ((value & (1u << OOB_GPU_SET_REQUEST_LEGACY)) && !f->oob_never_ack) {
+            f->core[GMU_GMU2HOST_INTR_INFO] |= 1u << OOB_GPU_SET_ACK_LEGACY;
+            if (!f->gx_never_on) f->core[GMU_SPTPRAC_PWR_CLK_STATUS] &= ~GX_OFF_BITS;
+        }
+        if ((value & (1u << OOB_BOOT_SLUMBER_REQUEST)) && !f->boot_slumber_never_ack)
+            f->core[GMU_GMU2HOST_INTR_INFO] |= 1u << OOB_BOOT_SLUMBER_ACK;
         if ((value & (1u << OOB_GPU_SET_REQUEST)) && !f->oob_never_ack) {
             f->core[GMU_GMU2HOST_INTR_INFO] |= 1u << OOB_GPU_SET_ACK;
-            if (!f->gx_never_on) f->core[GMU_SPTPRAC_PWR_CLK_STATUS] = 0;
+            if (!f->gx_never_on) f->core[GMU_SPTPRAC_PWR_CLK_STATUS] &= ~GX_OFF_BITS;
         }
+    } else if (dword == GMU_GX_SPTPRAC_POWER_CONTROL) {
+        f->core[dword] = value;
+        /* a6xx_sptprac_enable's 0x778000 brings up GMU_UP_POWER_STATE and the SPTPRAC domain; the GX headswitch is not part
+         * of it, so the off bits stay set until the GPU_SET answer above. */
+        if (value == SPTPRAC_POWER_ON && !f->sptprac_never_ready) f->core[GMU_SPTPRAC_PWR_CLK_STATUS] |= SPTPRAC_READY;
     } else {
         f->core[dword] = value;
     }
@@ -404,10 +428,28 @@ static void expect_legacy_image(void)
     assert(result.firmware_init_result == 0xbabefaceu && result.hfi_status == 1);
     assert(fake.legacy_ready == 1 && fake.modern_ready == 0);
     assert(result.firmware_ready_observed && result.hfi_ready_observed);
+    /* The legacy tail between the release and the HFI start: the rail request (boot slumber option cleared, the arc vote
+     * split into the GX and MX indices, the 22/30 handshake) and SPTPRAC's 0x778000, whose 0x38 mask reports ready while
+     * the GX headswitch bits stay set until the GPU_SET answer. */
+    assert(result.gx_rail_observed == 1 && result.boot_vote == 0u);
+    assert(fake.core[GMU_BOOT_SLUMBER_OPTION] == 0u && fake.core[GMU_GX_VOTE_IDX] == 0u && fake.core[GMU_MX_VOTE_IDX] == 0u);
+    assert(result.boot_info & (1u << OOB_BOOT_SLUMBER_ACK));
+    assert(result.sptprac_observed == 1 && result.sptprac_status == (GX_OFF_BITS | SPTPRAC_READY));
+    assert(fake.core[GMU_GX_SPTPRAC_POWER_CONTROL] == SPTPRAC_POWER_ON);
     /* An image over 0x8000 is refused before anything is written (upstream: "GMU firmware is bigger than ..."). */
     config.firmware_bytes = 0x8004;
     Sdm845GmuDevice second = new_device();
     assert(Sdm845GmuLoadAndStartHfi(&second, &config, &result) == Sdm845GmuFirmware);
+    /* A GMU that never reports SPTPRAC ready must not fail the boot: upstream logs the timeout and goes on to ask for the
+     * HFI queues, and the status word is what tells a caller the domain did not come up. */
+    reset_fake();
+    fake.sptprac_never_ready = 1;
+    config.firmware_bytes = Sdm845GmuFirmwareImageSize;
+    Sdm845GmuDevice slow = new_device();
+    assert(Sdm845GmuLoadAndStartHfi(&slow, &config, &result) == Sdm845GmuSuccess);
+    assert(result.phase == 8 && result.sptprac_observed == 0 && result.sptprac_status == GX_OFF_BITS);
+    assert(result.hfi_ready_observed == 1);
+    fake.sptprac_never_ready = 0;
     /* The real image through the whole cold start: the HFI startup messages are the chip's own (4, 3, 14, 10). */
     reset_fake();
     Sdm845GmuDevice third = new_device();
@@ -416,6 +458,10 @@ static void expect_legacy_image(void)
     Sdm845GmuStartupResult startup_result;
     assert(Sdm845GmuColdStart(&third, &config, &startup, &startup_limits, &startup_result) == Sdm845GmuSuccess);
     assert(startup_result.load.blocks == 0 && startup_result.load.phase == 8);
+    /* The cold start hands the rail request the highest level's arc vote (the test table's last GPU row votes 64). */
+    assert(startup_result.load.boot_vote == 64u);
+    assert(fake.core[GMU_GX_VOTE_IDX] == 64u && fake.core[GMU_MX_VOTE_IDX] == 0u);
+    assert(startup_result.load.gx_rail_observed == 1 && startup_result.load.sptprac_observed == 1);
     assert(TestHfiIds[0] == 4 && TestHfiIds[1] == 3 && TestHfiIds[2] == 14 && TestHfiIds[3] == 10);
 }
 
@@ -691,13 +737,44 @@ static void expect_power_gx(unsigned kind)
         assert(Sdm845GmuPowerGx(&fresh, 3, &gx) == Sdm845GmuStateMismatch);
     } else if (kind == 1) {
         assert(Sdm845GmuPowerGx(&device, 5, &gx) == Sdm845GmuTimeout);
-        assert(gx.vote_status == AdrenoHfiSuccess && gx.oob_polls == 101 && gx.gx_on == 0);
+        assert(gx.vote_status == AdrenoHfiSuccess && gx.oob_polls == 100 && gx.gx_on == 0);
         assert(gx.gx_after == GX_OFF_BITS && !(fake.core[GMU_GMU2HOST_INTR_INFO] & (1u << OOB_GPU_SET_ACK)));
     } else {
         assert(Sdm845GmuPowerGx(&device, 5, &gx) == Sdm845GmuStateMismatch);
         assert(gx.vote_status == AdrenoHfiSuccess && gx.oob_polls == 1 && gx.gx_on == 0);
         assert(gx.gx_after == GX_OFF_BITS);
     }
+}
+
+/* The chip's own out-of-band pair. A legacy GMU answers GMU_OOB_GPU_SET on 16/24 (a6xx_gmu.c:259-293), so the PowerGx
+ * that follows a legacy cold start must ask on 16 and wait for 24; the newer 30/31 pair would stay unanswered here, which
+ * is exactly the difference that made a board built from the SM8550 kit hang on this chip. The cold start has already
+ * taken SPTPRAC up, so what the GPU_SET answer clears is the GX headswitch and clock bits. */
+static void expect_power_gx_legacy(void)
+{
+    reset_fake();
+    Sdm845GmuDevice device = new_device();
+    Sdm845GmuConfig config = legacy_config();
+    AdrenoHfiStartupConfig startup = new_startup();
+    Sdm845GmuStartupResult started;
+    Sdm845GmuGxResult gx;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    assert(device.legacy == 1);
+    assert(Sdm845GmuPowerGx(&device, 4, &gx) == Sdm845GmuSuccess);
+    assert(gx.vote_status == AdrenoHfiSuccess && gx.gx_on == 1);
+    assert(gx.gx_before == (GX_OFF_BITS | SPTPRAC_READY) && gx.gx_after == SPTPRAC_READY);
+    assert(gx.oob_polls == 1 && (gx.oob_info & (1u << OOB_GPU_SET_ACK_LEGACY)));
+    assert(fake.core[GMU_HOST2GMU_INTR_SET] == (1u << OOB_GPU_SET_REQUEST_LEGACY));
+    /* The answer was cleared again, and the newer pair's bit never rose: nothing answered on 31. */
+    assert(!(fake.core[GMU_GMU2HOST_INTR_INFO] & (1u << OOB_GPU_SET_ACK_LEGACY)));
+    assert(!(fake.core[GMU_GMU2HOST_INTR_INFO] & (1u << OOB_GPU_SET_ACK)));
+    /* The same wait must still time out rather than pass when the firmware never answers. */
+    reset_fake();
+    fake.oob_never_ack = 1;
+    Sdm845GmuDevice again = new_device();
+    assert(Sdm845GmuColdStart(&again, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    assert(Sdm845GmuPowerGx(&again, 4, &gx) == Sdm845GmuTimeout);
+    assert(gx.oob_polls == 100 && gx.gx_on == 0 && gx.gx_after == (GX_OFF_BITS | SPTPRAC_READY));
 }
 
 int main(void)
@@ -718,6 +795,7 @@ int main(void)
     expect_cold_start_argument();
     expect_set_freq();
     expect_power_gx(0); expect_power_gx(1); expect_power_gx(2);
+    expect_power_gx_legacy();
     puts("sdm845-gmu: load-and-start phases 1-8, the a630 bulk copy of the real image, the 4/3/14/10 cold start, and the "
          "frequency and GX votes passed");
     return 0;

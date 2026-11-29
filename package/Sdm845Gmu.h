@@ -11,6 +11,10 @@
  *   - chip id 0x06030001 (a630) instead of 0x06050002 (a650);
  *   - the RSC sequencer microcode is the a630 image (0xa7a506a0 ... 0x0020e8a8) instead of the a650 image;
  *   - the caller passes the SDM845 windows: GMU core 0x0506a000+0x30000 (RSCC at +0x23000), PDC 0x0b280000+0x10000.
+ *   - the a630 is legacy (a6xx_gmu.c:1640), so the image is copied into ITCM instead of planned from records, and the
+ *     boot tail of a6xx_gmu_fw_start runs between the reset release and the HFI start (a6xx_gmu.c:814-833): the GX rail
+ *     request carrying the highest level's arc vote and the boot-slumber OOB handshake, then SPTPRAC. A legacy GMU also
+ *     answers GMU_OOB_GPU_SET on bits 16/24 rather than 30/31 (a6xx_gmu.c:307).
  * No clock, power, SMMU or GX action happens here: the caller has CX on, the GMU clocks running and the GMU's own
  * SMMU context mapping the four memory regions. Host-tested by package/test_sdm845gmu.c (phases 1-8, ten refusal, fault,
  * timeout and mismatch controls; the HFI transport is a documented host double in package/test_sdm845gmu_hfi.c because
@@ -61,6 +65,10 @@ typedef struct {
     Sdm845GmuIo io; Sdm845GmuServices services; AdrenoHfi hfi;
     uint32_t poisoned, boot_attempted;
     AdrenoHfiStartup startup;
+    /* What the load learned and a later PowerGx still needs without a config in hand: whether the GMU answers the legacy
+     * out-of-band bits (16/24) or the newer pair (30/31), and the arc vote the legacy boot tail sends. */
+    unsigned legacy;
+    uint32_t boot_vote;
 } Sdm845GmuDevice;
 typedef struct {
     uint32_t phase, write_attempts, read_attempts, poll_reads;
@@ -69,6 +77,10 @@ typedef struct {
     uint32_t firmware_ready_observed, hfi_ready_observed;
     uint32_t ao_fault_status, cm3_fault_status;
     uint32_t resources_must_retain;
+    /* The legacy tail between the reset release and the HFI start: the vote the GX rail request carried, the boot
+     * slumber answer, and the SPTPRAC status the enable step polled. */
+    uint32_t boot_vote, boot_info, sptprac_status;
+    uint32_t gx_rail_observed, sptprac_observed;
 } Sdm845GmuResult;
 /* The RSC setup, firmware load and GMU release up to the HFI queues' readiness. One attempt per device; any failure after
  * the first write puts the GMU back in reset and poisons the device. */
@@ -89,9 +101,10 @@ Sdm845GmuStatus Sdm845GmuColdStart(Sdm845GmuDevice *, const Sdm845GmuConfig *, c
     const Sdm845GmuStartupLimits *, Sdm845GmuStartupResult *);
 /* After a complete cold start: GX power through the GMU, as Linux brings it up. a6xx_gmu_set_initial_freq ->
  * a6xx_hfi_set_freq sends GX_BW_PERF_VOTE {ack_type 1 (blocking), perf_index, bandwidth 0}; hw_init's
- * a6xx_gmu_set_oob(GMU_OOB_GPU_SET) sets HOST2GMU bit 30 and waits for GMU2HOST bit 31 (100 us apart, 10 ms), then clears it.
- * GX is on when SPTPRAC_PWR_CLK_STATUS shows neither GX_HM_GDSC_POWER_OFF (bit 6) nor GX_HM_CLK_OFF (bit 7)
- * (a6xx_gmu_gx_is_on). perf_index 1..7 picks the GPU level of Sdm845GmuBuildStartup's table (257 to 710 MHz). */
+ * a6xx_gmu_set_oob(GMU_OOB_GPU_SET) sets HOST2GMU bit 16 and waits for GMU2HOST bit 24 on a legacy GMU, or 30 and 31 on a
+ * newer one (100 us apart, 10 ms), then clears it. GX is on when SPTPRAC_PWR_CLK_STATUS shows neither GX_HM_GDSC_POWER_OFF
+ * (bit 6) nor GX_HM_CLK_OFF (bit 7) (a6xx_gmu_gx_is_on). perf_index 1..7 picks the GPU level of Sdm845GmuBuildStartup's
+ * table (257 to 710 MHz). */
 typedef struct {
     uint32_t vote_status, vote_error, oob_polls, oob_info, gx_before, gx_after;
     uint32_t gx_on;

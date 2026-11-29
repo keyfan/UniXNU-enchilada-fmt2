@@ -689,17 +689,36 @@ it pins the first two words and the last one, that the copy stops at the end of 
 version word is the file's own zero, that the release posts `0xbabeface`, that `HFI_CTRL_STATUS & 1`
 sets, and that the full cold start still sends the chip's messages 4, 3, 14 and 10. The legacy config
 deliberately uses an icache and a dummy window that are *not* the a650's, so the check that a legacy
-image ignores their geometry is a real one. Five mutations of the loader and the test's pins are
-caught by `work/tmp/legacy_loader_negatives.py`, and `scripts/check-gmu-firmware.py` now also holds
-the file's form and the loader's path together: it fails if the image stops looking like the bulk-copy
-image (first words), if the copy leaves `GMU_CM3_ITCM_START`, if the `0x8000` refusal goes, if the
-board stops declaring the image legacy, or if the test stops pinning the first word or `blocks == 0`.
+image ignores their geometry is a real one. `work/tmp/legacy_loader_negatives.py` catches ten mutations
+of the loader, the tail and the test's pins, and `scripts/check-gmu-firmware.py` now also holds the
+file's form and the loader's path together: it
+fails if the image stops looking like the bulk-copy image (first words), if the copy leaves
+`GMU_CM3_ITCM_START`, if the `0x8000` refusal goes, if the board stops declaring the image legacy, or if
+the test stops pinning the first word or `blocks == 0`.
 
-Two legacy differences are still open and are the next step, not a defect in this one: upstream uses
-`GMU_OOB_GPU_SET` bits 16/24 rather than 30/31 for a legacy GMU (`a6xx_gmu.c:307`), and between the
-reset release and the HFI start it calls `a6xx_gmu_gfx_rail_on` and, when the idle level is below SPTP,
-`a6xx_sptprac_enable` (`a6xx_gmu.c:818-829`); the board's `Sdm845GmuPowerGx` currently uses the newer
-bits and no rail step.
+The legacy boot tail is in the same loader now, in phase 6 where the firmware is released and before the
+queues are asked for in phase 7, in upstream's order (`a6xx_gmu.c:818-829`):
+
+* **The rail request.** `a6xx_gmu_gfx_rail_on` (`:403-418`) clears `REG_A6XX_GMU_BOOT_SLUMBER_OPTION`
+  (offset `0x23f8`), writes the highest level's arc vote into `REG_A6XX_GMU_GX_VOTE_IDX` (`0x23f9`,
+  low byte) and `REG_A6XX_GMU_MX_VOTE_IDX` (`0x23fa`, next byte), then waits for the boot-slumber answer
+  on request 22 / ack 30. The vote is `gx_arc_votes[nr_gpu_freqs - 1]`, which here is the last row of
+  `AdrenoHfiStartupConfig.gpu`; `Sdm845GmuColdStart` copies it into the device before the load because a
+  later `PowerGx` has no config in hand.
+* **SPTPRAC.** `a6xx_sptprac_enable` (`:359-378`) returns immediately on a non-legacy GMU, otherwise
+  writes `0x00778000` to `REG_A6XX_GMU_GX_SPTPRAC_POWER_CONTROL` (offset `0x81`) and waits for
+  `REG_A6XX_GMU_SPTPRAC_PWR_CLK_STATUS` (offset `0x50d0`) to show `(value & 0x38) == 0x28`, that is
+  `GMU_UP_POWER_STATE | SPTPRAC_GDSC_POWER_ON`. The two GX headswitch bits (`0xc0`) are *not* part of
+  that mask: they come down with the answer to `GMU_OOB_GPU_SET`, which is why the board's `gx_before`
+  after a cold start is `0xc0 | 0x28` rather than zero.
+* **A SPTPRAC timeout is not a boot failure.** Upstream logs it and carries on to the HFI start; the
+  board does the same and keeps the raw status word in `Sdm845GmuResult.sptprac_status` so a caller can
+  tell that the domain never reported ready. The test runs exactly that case: with the fake pinned never
+  ready, the load still reaches phase 8 with `sptprac_observed == 0`.
+* **The out-of-band pair follows the device.** `Sdm845GmuLoadAndStartHfi` records `c->legacy` on the
+  device, and `Sdm845GmuPowerGx` picks `GMU_OOB_GPU_SET`'s legacy 16/24 or the newer 30/31 from it
+  (`a6xx_gmu.c:259-293`, `:307`). A legacy GMU never answers 30, so asking on the newer pair is a
+  timeout, which one of the negative controls reproduces by dropping the branch.
 
 ## The attach join
 

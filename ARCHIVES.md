@@ -99,7 +99,13 @@ family legacy, and the legacy branch copies the whole file into
 `GMU_CM3_ITCM_START` word by word (the 32 KiB runs on into DTCM) instead of
 walking block records. `Sdm845GmuConfig.legacy` is set by
 `Sdm845GmuBoardConfigInit`, the archive's loader honours it, and a legacy image
-needs neither of the a650's icache and dummy windows.
+needs neither of the a650's icache and dummy windows. The same loader runs the
+legacy boot tail between the firmware's release and the HFI start: the rail
+request (boot-slumber option cleared, the highest level's arc vote split into
+the GX and MX indices, the 22/30 handshake), then SPTPRAC's `0x778000` with its
+`0x38 == 0x28` mask, whose timeout is logged and carried on from rather than
+treated as a boot failure. `Sdm845GmuPowerGx` takes its `GMU_OOB_GPU_SET` bits
+from the device the load filled in, 16/24 on this chip.
 
 `component:Adreno650` (entry 25, `scripts/build-adreno650.py`) is the other
 half: the driver's own objects, the three kits (ArmSmmu4K, AdrenoPM4 and the

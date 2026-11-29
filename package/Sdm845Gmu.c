@@ -37,6 +37,26 @@ enum {
 #define TCM_BYTES 0x4000u
 #define ICACHE_IOVA 0x00004000u
 #define DUMMY_IOVA 0x60000000u
+/* The boot tail's registers and the out-of-band bits, all needed by the helpers below the poll loop. a6xx_gmu.xml.h's
+ * GMU block: GX_SPTPRAC_POWER_CONTROL and the three boot-slumber words. */
+enum {
+    GMU_GX_SPTPRAC_POWER_CONTROL = 0x81,
+    GMU_BOOT_SLUMBER_OPTION = 0x23f8,
+    GMU_GX_VOTE_IDX = 0x23f9,
+    GMU_MX_VOTE_IDX = 0x23fa,
+    GMU_SPTPRAC_PWR_CLK_STATUS = 0x50d0,
+};
+/* a6xx_gmu_oob_bits (a6xx_gmu.c:259-293) and the legacy branch of a6xx_gmu_set_oob (:307): the GFX rail request answers on
+ * 16/24 for a legacy GMU and 30/31 for a newer one; the boot slumber request is 22/30 either way. */
+#define OOB_GPU_SET_REQUEST 30
+#define OOB_GPU_SET_ACK 31
+#define OOB_GPU_SET_REQUEST_LEGACY 16
+#define OOB_GPU_SET_ACK_LEGACY 24
+#define OOB_BOOT_SLUMBER_REQUEST 22
+#define OOB_BOOT_SLUMBER_ACK 30
+#define SPTPRAC_POWER_ON 0x00778000u   /* a6xx_sptprac_enable's GX_SPTPRAC_POWER_CONTROL value */
+#define SPTPRAC_READY_MASK 0x38u       /* GMU_UP_POWER_STATE | SPTPRAC_GDSC_POWER_ON */
+#define SPTPRAC_READY 0x28u
 
 static int read32(Sdm845GmuDevice *d, unsigned w, uint32_t dword, uint32_t *v, Sdm845GmuResult *r)
 {++r->read_attempts; return d->io.read32(d->io.cookie, w, (size_t)dword * 4, v);}
@@ -85,6 +105,48 @@ static int notify(void *cookie)
     Sdm845GmuDevice *d = cookie;
     return d->io.barrier(d->io.cookie) ||
            d->io.write32(d->io.cookie, Sdm845GmuCore, (size_t)GMU_HOST2GMU_INTR_SET * 4, 1) || d->io.barrier(d->io.cookie);
+}
+/* a6xx_gmu_set_oob: ask on HOST2GMU_INTR_SET, wait for the answer on GMU2HOST_INTR_INFO, then clear the answer back. The
+ * caller gets the last observed word and, when it wants it, the number of polls taken; a request that is never answered
+ * still gets its clear written, which is what the upstream helper does before it returns the timeout. */
+static Sdm845GmuStatus set_oob(Sdm845GmuDevice *d, unsigned request, unsigned ack, uint32_t *info, unsigned *polls,
+                              Sdm845GmuResult *r)
+{
+    if (core_write(d, GMU_HOST2GMU_INTR_SET, 1u << request, r) || d->io.barrier(d->io.cookie)) return Sdm845GmuIoError;
+    Sdm845GmuStatus status = Sdm845GmuTimeout;
+    unsigned count = 0;
+    for (; count < 100; ++count) {
+        if (core_read(d, GMU_GMU2HOST_INTR_INFO, info, r)) return Sdm845GmuIoError;
+        if (*info & (1u << ack)) {status = Sdm845GmuSuccess; ++count; break;}
+        if (d->services.wait_us(d->services.cookie, 100)) return Sdm845GmuClockError;
+    }
+    if (polls) *polls = count;
+    if (core_write(d, GMU_GMU2HOST_INTR_CLR, 1u << ack, r) || d->io.barrier(d->io.cookie)) return Sdm845GmuIoError;
+    return status;
+}
+/* a6xx_gmu_gfx_rail_on (:403-418): tell the GMU a boot is coming, hand it the highest level's arc vote as the GX and MX
+ * indices, then wait for the boot-slumber answer. */
+static Sdm845GmuStatus gfx_rail_on(Sdm845GmuDevice *d, Sdm845GmuResult *r)
+{
+    if (core_write(d, GMU_BOOT_SLUMBER_OPTION, 0, r) || core_write(d, GMU_GX_VOTE_IDX, d->boot_vote & 0xffu, r) ||
+        core_write(d, GMU_MX_VOTE_IDX, (d->boot_vote >> 8) & 0xffu, r) || d->io.barrier(d->io.cookie))
+        return Sdm845GmuIoError;
+    return set_oob(d, OOB_BOOT_SLUMBER_REQUEST, OOB_BOOT_SLUMBER_ACK, &r->boot_info, NULL, r);
+}
+/* a6xx_sptprac_enable (:359-378): 0x778000 takes the GX domain out of software power collapse and the status word reports
+ * GMU_UP_POWER_STATE together with SPTPRAC_GDSC_POWER_ON. Upstream logs a timeout here and carries on, because a GMU that
+ * cannot power its GX domain will fail the HFI start with an error of its own; the timeout is reported to the caller
+ * through the result rather than turned into a failure here. */
+static Sdm845GmuStatus sptprac_enable(Sdm845GmuDevice *d, Sdm845GmuResult *r)
+{
+    if (core_write(d, GMU_GX_SPTPRAC_POWER_CONTROL, SPTPRAC_POWER_ON, r) || d->io.barrier(d->io.cookie))
+        return Sdm845GmuIoError;
+    for (unsigned i = 0; i < 100; ++i) {
+        if (core_read(d, GMU_SPTPRAC_PWR_CLK_STATUS, &r->sptprac_status, r)) return Sdm845GmuIoError;
+        if ((r->sptprac_status & SPTPRAC_READY_MASK) == SPTPRAC_READY) {r->sptprac_observed = 1; return Sdm845GmuSuccess;}
+        if (i + 1 < 100 && d->services.wait_us(d->services.cookie, 1)) return Sdm845GmuClockError;
+    }
+    return Sdm845GmuTimeout;
 }
 
 static Sdm845GmuStatus validate(Sdm845GmuDevice *d, const Sdm845GmuConfig *c)
@@ -135,6 +197,9 @@ Sdm845GmuStatus Sdm845GmuLoadAndStartHfi(Sdm845GmuDevice *d, const Sdm845GmuConf
     *r = (Sdm845GmuResult){0}; r->resources_must_retain = 1;
     Sdm845GmuStatus status = validate(d, c);
     if (status != Sdm845GmuSuccess) return status;
+    /* The generation is part of what the device now knows: a PowerGx after this call has no config in hand and still has to
+     * pick the legacy out-of-band bits. */
+    d->legacy = c->legacy ? 1u : 0u;
     AdrenoFirmwareBlock blocks[48]; size_t count = 0;
     if (c->legacy) {
         /* a6xx_gmu_fw_load's legacy branch: the file is the contents themselves and must fit the 32768 bytes from
@@ -281,6 +346,21 @@ Sdm845GmuStatus Sdm845GmuLoadAndStartHfi(Sdm845GmuDevice *d, const Sdm845GmuConf
         if (status != Sdm845GmuSuccess) goto failed;
         r->firmware_ready_observed = 1;
     }
+    if (c->legacy) {
+        /* a6xx_gmu_fw_start's legacy tail (a6xx_gmu.c:818-829), which upstream runs after a6xx_gmu_start and before
+         * a6xx_gmu_hfi_start: the GFX rail request carries the highest level's arc vote and waits for the boot-slumber
+         * answer, then SPTPRAC takes the GX domain out of software collapse. It belongs to phase 6 because the firmware is
+         * released there; the queues are only asked for in phase 7, once the domain can answer for them. */
+        r->boot_vote = d->boot_vote;
+        status = gfx_rail_on(d, r);
+        if (status != Sdm845GmuSuccess) goto failed;
+        r->gx_rail_observed = 1;
+        status = sptprac_enable(d, r);
+        /* Upstream logs the SPTPRAC timeout and carries on to the HFI start; the status word stays in the result so a
+         * caller can see that the domain never reported ready. */
+        if (status == Sdm845GmuTimeout) status = Sdm845GmuSuccess;
+        else if (status != Sdm845GmuSuccess) goto failed;
+    }
     /* Phase 7, a6xx_gmu_hfi_start. */
     r->phase = 7;
     if (core_write(d, GMU_HFI_CTRL_INIT, 1, r) || d->io.barrier(d->io.cookie)) {status = Sdm845GmuIoError; goto failed;}
@@ -324,6 +404,9 @@ Sdm845GmuStatus Sdm845GmuColdStart(Sdm845GmuDevice *d, const Sdm845GmuConfig *c,
     if (AdrenoHfiStartupValidateServices(&services) != AdrenoHfiStartupSuccess) return Sdm845GmuArgument;
     if (d->poisoned || d->startup.poisoned) return Sdm845GmuPoisoned;
     if (d->startup.attempted || d->startup.completed) return Sdm845GmuBusy;
+    /* a6xx_gmu_gfx_rail_on votes gmu->gx_arc_votes[nr_gpu_freqs - 1]: the highest level's arc vote, which is the last row
+     * of the startup table the caller built (the off row is row 0, exactly as Linux's a6xx_gmu_pwrlevels_probe adds it). */
+    d->boot_vote = config->gpu_count ? config->gpu[config->gpu_count - 1].vote : 0;
     Sdm845GmuStatus status = Sdm845GmuLoadAndStartHfi(d, c, &r->load);
     if (status != Sdm845GmuSuccess) return status;
     r->protocol_status = AdrenoHfiStartupRun(&d->startup, &d->hfi, config, &services, &r->protocol);
@@ -344,10 +427,7 @@ failed:
     return status;
 }
 
-enum {GMU_SPTPRAC_PWR_CLK_STATUS = 0x50d0};
 #define GX_OFF_BITS 0xc0u         /* GX_HM_GDSC_POWER_OFF | GX_HM_CLK_OFF */
-#define OOB_GPU_SET_REQUEST 30
-#define OOB_GPU_SET_ACK 31
 static int hfi_wait(void *cookie) {Sdm845GmuDevice *d = cookie; return d->services.wait_us(d->services.cookie, 100);}
 /* Whether the GMU votes DDR bandwidth for the GPU (Sdm845GmuBuildStartup's second bandwidth level, chosen by Sdm845GmuPowerGx). Linux votes
  * the GPU's DDR bandwidth from the kernel through the interconnect framework and gives the GMU an "off" level only; this kernel has no
@@ -388,14 +468,10 @@ Sdm845GmuStatus Sdm845GmuPowerGx(Sdm845GmuDevice *d, unsigned perf_index, Sdm845
     uint32_t out[16]; size_t count = 0;
     r->vote_status = AdrenoHfiExchange(&d->hfi, 30, vote, 3, 1000, hfi_wait, out, 16, &count, &r->vote_error);
     if (r->vote_status != AdrenoHfiSuccess) return r->vote_status == AdrenoHfiFirmwareError ? Sdm845GmuProtocolError : Sdm845GmuTimeout;
-    if (core_write(d, GMU_HOST2GMU_INTR_SET, 1u << OOB_GPU_SET_REQUEST, &io) || d->io.barrier(d->io.cookie)) return Sdm845GmuIoError;
-    Sdm845GmuStatus status = Sdm845GmuTimeout;
-    for (r->oob_polls = 1; r->oob_polls <= 100; ++r->oob_polls) {
-        if (core_read(d, GMU_GMU2HOST_INTR_INFO, &r->oob_info, &io)) return Sdm845GmuIoError;
-        if (r->oob_info & (1u << OOB_GPU_SET_ACK)) {status = Sdm845GmuSuccess; break;}
-        if (d->services.wait_us(d->services.cookie, 100)) return Sdm845GmuClockError;
-    }
-    if (core_write(d, GMU_GMU2HOST_INTR_CLR, 1u << OOB_GPU_SET_ACK, &io) || d->io.barrier(d->io.cookie)) return Sdm845GmuIoError;
+    /* a6xx_gmu_set_oob(GMU_OOB_GPU_SET): the legacy GMU answers on 16/24, the newer one on 30/31 (a6xx_gmu.c:259-293). */
+    const unsigned request = d->legacy ? OOB_GPU_SET_REQUEST_LEGACY : OOB_GPU_SET_REQUEST;
+    const unsigned ack = d->legacy ? OOB_GPU_SET_ACK_LEGACY : OOB_GPU_SET_ACK;
+    Sdm845GmuStatus status = set_oob(d, request, ack, &r->oob_info, &r->oob_polls, &io);
     if (core_read(d, GMU_SPTPRAC_PWR_CLK_STATUS, &r->gx_after, &io)) return Sdm845GmuIoError;
     r->gx_on = status == Sdm845GmuSuccess && !(r->gx_after & GX_OFF_BITS);
     if (status == Sdm845GmuSuccess && !r->gx_on) status = Sdm845GmuStateMismatch;
