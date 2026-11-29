@@ -61,8 +61,13 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       shared-RCG sequence and can bring PLL1 up for the 500 MHz row; both paths are host-tested.
       The one assumption it cannot verify from GPUCC is that GPLL0 (and `gpll0_out_even`) is running;
       it always is when the CPU boot chain handed us control.
-- [ ] SDM845 GPU core clock switching (`gpu_cc_pll1` 500 MHz ↔ `gmu_clk_src` rows) as part of the
-      OPP table wiring above; only the fixed 200 MHz GMU row is used at boot.
+- [x] GPU core clock switching — not an AP responsibility on SDM845. The `gpu@5000000` node
+      declares no clocks at all (upstream `sdm845.dtsi`: "Look ma, no clocks! The GPU clocks and
+      power are controlled entirely by the GMU"), and Linux only sets the GMU's `core_clk`
+      (`gmu_clk_src`, 200 MHz) and `hub_clk`. A frequency change is the HFI perf-index vote in
+      `Sdm845GmuSetFreq`; the GX clock and power are the firmware's DCVS. `gpu_cc_pll1`'s 500 MHz
+      row is therefore unused at boot — `Sdm845GpuccProgramGmuClock` keeps it as an optional
+      higher-GMU-clock path and the GPUCC host test covers it.
 - [x] The GMU SMMU context programming (`Sdm845GmuSmmu.c`, host-tested); the LPAE page tables for the four
       regions still come from the caller. Format-1 findings that carry over: `S2CR0.TYPE` must be 0
       (translation), `CBAR` type 1 (S1 translate / S2 bypass), `CB_SCTLR.M` set, `TCR.EAE` optional;

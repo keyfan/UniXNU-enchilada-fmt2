@@ -170,8 +170,9 @@ It compiles clean against the vendored `kits/AdrenoFirmware` headers
 (`clang -fsyntax-only -std=c11`) and already carries the GPU and GMU OPP tables.
 `package/SDM845-GMU-PORT.md` records every difference; of the items it listed,
 the GPUCC clock tree (`Sdm845Gpucc.c`), the GMU SMMU context
-(`Sdm845GmuSmmu.c`) and the `Sdm845Gmu.c` host test are now implemented and
-verified on this host, leaving the first device boot and the Linux CI tree build.
+(`Sdm845GmuSmmu.c`), the `Sdm845Gmu.c` host test and the GPU-core-clock question
+(it belongs to the GMU firmware, not the AP) are now implemented or resolved,
+leaving the first device boot and the Linux CI tree build.
 
 ## GMU load-and-start host test
 
@@ -202,8 +203,12 @@ row is CFG `0x00000602`: `clk-rcg2.c` stores `pre_div = 2*h-1` and computes
 exactly 200 MHz, matching Linux's `clk_set_rate(gmu->core_clk, 200000000)`. The write goes through
 the upstream shared-RCG sequence (`CMD_ROOT_EN` -> CFG -> poll `CMD_UPDATE` -> release), and a
 read-back mismatch is reported as `Sdm845GpuccStateMismatch` instead of being assumed away.
+The GPU's own clocks and power are controlled entirely by the GMU: upstream `sdm845.dtsi` says so
+in the `gpu@5000000` node ("Look ma, no clocks"), and Linux only sets `gmu->core_clk` and
+`hub_clk`. The AP therefore never programs a gfx3d RCG, and the only AP-side frequency lever is
+the HFI perf-index vote in `Sdm845GmuSetFreq`.
 `Sdm845GpuccConfigurePll1` brings FABIA `gpu_cc_pll1` up (`L=0x1a`, alpha `0xaab` = 499.2 MHz) for the
-500 MHz row; the cold start does not need it. The R350 death is explained by the old probe's
+500 MHz row, which the SDM845 boot path does not use. The R350 death is explained by the old probe's
 `0x00000f0f`, which reaches the enable bit and the reserved low nibble, not just the wake/sleep
 fields. `package/test_sdm845gpucc.c` runs seven scenarios against a fake register file and passes.
 
