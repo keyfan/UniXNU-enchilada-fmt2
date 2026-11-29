@@ -53,7 +53,9 @@ and must be adapted to the format 2 tree layout; "drop" means the step is gone.
    2-command off list out of command-mode DMA. The four board modules are
    host-tested, individually and again under the one display call
    (`package/Sdm845DisplayBringUp.c`), and `package/test_sdm845bootpath.c` runs that chain and the GPU
-  cold start on one fake board to prove the two do not disturb each other's votes in GCC; what a boot
+  cold start on one fake board to prove the two do not disturb each other's votes in GCC, and `package/test_sdm845hfipayload.c` reads the four HFI startup messages word by word —
+   the frequencies in kHz, the packed rail votes, the bandwidth commit rows — so the payload a drift
+   would silently corrupt is pinned as data rather than as a length; what a boot
   still needs is the framebuffer path — the MDP pipes
    and the DSI host driver around this transport — which is the port row 20
    (`build-enchilada-msm-dsi.py`) and not board code.

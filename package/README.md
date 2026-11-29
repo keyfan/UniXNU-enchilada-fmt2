@@ -278,6 +278,14 @@ Host tests (they build and run on any host, no device needed):
   0xD8000 either way, with every branch vote intact and neither controller's row disturbed. The
   third scenario holds the display's AXI gate down: the display stops at its clock stage and the GPU
   still comes up on the same board.
+- `test_sdm845hfipayload.c`: what the four startup messages say, word by word. The composition tests
+  pin their ids (4, 3, 14, 10) and lengths (58, 159, 1, 0), which proves the sequence is complete but
+  not that it is right: every frequency, rail vote and bandwidth commit lives in those words. This test
+  builds the config from the board's measured rail tables and checks the layout against upstream's
+  `a6xx_hfi.h` structs — the perf table's `num_gpu_levels`/`num_gmu_levels` pair, each GPU level's
+  `vote`/`acd`/`freq` triple with the acd word left `0xffffffff`, frequencies in kHz not Hz, the
+  GMU levels at word 50, the bandwidth table's counts, masks, CNOC and DDR addresses with their commit
+  rows at words 11/17 and 31..33, the zero core-start handle and the empty start message.
 
 Build entries: `scripts/build-enchilada-gmu.py` archives these sixteen sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is

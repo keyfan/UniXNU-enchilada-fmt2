@@ -177,7 +177,7 @@ the kernel toolchain are not on this host. The workflow in
 `.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
 tree → porting-record check); before that it compares `scripts/package.sh`
 against the upstream template (it must stay byte-identical), before the network
-steps it compiles the eighteen board GPU and display modules with the runner's clang
+steps it compiles the nineteen board GPU and display modules with the runner's clang
 and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gmufirmware`, `test_sdm845gpucc`, `test_sdm845dispcc`,
 `test_sdm845panelpower`, `test_sdm845dsilink`, `test_sdm845dsipanel`,
@@ -690,6 +690,48 @@ pins both at zero in three tests and the a650 path still pins the write`. Six
 mutations under `work/tmp/fal_writes_negatives.py` are caught: dropping the
 guard, inverting it, dropping either the legacy-zero or the a650-one pin from
 the unit test, loosening a composition pin, and moving a register dword.
+
+### The startup payloads
+
+The four messages the GMU is sent before it runs are the only place the board
+tells the firmware what it may do: `HFI_H2F_MSG_PERF_TABLE` (4) carries the
+frequency and rail votes, `HFI_H2F_MSG_BW_TABLE` (3) the bandwidth commits,
+`HFI_H2F_MSG_CORE_FW_START` (14) one handle word and `HFI_H2F_MSG_START` (10)
+nothing at all. Until this round the tests pinned the ids and lengths only --
+4/58, 3/159, 14/1, 10/0 -- which says the sequence is complete and in order but
+not that a single field inside it is right. A vote written at the wrong offset,
+a Hz value in the kHz field, or a lost commit bit would reach the firmware
+silently: the GMU would load, start and then run at whatever it decided.
+
+Upstream's layouts are in `drivers/gpu/drm/msm/adreno/a6xx_hfi.h`: the perf
+table is `{u32 header; u32 num_gpu_levels; u32 num_gmu_levels; struct
+perf_gx_level gx_votes[16]; struct perf_level cx_votes[4];}` with
+`perf_gx_level = {vote, acd, freq}`, the bandwidth table is
+`{header, bw_level_num, cnoc_cmds_num, ddr_cmds_num, cnoc_wait_bitmask,
+ddr_wait_bitmask, cnoc_cmds_addrs[6], cnoc_cmds_data[2][6], ddr_cmds_addrs[8],
+ddr_cmds_data[16][8]}`, and the header is not part of the payload -- which is why
+the perf table's first word is the level count. The votes themselves pack the
+primary rail's level in bits 31:16, the secondary rail's index in bits 15:8 and
+the primary rail's index in bits 7:0, so the top GPU level reads `0x01a00107`.
+
+`package/test_sdm845hfipayload.c` builds the config from the board's measured
+rail tables (GPU 257..710 MHz at RPMh levels `0x40..0x1a0`, GMU 200 MHz at
+`0x30`, the four BCM addresses the archive is told) and pins every word that
+matters: 400 checks over the counts, the eight GPU triples with
+`acd = 0xffffffff` and kHz frequencies, the two GMU pairs at word 50, the three
+bandwidth counts and two masks, the CNOC and DDR addresses, the commit rows at
+words 11, 17 and 31..33, the zeroed tail, and the four refusals (a buffer one
+word short, the ACD stages this board never enables, the IFPC stage, and a null
+config). It reports `sdm845-hfi-payload: 400 checks, 0 failures`.
+
+Six mutations under `work/tmp/hfi_payload_negatives.py` are caught: MHz in the
+kHz field, the DDR wait mask dropped, the GMU levels written over words 2..5
+(where the GPU levels live), a non-zero core-start handle, the board's top row
+changed to 700 MHz, and the test's own CNOC commit pin loosened. One of them is
+worth recording as a non-mutation: changing `gpu_level[7]` from 416 to 415 does
+*not* change anything, because the vote is derived from the rail table and both
+values land on the `0x1a0` rail -- only the frequency field moves the payload,
+which is why the case mutates `gpu_hz` instead.
 
 ## Board memory spans
 
