@@ -201,6 +201,15 @@ jobs:
         run: |
           python ../UniXNU-fmt2/unixnu defconfig enchilada_defconfig -D "$PWD"
 
+      # `unixnu kernel` reads the assembled .config, not configs/enchilada_defconfig, and the baseline
+      # script appends CONFIG_XNU_EXTRA_LD_ARCHIVES to the link line without checking that the files
+      # exist. So a .config older than the repository would link archives nothing builds, silently.
+      # This step runs right after the file is written, where "absent" is a failure too.
+      - name: Check the selected configuration
+        working-directory: device
+        run: |
+          python scripts/check-selected-config.py --soc ../UniXNU-sdm845-common --require-config
+
       - name: Fetch modules (writes unixnu.lock)
         working-directory: device
         run: |

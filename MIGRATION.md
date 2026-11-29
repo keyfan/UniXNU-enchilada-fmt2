@@ -185,7 +185,11 @@ the firmware test compiles the array the generator derives from
 step. It then runs the six cross-repo checks that stand in for `dtc`/the kernel
 build (`check-opp-tables.py`, `check-dts-phandles.py`, `check-dts-structure.py`,
 `check-board-memory.py`, `check-dsi-command-blobs.py`, `check-gmu-firmware.py`), plus
-`check-archives-linked.py`, so a source regression fails before a fetch can mask it. The workflow needs the
+`check-archives-linked.py`, so a source regression fails before a fetch can mask it. The
+`Check the selected configuration` step sits right after `Select the defconfig` and runs
+`check-selected-config.py --require-config`, because the kernel step reads the assembled
+`.config` and an old one links the wrong archives without saying anything (see
+`## The selected configuration`). The workflow needs the
 fork and the SoC layer published under the two repository names it names.
 
 ## Measured: the live device tree
@@ -368,10 +372,67 @@ force-loaded archive also compiles. That last rule caught the second defect:
 `build-enchilada-gmu.py` used to compile the four `kits/AdrenoFirmware` sources
 that `component:Adreno650` also compiles into `build/adreno740/libAdreno740.a`,
 so every `AdrenoHfi*` symbol would have been defined twice; the board archive is
-now the ten `package/Sdm845*.c` files only. Five negative controls under
+now the `package/Sdm845*.c` files only, fifteen of them at the time of writing.
+Five negative controls under
 `work/tmp` (a stale force-load, a switch with no component, a switch with no
 recipe, a switch on with the component missing, and the duplicated kit source)
 all exit 1 with the specific message and the file restored byte-for-byte.
+
+## The selected configuration
+
+`unixnu kernel` reads `<out>/<board>/<os>/<name>/.config`, not
+`configs/enchilada_defconfig`. `unixnu defconfig` is the command that writes it:
+it takes `[kernel] config_fragments` in order (here `arch:configs/common.config`
+from the framework's arm64 profile, then `soc:configs/sdm845.config` from the SoC
+layer), appends the device defconfig, validates every line with
+`parse_config` and writes the concatenation.
+
+Measured on this working copy in round 18: that file was 99 lines long and still
+held the format-1 switch set, written before the round-8 rewrite, while the
+repository's defconfig had been 134 lines since then. Nothing noticed, and
+nothing would have: `scripts/build-xnu-4k-baseline.sh:793` pastes
+`CONFIG_XNU_EXTRA_LD_ARCHIVES` into the link word list without testing that the
+files exist, so the sixteen stale archives would have failed during the Linux
+link — after every archive had been built — instead of at configuration time.
+`unixnu defconfig enchilada_defconfig` now exits 0 and writes 147 lines, which is
+the three inputs concatenated exactly as the tool joins them.
+
+The two sources disagree about two switches, and that is by design but was not
+written down anywhere: the arch fragment turns `XNU_SOURCE_PTHREAD` and
+`XNU_NATIVE_AES` on, and the device defconfig turns both off (SWEET supplies
+pthread inside XNU, and the AES bindings belong to the A740 kit path). The device
+file comes last and wins under `parse_config`'s last-one-wins dict, which is what
+`kernel.py:20-25` iterates; the duplicated lines therefore stay harmless only
+because the consumer parses the file rather than grepping it. The same
+substitution step is what expands `{tree}` in the archive paths, so the
+`-Wl,-force_load,{tree}/build/enchilada-gmu/libEnchiladaGmu.a` the board declares
+becomes an absolute path before the link.
+
+`scripts/check-selected-config.py` makes those three facts checkable:
+
+* every declared input resolves (the same `device:`, `arch:` and `soc:` prefixes
+  `profiles.resolve_path` uses) and parses with the tool's grammar;
+* a switch two inputs disagree about is a deliberate override and has to be in
+  the checker's `OVERRIDES` table with the reason and the value the device file
+  must land on, so an accidental one fails review and a stale entry fails the
+  check;
+* the assembled `.config`, when present, is byte for byte what the inputs would
+  write — the drift guard — and `--require-config` makes its absence fatal, which
+  is what the CI step wants right after `Select the defconfig`.
+
+It also holds the merged result to what the board means: archives on, one
+`{tree}`-relative `.a` per `-force_load` token (whitespace-separated, because the
+baseline interpolates the value as shell words), every `*_ARCHIVE` string still
+`{tree}`-relative even while its switch is off, and `XNU_NATIVE_ADRENO` on
+exactly when `[components] include` names `Adreno650`. Which recipe produces each
+archive stays `check-archives-linked.py`'s question.
+
+Eight negative controls in `work/tmp/selected_config_negatives.py` break one rule
+each and require the specific message: a switch the assembled file does not have
+yet, an override without its allowance, an allowance with nothing to override, a
+missing defconfig, a missing fragment, a force-load that lost its `{tree}` anchor,
+the GPU switch turned off while the component stays selected, and a missing
+`.config` under `--require-config`.
 
 ## Why this order
 

@@ -72,6 +72,15 @@ and boot-progress. `scripts/check-archives-linked.py` now fails when a switch
 or a `-force_load` asks for an input no recipe produces, when a path is asked
 for twice, or when both force-loaded archives compile the same source.
 
+That is the LINK-side rule against the repository. The file the kernel actually
+reads is the assembled `<out>/<board>/<os>/enchilada/.config`, which
+`unixnu defconfig` writes from the two profile fragments plus this defconfig; on
+this working copy it was once 99 lines of the format-1 switch set while the
+defconfig had moved on, and nothing said so. `scripts/check-selected-config.py`
+now compares the two, requires the merged switches to name `Adreno650` exactly
+when the component is selected, and refuses a `-force_load` token that lost its
+`{tree}` anchor.
+
 ## Board GPU cold start
 
 `package/Sdm845Gcc.c`, `package/Sdm845Gpucc.c`, `package/Sdm845Dispcc.c`,
