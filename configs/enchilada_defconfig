@@ -1,92 +1,136 @@
 # Kernel configuration of the enchilada image. CONFIG_XNU_<NAME> becomes XNU_<NAME> for the kernel build.
-# The sheng set without the board's GPU, display, boot progress and Data ramdisk parts. The UFS root uses the
-# NativeUfs copy in drivers/NativeUfs, the NativeVirtioBlock storage bindings and verified root archive built by
-# scripts/build-enchilada-storage.py and build-enchilada-verified-root.py, and the sheng PMGR stub the original AMFI needs.
-# NATIVE_LEGACY_DISPLAY links the CPU-rendered display, HID input and keystore archive of
-# scripts/build-native-legacy-display.py; NATIVE_MOBILE_DISPLAY (the prototype) and NATIVE_ADRENO (A740 only) stay off.
+#
+# This file was migrated from the format-1 tree verbatim, and that copy named sixteen link inputs that
+# nothing in this repository builds: the seven format-1 probe archives (dwc3, touch, cpufreq, msm-dsi,
+# gauge, smmu, adreno), plus corecrypto, pthread, sheng-ufs, software-aes, the verified-root bundle, the
+# virtio bundle, legacy display, sheng-platform-power and boot-progress. scripts/build-xnu-4k-baseline.sh
+# appends CONFIG_XNU_EXTRA_LD_ARCHIVES to LD_KERNEL_ARCHIVES without checking that the files exist
+# (:793), so those stale paths would not have failed here -- they would have failed the Linux link after
+# every archive had run. scripts/check-archives-linked.py now fails the build if any switch asks for an
+# input that no recipe in this repository produces.
+#
+# What this profile builds today:
+#   corecrypto (namespaced)  scripts/build-corecrypto-14.py --namespace   -> build/corecrypto-2023/
+#   ArmDTPlatform, ArmCpu   build-arm-driver.py <id>                      -> build/armdt-platform/, build/armcpu/
+#   RamBlock                build-arm-driver.py RamBlock                  -> build/ram-block/
+#   mockfs fixture          build-mockfs-fixture.py                       -> build/mockfs-fixture/
+#   Adreno650 driver        scripts/build-adreno650.py                    -> build/adreno740/libAdreno740.a
+#   board GPU bring-up      scripts/build-enchilada-gmu.py                -> build/enchilada-gmu/libEnchiladaGmu.a
+# The last two are the ones this board adds; both are force-loaded because nothing in the kernel calls
+# their entry points yet (Sdm845GpuProbe, Sdm845GmuColdStart, Sdm845DispccEnableDisplay).
 
 CONFIG_XNU_BUILD_ARCHIVES=y
 CONFIG_XNU_SOURCE_CORECRYPTO14=y
-CONFIG_XNU_SOURCE_PTHREAD=y
 CONFIG_XNU_ARM_DT_PLATFORM=y
 CONFIG_XNU_ARMCPU=y
-CONFIG_XNU_NATIVE_AES=y
-CONFIG_XNU_NATIVE_UFS=y
-CONFIG_XNU_NATIVE_VIRTIO_BLOCK=y
-CONFIG_XNU_VERIFIED_ROOT_PROBE=y
-CONFIG_XNU_OWNER_ROOT_AUDIT=y
-CONFIG_XNU_OWNER_ROOT_TRUST=y
-CONFIG_XNU_SHENG_PMGR=y
-CONFIG_XNU_TRUST_CACHE_RUNTIME=y
+CONFIG_XNU_NATIVE_RAM_BLOCK=y
 CONFIG_XNU_SOURCE_MOCKFS=y
 CONFIG_XNU_NATIVE_CS_HASH_CACHE=y
 CONFIG_XNU_DT_PANIC_REGION=y
 CONFIG_XNU_NATIVE_ARCH_TIMER=y
 CONFIG_XNU_NATIVE_PAN=y
+CONFIG_XNU_TRUST_CACHE_RUNTIME=y
 
 CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
-# NativeDwc3 (SDM845 DWC3 USB device-mode probe, scripts/build-enchilada-dwc3.py) is force-loaded into the kernel. The
-# driver is default-off: it maps and reads nothing unless the boot argument native-dwc3-probe=1 is present. Its
-# IOKit personality is added unconditionally by patches/xnu/zzv-native-dwc3-personality.patch.
-# The touch bring-up (scripts/build-enchilada-touch.py, default off: enchilada-touch=<stage>) is force-loaded as well; it defines the
-# touch snapshot NativeHidInput reads. The CPU clock probe (scripts/build-enchilada-cpufreq.py, default off: enchilada-cpufreq=<n>) too.
-# The MDSS DSI0 CMD DMA transport (scripts/build-enchilada-msm-dsi.py, libEnchiladaMsmDsi.a) must be force-loaded too: its objects are
-# pure-C with no strong external reference, so without -force_load the linker drops them (they are CI evidence, not linked code).
-# scripts/check-enchilada-archives-linked.py guards that every board runtime archive appears here.
-CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/enchilada-dwc3/libNativeDwc3.a -Wl,-force_load,{tree}/build/enchilada-touch/libEnchiladaTouch.a -Wl,-force_load,{tree}/build/enchilada-cpufreq/libEnchiladaCpuFreq.a -Wl,-force_load,{tree}/build/enchilada-msm-dsi/libEnchiladaMsmDsi.a -Wl,-force_load,{tree}/build/enchilada-gauge/libEnchiladaGauge.a -Wl,-force_load,{tree}/build/enchilada-smmu/libEnchiladaSmmu.a -Wl,-force_load,{tree}/build/enchilada-adreno/libEnchiladaAdreno.a"
-CONFIG_XNU_NATIVE_VIRTIO_BLOCK_ARCHIVE="{tree}/build/native-virtio-block-verified-bundle/libVirtioMmioBlock.a"
+
+# NativeAdreno links the Adreno650 driver and its kits (build/adreno740/libAdreno740.a, produced by
+# component:Adreno650 -> scripts/build-adreno650.py). No IOKit personality is installed: the board probe
+# is expected to call NativeAdrenoGmuContextBringup once it has powered the GPU CX domain. The baseline
+# script force-loads that archive itself when the switch is on (:662), so it is deliberately absent from
+# CONFIG_XNU_EXTRA_LD_ARCHIVES below - one archive, one force_load.
+CONFIG_XNU_NATIVE_ADRENO=y
+
+# The board half of the GPU: the SDM845 GMU cold start, the GPUCC/GCC/DISPCC clock votes, the SMMU
+# context install and the single board entry (Sdm845GpuProbe). Its objects have no strong external
+# reference in the kernel yet, so without -force_load the linker would drop every one of them.
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/enchilada-gmu/libEnchiladaGmu.a"
+
+# ---------------------------------------------------------------------------------------------------
+# Off until their producers are ported. Each line names the archive the switch demands and the recipe
+# that has to exist (and be listed in board.toml [kernel] archives) before the switch can go back on.
+# ARCHIVES.md tracks the same rows.
+# ---------------------------------------------------------------------------------------------------
+# pthread: build-libpthread-kernel.py writes build/libpthread-kernel/libpthread_kernel.a plus
+# source_pthread_bootstrap.o, but SWEET supplies pthread inside XNU and a second provider is wrong, so
+# the archive stays unbuilt by design.
+CONFIG_XNU_SOURCE_PTHREAD=n
+# SoftwareAES: component SoftwareAES (build/software-aes/libSoftwareAES.a) is not selected, and its real
+# Apple dependency closure is not qualified yet.
+CONFIG_XNU_NATIVE_AES=n
+# ShengUfs: component ShengUfs (build/sheng-ufs/libShengUfs.a) is not selected; the UFS root path needs
+# it plus VirtioMmioBlock and VerifiedRoot.
+CONFIG_XNU_NATIVE_UFS=n
+# Virtio: only build/virtio-mmio-block/libVirtioMmioBlock.a exists; the verified bundle below needs the
+# storage ABI audit and the image4 ignition inputs.
+CONFIG_XNU_NATIVE_VIRTIO_BLOCK=n
+CONFIG_XNU_NATIVE_VIRTIO_BLOCK_ARCHIVE="{tree}/build/virtio-mmio-block/libVirtioMmioBlock.a"
+# VerifiedRoot: build/verified-root-os-xnu-bundle/libVerifiedRootProbe.a comes from
+# `build-verified-root-probe.py --component os --include-systemos`, which needs the original volume
+# images, an RSA-3072 owner key pair and a host build of kits/VerifiedRoot. That chain runs on CI, not
+# here, and the four switches below reference symbols it defines
+# (native_verified_block_manifest_sha384, native_verified_block_volume_device), so they go with it.
+CONFIG_XNU_VERIFIED_ROOT_PROBE=n
 CONFIG_XNU_VERIFIED_ROOT_ARCHIVE="{tree}/build/verified-root-os-xnu-bundle/libVerifiedRootProbe.a"
-CONFIG_XNU_NATIVE_RAM_BLOCK=y
-CONFIG_XNU_NATIVE_ADRENO=n
+CONFIG_XNU_OWNER_ROOT_AUDIT=n
+CONFIG_XNU_OWNER_ROOT_TRUST=n
+# Legacy display: build/native-legacy-display/libNativeLegacyDisplay.late.a has no builder in the
+# framework (only check-/probe-native-legacy-display.py), so the CPU-rendered display, HID input and
+# keystore archive cannot be produced. The panel and the display clocks are described in the device tree
+# and voted by package/Sdm845Dispcc.c instead; GopFramebuffer is the intended replacement.
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
 CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
-CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
+# Sheng PMGR stub and boot progress: build-sheng-platform-power.py and build-boot-progress.py exist only
+# in the format-1 repository.
+CONFIG_XNU_SHENG_PMGR=n
+CONFIG_XNU_BOOT_PROGRESS=n
 CONFIG_XNU_ARMVIRT_PLATFORM=n
-CONFIG_XNU_OWNER_CACHE_MOUNT=y
-CONFIG_XNU_OWNER_CACHE_STARTUP=y
-# Two compositions were measured.  k124-k133 used the union one, which mounts SystemOS over "/":
-# the cache file then sits on the same mount as the process root, so shared_region_map_and_slide_setup's
-# "root volume or preboot cryptex" check would pass -- but dyld never gets that far.  The cryptex probe
-# reports the file as present and readable through the union root:
-#   /System/Library/Caches/com.apple.dyld                            -> 0, VDIR
-#   /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64   -> 0, VREG
-# Yet on every union kernel launchd ends at the same place: two shared_region_check_np refusals and no
-# call to shared_region_map_and_slide_2_np.  dyld reaches that syscall only from mapSplitCacheSystemWide,
-# whose first step is openat(cacheDirFD, "dyld_shared_cache_arm64") on a directory it opened itself.
-# A directory-fd relative lookup runs through union_lookup with the union root vnode as the starting
-# point, which is the one step the absolute-path probe does not exercise -- so the union composition
-# leaves the cache reachable by vnode_lookup and still unreachable by dyld.
+
+# ---------------------------------------------------------------------------------------------------
+# The offline owner composition. These four switches are off because they need the VerifiedRoot probe
+# above; the measurements that produced them are kept here so the profile can be restored in one step.
+#
+# Two compositions were measured. k124-k133 used the union one, which mounts SystemOS over "/": the
+# cache file then sits on the same mount as the process root, so
+# shared_region_map_and_slide_setup's "root volume or preboot cryptex" check would pass -- but dyld
+# never gets that far. The cryptex probe reports the file as present and readable through the union
+# root (/System/Library/Caches/com.apple.dyld -> 0, VDIR and .../dyld_shared_cache_arm64 -> 0, VREG),
+# yet on every union kernel launchd ends at the same place: two shared_region_check_np refusals and no
+# call to shared_region_map_and_slide_2_np. dyld reaches that syscall only from
+# mapSplitCacheSystemWide, whose first step is openat(cacheDirFD, "dyld_shared_cache_arm64") on a
+# directory it opened itself. A directory-fd relative lookup runs through union_lookup with the union
+# root vnode as the starting point, which is the one step the absolute-path probe does not exercise --
+# so the union composition leaves the cache reachable by vnode_lookup and still unreachable by dyld.
 # The non-union composition puts SystemOS at /private/preboot instead, and the kernel hands dyld
-# DYLD_SHARED_CACHE_DIR=/private/preboot/System/Library/Caches/com.apple.dyld in its environment.
-# That path lives on an ordinary APFS mount, so the openat that dyld performs is a normal one.  The file
-# is then on a different mount than the process root, which shared_region_map_and_slide_setup refuses
-# with EPERM -- unless XNU_OWNER_CACHE_CARRIER accepts it, which is what offline-owner-cache-carrier.patch
-# exists for (its positive checkpoint is exactly stage=6, dyld_flags bit 3 set, accepts=53, and
-# shared_region_map_and_slide_2_np returning 0).  That is the configuration below.
+# DYLD_SHARED_CACHE_DIR=/private/preboot/System/Library/Caches/com.apple.dyld. That path lives on an
+# ordinary APFS mount, so the openat dyld performs is a normal one. The file is then on a different
+# mount than the process root, which shared_region_map_and_slide_setup refuses with EPERM -- unless
+# XNU_OWNER_CACHE_CARRIER accepts it, which is what offline-owner-cache-carrier.patch exists for (its
+# positive checkpoint is stage=6, dyld_flags bit 3 set, accepts=53, and
+# shared_region_map_and_slide_2_np returning 0).
+#
+# The owner boot manifest publishes boot-manifest-hash/owner-boot-manifest-domain into /chosen. The
+# shared implementation hashes the OS (47,481,664 B) and SystemOS (25,805,344 B) manifest envelopes with
+# SHA384 first. On the real OnePlus 6 that is ~73 MiB of software SHA384 (device accelerated crypto: 0)
+# in the prelinked corecrypto kext, and the first device bring-up proved it deadlocks there
+# (boot_log_rounds stuck at 1, the enchilada-deadline timer never re-fires): init pid 1 spins in
+# SHA384_Update <- authenticatesVolume <- native_ufs_block_authenticates <- verifiedVolumeQuery with
+# interrupts masked. offline-owner-boot-manifest.patch therefore reads /chosen first and treats an
+# identity the payload device tree already carries as success; the ADT supplies it
+# (/chosen/boot-manifest-hash), which is where Apple's boot loader puts it.
+#
+# OWNER_DATA_MOUNT is required by the writable Data volume that /private/var needs: with only the
+# read-only OS volume tzinit exits 30 on /var/db/timezone/zoneinfo and launchd panics with "Boot task
+# failed: tzinit". The UUID below must equal the Data seed's volume UUID
+# (scripts/make-data-seed-linux.py --volume-uuid); a mismatch is not a visible error, native_ram_block_volume_seed
+# returns ENOENT and load_init_program panics "offline scratch Data mount failed" just before launchd.
+# OWNER_ROOT_VOLUME_UUID is the OS volume the manifest is computed over, i.e. the same UUID the payload's
+# ADT matches the root with (board.toml [payload.adt] root_match_volume_uuid);
+# build-xnu-4k-baseline.sh refuses to build with the manifest on and this unset.
 CONFIG_XNU_OWNER_UNION_SYSTEMOS=n
-CONFIG_XNU_OWNER_CACHE_CARRIER=y
-# The owner boot manifest publishes boot-manifest-hash/owner-boot-manifest-domain into /chosen. The shared
-# implementation does that by hashing the OS (47,481,664 B) and SystemOS (25,805,344 B) manifest envelopes with
-# SHA384 first. On the real OnePlus 6 (SDM845) that is ~73 MiB of *software* SHA384 (device accelerated
-# crypto: 0) in the prelinked corecrypto kext, and the first device bring-up proved it deadlocks there
-# (boot_log_rounds stuck at 1, enchilada-deadline timer never re-fires): init pid 1 spins in SHA384_Update <-
-# authenticatesVolume <- native_ufs_block_authenticates <- verifiedVolumeQuery with interrupts masked.
-# patches/xnu-device/offline-owner-boot-manifest.patch therefore reads /chosen first and treats an identity the
-# payload device tree already carries as success. The ADT supplies that identity (kernel.macho.adt
-# /chosen/boot-manifest-hash), which is where Apple's own boot loader puts it, so mount(8) reads
-# kern.bootobjectspath instead of failing with "failed to get boot-manifest-hash" and exiting 66 -- which
-# launchd treats as a fatal mount-phase-1 failure and panics on.
-# On is required for XNU_OWNER_DATA_MOUNT (offline-owner-systemos-mount.patch #errors otherwise), and the
-# writable Data volume is what /private/var needs: with only the read-only OS volume, tzinit exits 30 on
-# /var/db/timezone/zoneinfo and launchd panics with "Boot task failed: tzinit".
-CONFIG_XNU_OWNER_BOOT_MANIFEST=y
-CONFIG_XNU_OWNER_DATA_MOUNT=y
-# Must equal the volume UUID of the Data seed on the payload (scripts/make-data-seed-linux.py --volume-uuid, run
-# by .github/workflows/data-seed.yml). A mismatch is not a visible error: native_ram_block_volume_seed returns
-# ENOENT and load_init_program panics "offline scratch Data mount failed" just before launchd.
+CONFIG_XNU_OWNER_CACHE_CARRIER=n
+CONFIG_XNU_OWNER_BOOT_MANIFEST=n
+CONFIG_XNU_OWNER_DATA_MOUNT=n
+CONFIG_XNU_OWNER_CACHE_MOUNT=n
+CONFIG_XNU_OWNER_CACHE_STARTUP=n
 CONFIG_XNU_OWNER_DATA_VOLUME_UUID="18AB5557-DC2D-469B-8758-855E60F5B0DF"
-# The OS volume the boot manifest is computed over, i.e. the same UUID the payload's ADT matches the root with
-# (board.toml [payload.adt] root_match_volume_uuid). build-xnu-4k-baseline.sh refuses to build with the manifest on
-# and this unset ("The owner boot manifest needs XNU_OWNER_ROOT_VOLUME_UUID"); schema-2 boards get it from their
-# [root] profile, and this board is schema 1, so it is stated here.
 CONFIG_XNU_OWNER_ROOT_VOLUME_UUID="04769D26-2CA0-4825-B443-E2E5F88300F2"
-CONFIG_XNU_BOOT_PROGRESS=y

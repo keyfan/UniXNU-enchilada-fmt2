@@ -58,11 +58,14 @@ images until this path resolves and builds.
    SOFEF00_M panel under `&dsi0` with the measured timings and command blobs,
    all copied from the live FDT/DTBO nodes. Still missing: the UFS LUN table
    (absent from all 24 overlay entries) and the PM8998 rails.
-3. **Archive plan.** The draft `[kernel] archives` has 7 entries; the
+3. **Archive plan.** The draft `[kernel] archives` has 8 entries; the
    format 1 plan has 25 builders (storage bindings, boot progress, display,
    touch, CPU frequency, gauge, SMMU survey, …). `ARCHIVES.md` maps all 25 to
    `component:` / `port` / `drop` and lists what must happen first (two
-   missing components, twelve scripts to port).
+   missing components, fifteen scripts to port). The defconfig that selects the
+   link inputs was migrated verbatim and named sixteen archives nothing here
+   builds; it is corrected, and `scripts/check-archives-linked.py` now fails on
+   that class of defect — see "Measured: the defconfig link inputs".
 4. **GPU cold start.** Ported in `package/`: `Sdm845Gmu.c` carries the SDM845
    constants, the 19-entry RSCC/PDC setup, the RSC wake-up
    (`GMU_RSCC_CONTROL_REQ = 1<<1` -> ACK bit1 -> `RSCC_SEQ_BUSY_DRV0 == 0`),
@@ -299,6 +302,64 @@ start loads `a630_gmu.bin` from there. Five negative copies exit 1: an overlap
 (`param_mem (0xac200000+0x100000) overlaps ramoops at 0xac200000`), a region
 below and one above DRAM, a misaligned base
 (`mtp_mem: base 0xac700800 is not 4 KiB aligned`) and a moved GPU window.
+
+## Measured: the defconfig link inputs
+
+`board.toml` decides what gets built; `configs/enchilada_defconfig` decides what
+reaches the link, and the two are not interchangeable. The baseline script
+appends `CONFIG_XNU_EXTRA_LD_ARCHIVES` verbatim into `LD_KERNEL_ARCHIVES`
+(`scripts/build-xnu-4k-baseline.sh:793`) without checking that the files exist,
+and `test -f`-guards each switch-selected archive. The defconfig was migrated
+verbatim from format 1 and named sixteen inputs that nothing in this repository
+produces:
+
+    build/enchilada-dwc3/libNativeDwc3.a          build/enchilada-touch/libEnchiladaTouch.a
+    build/enchilada-cpufreq/libEnchiladaCpuFreq.a build/enchilada-msm-dsi/libEnchiladaMsmDsi.a
+    build/enchilada-gauge/libEnchiladaGauge.a     build/enchilada-smmu/libEnchiladaSmmu.a
+    build/enchilada-adreno/libEnchiladaAdreno.a   build/sheng-ufs/libShengUfs.a
+    build/software-aes/libSoftwareAES.a           build/native-virtio-block-verified-bundle/libVirtioMmioBlock.a
+    build/verified-root-os-xnu-bundle/libVerifiedRootProbe.a
+    build/native-legacy-display/libNativeLegacyDisplay.late.a
+    build/sheng-platform-power/libShengPlatformPower.a
+    build/boot-progress/libBootProgress.a         build/libpthread-kernel/libpthread_kernel.a
+    build/native-aes/libNativeAES.a
+
+Every one of them had a builder in the format 1 `board.toml`, which is why the
+copy looked valid. On the Linux runner they are link failures at the very end of
+a kernel build, not resolution errors here — the same failure class the alioth
+record describes (`docs/.vitepress/device-records/alioth-bangbang0822.toml`).
+
+The defconfig is now corrected: `CONFIG_XNU_EXTRA_LD_ARCHIVES` carries only
+`-Wl,-force_load,{tree}/build/enchilada-gmu/libEnchiladaGmu.a`, `NATIVE_ADRENO`
+stays `y` because the baseline force-loads `build/adreno740/libAdreno740.a`
+itself at `:662`, and the switches whose code this repository does not carry are
+off with a comment naming the archive and the recipe that must exist first
+(pthread, NativeAES, NativeUFS, the verified virtio bundle, verified root and
+the four owner switches that need its symbols, legacy display, mobile display,
+Sheng PMGR, boot progress, ARM virt, and the four owner cache switches). Both
+volume UUIDs stay verbatim.
+
+`python scripts/check-archives-linked.py` exits 0 and prints `ok: 1 force-loaded
+archives and 6 switch-selected link inputs, every one produced by a recipe that
+runs (8 [kernel] archives entries)`; against the migrated defconfig it exits 1
+with seventeen `FAIL:` lines covering all sixteen inputs. It is table-driven
+because output directories do not follow recipe names
+(`build-corecrypto-14.py` writes `build/corecrypto-2023/`,
+`build-verified-root-probe.py` writes `build/verified-root-os-xnu-bundle/`), and
+it enforces four rules: every `-force_load` target is `{tree}`-relative, `.a`,
+not duplicated and has a producer (a `[kernel] archives` entry, a selected
+catalog component's `outputs`, or a CI step); every switch set to `y` has
+producers for the paths the baseline demands; every `*_ARCHIVE` override is a
+`{tree}`-relative `.a` path that is producible when its switch is on; and no
+path is asked for twice, while no recipe compiles a source the other
+force-loaded archive also compiles. That last rule caught the second defect:
+`build-enchilada-gmu.py` used to compile the four `kits/AdrenoFirmware` sources
+that `component:Adreno650` also compiles into `build/adreno740/libAdreno740.a`,
+so every `AdrenoHfi*` symbol would have been defined twice; the board archive is
+now the ten `package/Sdm845*.c` files only. Five negative controls under
+`work/tmp` (a stale force-load, a switch with no component, a switch with no
+recipe, a switch on with the component missing, and the duplicated kit source)
+all exit 1 with the specific message and the file restored byte-for-byte.
 
 ## Why this order
 

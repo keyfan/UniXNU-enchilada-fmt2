@@ -122,6 +122,14 @@ jobs:
         run: |
           python scripts/check-board-memory.py
 
+      # Every link input the defconfig names must have a producer in this repository. The baseline script
+      # appends CONFIG_XNU_EXTRA_LD_ARCHIVES without checking that the files exist, so a stale path copied
+      # from another tree fails the link here rather than at the end of a long kernel build.
+      - name: Check every link input has a producer
+        working-directory: device
+        run: |
+          python scripts/check-archives-linked.py
+
       - name: Resolve feeds, components and patches
         working-directory: device
         run: |

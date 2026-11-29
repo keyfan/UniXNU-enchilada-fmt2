@@ -54,6 +54,17 @@ remaining 17 are tracked here rather than silently added, because an archive
 entry that names a missing script fails the tree assembly rather than the
 resolution step.
 
+`board.toml` only decides what gets BUILT. What reaches the kernel link comes
+from `configs/enchilada_defconfig`, and the two are not interchangeable: the
+baseline script appends `CONFIG_XNU_EXTRA_LD_ARCHIVES` verbatim and
+`test -f`-guards every switch-selected archive. The migrated defconfig named
+sixteen link inputs that nothing here produces — the seven format-1 probe
+archives below, plus corecrypto, pthread, sheng-ufs, software-aes, the
+verified-root bundle, the virtio bundle, legacy display, sheng-platform-power
+and boot-progress. `scripts/check-archives-linked.py` now fails when a switch
+or a `-force_load` asks for an input no recipe produces, when a path is asked
+for twice, or when both force-loaded archives compile the same source.
+
 ## Board GPU cold start
 
 `package/Sdm845Gcc.c`, `package/Sdm845Gpucc.c`, `package/Sdm845Dispcc.c`,
@@ -62,29 +73,16 @@ resolution step.
 `package/Sdm845GpuWindows.c`, `package/Sdm845GpuBringUp.c` and
 `package/Sdm845GpuProbe.c` are board code, not
 components: they need an archive entry of their own, `build-enchilada-gmu.py`,
-which compiles
+which compiles exactly those ten sources into `build/enchilada-gmu/libEnchiladaGmu.a`.
 
-    package/Sdm845Gcc.c
-    package/Sdm845Gpucc.c
-    package/Sdm845Dispcc.c
-    package/Sdm845Gmu.c
-    package/Sdm845GmuSmmu.c
-    package/Sdm845GmuBoardConfig.c
-    package/Sdm845GmuPlatform.c
-    package/Sdm845GpuWindows.c
-    package/Sdm845GpuBringUp.c
-    package/Sdm845GpuProbe.c
-    kits/AdrenoFirmware/AdrenoFirmware.c
-    kits/AdrenoFirmware/AdrenoHfi.c
-    kits/AdrenoFirmware/AdrenoHfiStartup.c
-    kits/AdrenoFirmware/AdrenoHfiVotes.c
-
-into the kernel link. `component:Adreno650` (entry 25, `scripts/build-adreno650.py`)
-is the other half: the driver's own objects and the three kits, without the
-alioth board package, probe, firmware arrays or staged accelerator that this
-repository does not carry. The two archives must not compile the same source, or
-the link gets two definitions of every board symbol; the split is exactly board
-code here, component code there.
+`component:Adreno650` (entry 25, `scripts/build-adreno650.py`) is the other
+half: the driver's own objects, the three kits (ArmSmmu4K, AdrenoPM4 and the
+four `kits/AdrenoFirmware` files) and no alioth board package, probe, firmware
+arrays or staged accelerator that this repository does not carry. The board
+archive therefore compiles no kit source at all — an earlier revision did, and
+since both archives are force-loaded that would have defined `AdrenoHfi*` twice.
+The split is board code here, component code there, and
+`check-archives-linked.py` enforces it.
 
 What remains for both is the XNU build record each script reads, which only
 exists after a kernel build on Linux.

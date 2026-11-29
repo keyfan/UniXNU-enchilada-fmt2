@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build the board GPU and display objects (SDM845 GCC votes, GPUCC, DISPCC, GMU SMMU, GMU, the board spans, the window binder, the window adapters, the order, the board entry) into one archive.
 
-The ten board sources are plain C and link against the pinned kits/AdrenoFirmware HFI transport.
+The ten board sources are plain C and call the pinned kits/AdrenoFirmware HFI transport. Those kit
+objects are deliberately NOT compiled here: component:Adreno650 (scripts/build-adreno650.py) already
+compiles AdrenoFirmware.c, AdrenoHfi.c, AdrenoHfiStartup.c and AdrenoHfiVotes.c into
+build/adreno740/libAdreno740.a, and both archives are force-loaded into the kernel, so a second copy
+here would define every one of those symbols twice. This archive is board code only.
 Compilation reuses the XNU build record of an existing kernel C file so the flags, include paths and
 target triple are exactly the kernel's; only the source and the output object are substituted.
 """
@@ -27,10 +31,6 @@ SOURCES = [
     (ROOT / 'package/Sdm845GpuWindows.c', OUT / 'Sdm845GpuWindows.o'),
     (ROOT / 'package/Sdm845GpuBringUp.c', OUT / 'Sdm845GpuBringUp.o'),
     (ROOT / 'package/Sdm845GpuProbe.c', OUT / 'Sdm845GpuProbe.o'),
-    (ROOT / 'kits/AdrenoFirmware/AdrenoFirmware.c', OUT / 'AdrenoFirmware.o'),
-    (ROOT / 'kits/AdrenoFirmware/AdrenoHfi.c', OUT / 'AdrenoHfi.o'),
-    (ROOT / 'kits/AdrenoFirmware/AdrenoHfiStartup.c', OUT / 'AdrenoHfiStartup.o'),
-    (ROOT / 'kits/AdrenoFirmware/AdrenoHfiVotes.c', OUT / 'AdrenoHfiVotes.o'),
 ]
 
 EXTRA = ['-I', str(ROOT / 'package'), '-I', str(ROOT / 'kits/AdrenoFirmware'),
