@@ -51,12 +51,15 @@ images until this path resolves and builds.
    touch, CPU frequency, gauge, SMMU survey, …). `ARCHIVES.md` maps all 25 to
    `component:` / `port` / `drop` and lists what must happen first (two
    missing components, twelve scripts to port).
-4. **GPU cold start.** `package/A650Gmu.c` must be adapted: SDM845 clock tree
-   (PLL1 → `gpu_cc_gmu_clk_src` 220 MHz → `hub_clk_src` 200 MHz → CXO_AON /
-   DEMET → 7 DT branches), the 19-entry RSCC/PDC setup table, RSCC wake-up
-   (`GMU_RSCC_CONTROL_REQ = 1<<1` → ACK bit1 → `RSCC_SEQ_BUSY_DRV0 == 0`),
-   `GMU_RPMH_CTRL |= 0x00000f11`, PDC start+enable only, the 168-byte /
-   3-queue HFI table, and the 4/3/14/10 startup messages.
+4. **GPU cold start.** Ported in `package/`: `Sdm845Gmu.c` carries the SDM845
+   constants, the 19-entry RSCC/PDC setup, the RSC wake-up
+   (`GMU_RSCC_CONTROL_REQ = 1<<1` -> ACK bit1 -> `RSCC_SEQ_BUSY_DRV0 == 0`),
+   `GMU_RPMH_CTRL |= 0x00000f11`, the 168-byte / 3-queue HFI table, the
+   4/3/14/10 startup messages and the GPU/GMU OPP tables, and `Sdm845Gpucc.c`
+   programs `gmu_clk_src` to 200 MHz (CFG `0x0602` off `GPLL0_OUT_MAIN_DIV`, the
+   rate Linux's `a6xx_gmu_resume` picks; the 220 MHz / `hub_clk_src` figures in
+   the earlier draft of this list were SM8550 ShengGmu numbers). What remains is
+   a host test for `Sdm845Gmu.c` and the first device boot.
 5. **Host.** `unixnu` and the packaging path need macOS or glibc Linux.
    Windows can only run `scripts/porting-record.py check`; the build must be
    verified on the Linux CI runner.
@@ -164,20 +167,27 @@ boot registers, `GMU_RPMH_CTRL |= 0x00000f11`, the DTCM version gate, the
 `SYSRESET` pulse and `HFI_CTRL_INIT`.
 
 It compiles clean against the vendored `kits/AdrenoFirmware` headers
-(`clang -fsyntax-only -std=c11`). `package/SDM845-GMU-PORT.md` records every
-difference and the remaining work: SDM845 GPU/GMU OPP tables, the GPUCC clock
-tree (PLL1/RCG, not just branch enables), the GMU SMMU context, and a host test
-in the style of the kit's `test_gmu.c`.
+(`clang -fsyntax-only -std=c11`) and already carries the GPU and GMU OPP tables.
+`package/SDM845-GMU-PORT.md` records every difference; of the items it listed,
+the GPUCC clock tree (`Sdm845Gpucc.c`) and the GMU SMMU context
+(`Sdm845GmuSmmu.c`) are now implemented and host-tested, leaving a host test in
+the style of the kit's `test_gmu.c` and the first device boot.
 
 ## GPUCC bring-up
 
-`package/Sdm845Gpucc.c` / `.h` implement the CX-domain and GPUCC branch bring-up the GMU needs
-before its first register access: clear `GPU_CX_GDSCR.SW_COLLAPSE` and poll `PWR_ON`, write the
-`0x1098` wake/sleep fields (mask `0xff0`, value `0xff0`) while the branch is disabled and only then
-enable it, enable `0x109c`, and read `gmu_clk_src` back. The R350 death is explained by that value:
-the probe wrote `0x00000f0f`, which reaches the enable bit and the reserved low nibble, not just the
-wake/sleep fields. `package/test_sdm845gpucc.c` runs three scenarios against a fake register file and
-passes.
+`package/Sdm845Gpucc.c` / `.h` implement the CX-domain and GPUCC bring-up the GMU needs before its
+first register access: clear `GPU_CX_GDSCR.SW_COLLAPSE` and poll `PWR_ON`, program `gmu_clk_src` to
+the 200 MHz row, write the `0x1098` wake/sleep fields (mask `0xff0`, value `0xff0`) while the branch
+is disabled and only then enable it, enable `0x109c`, and read the whole clock tree back. The 200 MHz
+row is CFG `0x00000602`: `clk-rcg2.c` stores `pre_div = 2*h-1` and computes
+`rate = parent*2/(pre_div+1)`, so divider field 2 against the 300 MHz `GPLL0_OUT_MAIN_DIV` parent gives
+exactly 200 MHz, matching Linux's `clk_set_rate(gmu->core_clk, 200000000)`. The write goes through
+the upstream shared-RCG sequence (`CMD_ROOT_EN` -> CFG -> poll `CMD_UPDATE` -> release), and a
+read-back mismatch is reported as `Sdm845GpuccStateMismatch` instead of being assumed away.
+`Sdm845GpuccConfigurePll1` brings FABIA `gpu_cc_pll1` up (`L=0x1a`, alpha `0xaab` = 499.2 MHz) for the
+500 MHz row; the cold start does not need it. The R350 death is explained by the old probe's
+`0x00000f0f`, which reaches the enable bit and the reserved low nibble, not just the wake/sleep
+fields. `package/test_sdm845gpucc.c` runs seven scenarios against a fake register file and passes.
 
 ## GMU SMMU context
 

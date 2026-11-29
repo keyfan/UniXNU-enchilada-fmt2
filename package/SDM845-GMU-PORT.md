@@ -29,13 +29,20 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
 
 1. **CX on** — `GPUCC_CX_GDSCR` (`0x0509106c`) bit 0 cleared, poll `0x05091540` bit 31.
 2. **GPUCC clocks** — `package/Sdm845Gpucc.c` implements the ordered bring-up (CX GDSC, then
-   `0x1098` wake/sleep fields written while disabled, then the branch enables, then a
-   `gmu_clk_src` read-back). Unit-tested against a fake register file: `package/test_sdm845gpucc.c`.
-   The full tree (PLL1/RCG) is still not programmed: The GMU register blocks may only be touched while
-   `gpu_cc_cx_gmu_clk` and the GPUCC AHB clock are actually running, which means the full tree:
-   PLL1 configure + enable → `hub_clk_src` 200 MHz → `gmu_clk_src` 220 MHz → CXO_AON/DEMET → the seven
-   DT branches. Our format-1 probe only set `0x1098`/`0x109c` bit 0 and never configured `0x1120`.
-   This is the first thing to bring over from `ShengGmu.c` / the SM8550 clock code.
+   `gmu_clk_src`, then `0x1098` wake/sleep fields written while disabled, then the branch enables,
+   then a clock-tree read-back). Unit-tested against a fake register file:
+   `package/test_sdm845gpucc.c` (7 scenarios).
+   `gmu_clk_src` (`0x1120`) is programmed to the 200 MHz row, CFG `0x00000602`: source 6
+   (`GPLL0_OUT_MAIN_DIV`, 300 MHz) with divider field 2, because `clk-rcg2.c` stores `pre_div = 2*h-1`
+   and computes `rate = parent*2/(pre_div+1)` → 300*2/3 = 200 MHz. That matches Linux
+   `a6xx_gmu_resume()`, which calls `clk_set_rate(gmu->core_clk, 200000000)` before enabling the
+   branches. The write goes through the upstream shared-RCG sequence: `CMD_ROOT_EN`, CFG, poll
+   `CMD_UPDATE`, release `CMD_ROOT_EN`. The 220 MHz / `hub_clk_src` figures in the earlier draft of
+   this file were ShengGmu (SM8550) constants and do not exist on SDM845.
+   `Sdm845GpuccConfigurePll1` additionally brings FABIA `gpu_cc_pll1` up (`L=0x1a`, alpha `0xaab`
+   = 499.2 MHz) for the 500 MHz row; the cold start does not need it, and `BringUp` does not touch
+   the PLL. Only `gpu_cc_cx_gmu_clk`, `gpu_cc_cxo_clk` and the GPUCC AHB clock are enabled here; the
+   CXO_AON/DEMET and seven DT branches are GX-side and stay unused until GX comes up.
 3. **GCC GPU clocks** — `gcc_gpu_cfg_ahb_clk` (`0x71004`), `gcc_gpu_mnoc_gfx_clk` (`0x7100c`),
    `gcc_gpu_snoc_dvm_gfx_clk` (`0x71018`), `gcc_ddrss_gpu_axi_clk` (`0x44038`). R358 measured all four
    already enabled on this device; keep the votes anyway.
@@ -48,8 +55,12 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
 ## Still missing before a device boot
 
 - [ ] SDM845 OPP tables (GPU and GMU) in `Sdm845GmuBuildStartup`.
-- [ ] The GPUCC clock tree (PLL1 / RCG) — the branch/GDSC half is in `Sdm845Gpucc.c`; PLL1 and the
-      `gmu_clk_src` divider still need the measured encoding.
+- [x] The GPUCC clock tree — `Sdm845Gpucc.c` programs `gmu_clk_src` to 200 MHz through the upstream
+      shared-RCG sequence and can bring PLL1 up for the 500 MHz row; both paths are host-tested.
+      The one assumption it cannot verify from GPUCC is that GPLL0 (and `gpll0_out_even`) is running;
+      it always is when the CPU boot chain handed us control.
+- [ ] SDM845 GPU core clock switching (`gpu_cc_pll1` 500 MHz ↔ `gmu_clk_src` rows) as part of the
+      OPP table wiring above; only the fixed 200 MHz GMU row is used at boot.
 - [x] The GMU SMMU context programming (`Sdm845GmuSmmu.c`, host-tested); the LPAE page tables for the four
       regions still come from the caller. Format-1 findings that carry over: `S2CR0.TYPE` must be 0
       (translation), `CBAR` type 1 (S1 translate / S2 bypass), `CB_SCTLR.M` set, `TCR.EAE` optional;

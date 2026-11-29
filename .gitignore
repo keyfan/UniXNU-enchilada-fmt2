@@ -1,0 +1,35 @@
+# Build outputs and caches. Everything here is re-derivable: `unixnu` assembles it under build/,
+# the host tests put their executables there, and the board archives are products, not sources.
+/build/
+/Build/
+/Conf/
+/out/
+/.cache/
+/refer/
+/.local*/
+
+# Local development files
+*.log
+*.swp
+*.swo
+*~
+.DS_Store
+.vscode/
+.idea/
+__pycache__/
+*.pyc
+*.dSYM/
+
+# Products that never belong in Git
+*.o
+*.a
+*.dylib
+*.efi
+*.dtb
+*.bc
+*.bin
+*.fw
+*.pem
+*.key
+.env
+local.toml
