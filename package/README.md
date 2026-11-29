@@ -33,6 +33,13 @@ cold-start module answers a bad config with one generic `Argument`; this layer n
 `Sdm845GmuBoardArenaInit` carves one aligned arena into the four spans, leaving the remainder to the
 icache.
 
+`Sdm845GpuProbe.c` / `Sdm845GpuProbe.h` are the board entry that joins those pieces: a plan carries
+the four register I/O adapters, one services pair, the arena, the firmware image, the poll budget,
+the SMMU routing and the startup table; the probe carves the arena, fills the measured SMMU context
+with `Sdm845GmuSmmuConfiguration` (SID 4, CBNdx 0, MAIR Normal non-cacheable), hands the cold start a
+freshly zeroed device, and runs `Sdm845GpuBringUp` with the default ops unless the caller overrides
+them. A board-config or SMMU refusal is reported before the first stage touches a register.
+
 `GpuPowerBoard.h` is the Sheng board's power/clock policy header and documents the two hard
 constraints:
 
@@ -58,10 +65,15 @@ Host tests (they build and run on any host, no device needed):
 - `test_sdm845gpubringup.c`: the four-step order against stub ops — each stage runs only after the
   previous one succeeded, a failure stops the sequence, and the completed mask and stage name report
   the step that failed.
+- `test_sdm845gpuprobe.c`: the board entry against the same stub ops — the arena carve, the SMMU
+  defaults, the zeroed device, the plan refusals (missing I/O, arena, firmware, budget, routing), the
+  board-config and SMMU refusals that must happen before any stage, the stop-at-first-failure order,
+  and the default-ops fallback.
 
 Build entries: `scripts/build-enchilada-gmu.py` archives these sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is
 `Sdm845GccEnableGpu` → `Sdm845GpuccBringUp` → `Sdm845GmuSmmu` → `Sdm845GmuColdStart`: the GPLL0 gates
 feed the RCG the GPUCC step programs, and the GMU is only touched once both are live.
 `Sdm845GpuBringUp.c` / `Sdm845GpuBringUp.h` own exactly that order in one call
-(`Sdm845GpuBringUp`), so a caller does not repeat it.
+(`Sdm845GpuBringUp`), so a caller does not repeat it, and `Sdm845GpuProbe` wraps that call with the
+board-config and SMMU-context assembly a probe needs.

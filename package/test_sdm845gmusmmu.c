@@ -49,6 +49,15 @@ int main(void)
     assert(f.r[(0x8000 + 0x020) / 4] == 0xa8301000u);     /* CB0 TTBR0 low word */
     assert(f.r[(0x8000 + 0x024) / 4] == 0x00000000u);     /* CB0 TTBR0 high word */
 
+    /* The board-defaults helper fills the measured context and refuses what the install would. */
+    Sdm845GmuSmmuConfig made;
+    assert(Sdm845GmuSmmuConfiguration(0xa8301000ull, 4, 0, &made) == 1);
+    assert(made.cbar == c.cbar && made.sctlr == c.sctlr && made.tcr == c.tcr && made.tcr2 == c.tcr2);
+    assert(made.mair0 == 0x0000ff00u && made.mair1 == 0u && made.sid == 4u && made.cbndx == 0u);
+    assert(Sdm845GmuSmmuConfiguration(0xa8301002ull, 4, 0, &made) == 0);
+    assert(Sdm845GmuSmmuConfiguration(0xa8301000ull, 0x10000u, 0, &made) == 0);
+    assert(Sdm845GmuSmmuConfiguration(0xa8301000ull, 4, 64, &made) == 0);
+
     /* A misaligned root table must be refused, and a bad bank index too. */
     Sdm845GmuSmmuConfig bad = c; bad.ttbr0 = 0xa8301802ull;
     assert(Sdm845GmuSmmuInstall(&io, &bad, &r) == 0);
@@ -62,6 +71,6 @@ int main(void)
     assert(Sdm845GmuSmmuFault(&io, 0, &r) == 1);
     assert(r.fsr == 0x00000402u && r.far == 0x282fd000u && r.fsynr0 == 0x00000021u);
 
-    puts("sdm845-gmu-smmu: geometry, install, refusals and fault decode passed");
+    puts("sdm845-gmu-smmu: geometry, defaults, install, refusals and fault decode passed");
     return 0;
 }

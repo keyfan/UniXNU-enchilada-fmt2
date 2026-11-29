@@ -74,6 +74,12 @@ int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *c
 /* Decode the last fault of a context bank (FSR/FAR/FSYNR0). */
 int Sdm845GmuSmmuFault(const Sdm845GmuSmmuIo *io, unsigned cbndx, Sdm845GmuSmmuResult *result);
 
+/* Fill the single context this board routes its GMU stream into, from the constants the board tests measured:
+ * CBAR S1 translate/S2 bypass, the SCTLR/TCR/TCR2 defaults, MAIR0 0x0000ff00 (attribute index 1 = Normal
+ * non-cacheable, which is what the GMU's buffers are mapped as) and MAIR1 0. Refuses a ttbr0 that is not 4 KiB
+ * aligned, a sid above 0xffff and a cbndx above 63. Returns 1 on success and leaves *out untouched otherwise. */
+int Sdm845GmuSmmuConfiguration(uint64_t ttbr0, uint32_t sid, unsigned cbndx, Sdm845GmuSmmuConfig *out);
+
 #ifdef __cplusplus
 }
 #endif

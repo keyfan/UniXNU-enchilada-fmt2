@@ -150,11 +150,12 @@ workflow in `.github/workflows/format2.yml` does exactly that (status →
 defconfig → fetch → tree → porting-record check); before that it compares
 `scripts/package.sh` against the upstream template (it must stay byte-identical),
 and before the network steps it
-compiles the six board GPU modules with the runner's clang and runs their host
+compiles the seven board GPU modules with the runner's clang and runs their host
 tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`, `test_sdm845gpucc`,
-`test_sdm845gmusmmu`, `test_sdm845gmu`, `test_sdm845gpubringup`), so a source
-regression fails before a fetch can mask it. The workflow needs the fork and the
-SoC layer published under the two repository names it names.
+`test_sdm845gmusmmu`, `test_sdm845gmu`, `test_sdm845gpubringup`,
+`test_sdm845gpuprobe`), so a source regression fails before a fetch can mask it.
+The workflow needs the fork and the SoC layer published under the two repository
+names it names.
 
 ## Why this order
 
@@ -201,6 +202,24 @@ the firmware image does not share a span; each failure carries its own status
 giving the icache all remaining bytes. `package/test_sdm845gmuboardconfig.c` pins
 the layout arithmetic and fifteen refusals, including that a rejected config leaves
 the caller's struct untouched.
+
+## Board entry
+
+`package/Sdm845GpuProbe.c` / `.h` are the one call a probe makes. Its plan carries
+the four register I/O adapters, the GMU services pair, the arena and firmware, the
+poll budget, the SMMU routing (SID, CBNdx, root table) and the startup table with
+its limits; the probe carves the arena, fills the measured SMMU context with
+`Sdm845GmuSmmuConfiguration` (CBAR S1 translate/S2 bypass, the SCTLR/TCR/TCR2
+defaults, MAIR0 Normal non-cacheable at index 1), hands the cold start a freshly
+zeroed device, and runs the four stages in order through `Sdm845GpuBringUp` with
+the default ops unless the caller overrides them. A missing plan member, a
+board-config refusal or an SMMU refusal is returned before the first register is
+touched (`Argument`, `BoardConfig`, `SmmuConfig`), and a stage failure is
+`BringUp` with `bringup.stage` naming the step. The result keeps the
+`Sdm845GmuConfig` — the four CPU/IOVA spans the driver would map — and every
+per-stage result. `package/test_sdm845gpuprobe.c` pins the plan refusals, the
+arena carve at its 112 KiB minimum, the SMMU defaults, the zeroed device, the
+stop-at-first-failure order and the default-ops fallback.
 
 ## GMU host tests
 
@@ -274,6 +293,10 @@ branches run. `package/Sdm845GpuBringUp.c` / `.h` own that order as one call (`S
 with `Sdm845GpuBringUpDefaultOps` naming the four real functions): it stops at the first failure and
 reports the stage, so a board or driver caller has one place to read the sequence. Its host test
 `package/test_sdm845gpubringup.c` pins the order, the stop rule and the stage names with stub ops.
+`Sdm845GpuProbe` wraps it: the caller fills a plan and gets the arena carve, the SMMU context from
+`Sdm845GmuSmmuConfiguration`, a zeroed device and the four stages in one call,
+`package/test_sdm845gpuprobe.c` pins that join and every refusal that must precede the first
+register.
 
 ## GMU SMMU context
 
@@ -281,5 +304,5 @@ reports the stage, so a board or driver caller has one place to read the sequenc
 `ID1 = 0x20008005` (NUMCB 5, pgshift 12, numpage 8, cb_base 0x8000), the eleven-word context order
 (CBA2R, CBAR, TCR2, TCR, TTBR0, TTBR1, S1_MAIR0/1, SCTLR), SMR0/S2CR0 routing for SID 4, a
 `sTLBIALLNSNH` + `sTLBGSYNC` and a read-back of every register, plus `Sdm845GmuSmmuFault` for the
-FSR/FAR/FSYNR0 decode. `package/test_sdm845gmusmmu.c` exercises geometry, install, the two refusal
+FSR/FAR/FSYNR0 decode. `package/test_sdm845gmusmmu.c` exercises geometry, the measured defaults, install, the two refusal
 paths and the fault decode against a fake register file.

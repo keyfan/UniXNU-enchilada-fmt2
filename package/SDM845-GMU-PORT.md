@@ -102,6 +102,13 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       range, CPU or IOVA aliasing, a firmware image that shares a span, the firmware sizes, the poll
       budget); `Sdm845GmuBoardArenaInit` carves one arena into the four spans. Host-tested, and it fills
       the config the cold start validates again on its own.
+- [x] The board entry — `package/Sdm845GpuProbe.c` is the one call a probe makes: it carves the arena,
+      fills the measured SMMU context (`Sdm845GmuSmmuConfiguration`: SID 4, CBNdx 0, MAIR Normal
+      non-cacheable), gives the cold start a freshly zeroed device, and runs the four stages in order
+      through `Sdm845GpuBringUp` (default ops unless the caller passes its own). A missing plan member,
+      a board-config refusal or an SMMU refusal is returned before the first stage runs, and the result
+      keeps the `Sdm845GmuConfig` (the four CPU/IOVA spans the driver maps) and the per-stage results.
+      Host-tested by `package/test_sdm845gpuprobe.c`.
 - [ ] Build the tree on Linux CI (`unixnu tree` cannot run on this Windows host — `os.symlink`).
 
 Host-test coverage, one line per module:
@@ -111,9 +118,10 @@ Host-test coverage, one line per module:
 | `package/test_sdm845gcc.c` | Six GPU branch votes, the four halt kinds, the shared `0x52004` read-modify-write, a stuck branch, injected I/O errors, argument checks |
 | `package/test_sdm845gpucc.c` | CX GDSC, the shared-RCG `gmu_clk_src` write and its read-back, FABIA PLL1, the 500 MHz row, a dropped CFG write |
 | `package/test_sdm845gmu.c` | Load-and-start phases 1-8, the 4/3/14/10 cold start, `SetFreq`, `PowerGx`, ten refusal/fault/timeout/mismatch controls |
-| `package/test_sdm845gmusmmu.c` | SMMU geometry, the install path, the refusals, the fault decode |
+| `package/test_sdm845gmusmmu.c` | SMMU geometry, the measured defaults, the install path, the refusals, the fault decode |
 | `package/test_sdm845gmuboardconfig.c` | The four-window layout, the arena carve, the firmware and poll-budget checks, the alignment/IOVA/window/aliasing refusals |
 | `package/test_sdm845gpubringup.c` | The GCC → GPUCC → SMMU → GMU order, the stop-at-first-failure rule, the completed mask, the stage names, argument and partial-table refusals |
+| `package/test_sdm845gpuprobe.c` | The plan joins, the SMMU defaults, the zeroed device, the plan/board/SMMU refusals that precede every stage, the stop-at-first-failure order, the default-ops fallback |
 
 `package/Sdm845GpuBringUp.c` is the one entry point a board or driver caller uses instead of the
 four calls: it runs `Sdm845GccEnableGpu`, `Sdm845GpuccBringUp`, `Sdm845GmuSmmuInstall` and

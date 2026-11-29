@@ -1,4 +1,4 @@
-﻿/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* GMU SMMU context programming -- see Sdm845GmuSmmu.h for the measured constants. */
 #include "Sdm845GmuSmmu.h"
 
@@ -106,6 +106,23 @@ int Sdm845GmuSmmuFault(const Sdm845GmuSmmuIo *io, unsigned cbndx, Sdm845GmuSmmuR
         rd(io, bank + 0x068u, &r->fsynr0) || rd(io, Sdm845SmmuGr0Sgfsr, &r->sgfsr) ||
         rd(io, Sdm845SmmuGr0Sgfar, &r->sgfar))
         return 0;
+    return 1;
+}
+
+int Sdm845GmuSmmuConfiguration(uint64_t ttbr0, uint32_t sid, unsigned cbndx, Sdm845GmuSmmuConfig *out)
+{
+    /* [PORT] the board tests' 0xa8301000 root table, arm-smmu's CBAR/SCTLR/TCR/TCR2 defaults, and MAIR0
+     * keeping Normal non-cacheable at attribute index 1 (the GMU's buffers are mapped without IOMMU_CACHE). */
+    if (!out || (ttbr0 & 0xfffull) || sid > 0xffffu || cbndx > 63) return 0;
+    out->sid = sid;
+    out->cbndx = cbndx;
+    out->ttbr0 = ttbr0;
+    out->cbar = SDM845_SMMU_CBAR_S1_TRANS_S2_BYPASS;
+    out->sctlr = SDM845_SMMU_SCTLR_DEFAULT;
+    out->tcr = SDM845_SMMU_TCR_DEFAULT;
+    out->tcr2 = SDM845_SMMU_TCR2_DEFAULT;
+    out->mair0 = 0x0000ff00u;
+    out->mair1 = 0x00000000u;
     return 1;
 }
 
