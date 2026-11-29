@@ -35,14 +35,16 @@ PACKAGE = Path(os.environ.get('ADRENO650_PACKAGE', str(BOARD)))
 sources = sorted(KITS.joinpath('ArmSmmu4K').glob('ArmSmmu4K*.c')) + [KITS / 'AdrenoPM4' / 'AdrenoPM4.c']
 sources += [KITS / 'AdrenoFirmware' / (name + '.c')
             for name in ('AdrenoFirmware', 'AdrenoHfi', 'AdrenoHfiStartup', 'AdrenoHfiVotes')]
-# The GPU half of NativeAdreno. NativeAdrenoService.cpp / GmuPlatform.cpp / GmuConfig.cpp stay out:
-# they are written against the SM8550 ShengGmu ABI, which this board does not provide.
+# The GPU half of NativeAdreno. These three were excluded until drivers/Adreno650/ShengGmu.h existed: they are written
+# against the SM8550 ShengGmu ABI, which this board did not provide, so including them was a compile error. The shim
+# now supplies that ABI as inline calls into package/Sdm845Gmu.c, package/Sdm845CmdDb.c and the board's startup tables,
+# so they compile here and the archive finally carries the driver's own GMU service, platform and config.
 sources += [driver / (name + '.cpp') for name in (
     'NativeAdrenoGpuContext', 'NativeAdrenoSmmuContext', 'NativeAdrenoSmmuMemory',
     'NativeAdrenoMemory', 'NativeAdrenoCpu', 'NativeAdrenoVm', 'NativeAdrenoRing',
     'NativeAdrenoSubmit', 'NativeAdrenoTimer', 'NativeAdrenoUserClient', 'NativeAdrenoPublish',
     'NativeAdrenoCpInit', 'NativeAdrenoIrq', 'NativeAdrenoGmuContext', 'NativeAdrenoGmuMemory',
-    'NativeAdrenoPreempt')]
+    'NativeAdrenoPreempt', 'NativeAdrenoGmuPlatform', 'NativeAdrenoGmuConfig', 'NativeAdrenoService')]
 # This board's GMU bring-up (package/Sdm845*.c) is NOT compiled here: it has its own archive entry,
 # scripts/build-enchilada-gmu.py, and compiling it twice would put two definitions of every board
 # symbol into the link. This archive is the component's own objects and kits.

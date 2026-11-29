@@ -204,5 +204,14 @@ it for the kernel's target and holds the host double in `package/test_sdm845gmu_
 The split is board code here, component code there, and
 `check-archives-linked.py` enforces it.
 
+The component archive also carries the driver's GPU half now — `NativeAdrenoService.cpp`,
+`NativeAdrenoGmuConfig.cpp` and `NativeAdrenoGmuPlatform.cpp` — which `build-adreno650.py` used to
+leave out because they were written against the SM8550 `ShengGmu` ABI. Five headers in
+`drivers/Adreno650/` supply that ABI as inline calls into `package/Sdm845Gmu.c`, so the archive links
+the driver's own cold-start service without a second GMU implementation. The three files still need
+`IOKit/IOTypes.h` and the XNU checkout, so only the Linux CI builds them; what this host proves is
+`work/tmp/shim_smoke.c` (C11 and C++17) against the board's real modules, plus
+`scripts/check-gmu-abi-shim.py` holding the translation to its claims.
+
 What remains for both is the XNU build record each script reads, which only
 exists after a kernel build on Linux.

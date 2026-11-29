@@ -418,6 +418,11 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                     else if(NativeAdrenoGmuPlatform::services(&time,&services))
                                         IOLog("NativeAdreno: GMU services refused\n");
                                     else {
+                                        /* bind() filled gmu_io_ and services(), but neither reaches the device on its
+                                         * own: ShengGmuColdStart reads d->io and d->services, so a device left empty is
+                                         * refused with Argument before a single register is touched. */
+                                        gmu_device_.io=gmu_io_;
+                                        gmu_device_.services=services;
                                         ShengGmuStartupLimits limits{4,100,1000,10000};
                                         const ShengGmuStatus started=ShengGmuColdStart(
                                             &gmu_device_,&config,&startup,&limits,&gmu_startup_);

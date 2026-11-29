@@ -258,8 +258,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: thirty-one checks in the table, `all-checks True` over
-the thirty-three rows the wrapper runs, and a fifteen-step workflow whose only
+Measured on this host: thirty-two checks in the table, `all-checks True` over
+the thirty-four rows the wrapper runs, and a fifteen-step workflow whose only
 hand-written `python scripts/...` line is the generator.
 
 ### The record is a claim about the tree
@@ -2323,6 +2323,89 @@ The probe stops at the first stage that fails, so on a fake register file that r
 GCC stage runs to completion (seven writes) and the GPUCC stage stops it on the CX domain's status
 before writing anything. The host test pins exactly that, plus every window guard, so the join is
 exercised end to end without hardware.
+
+## The driver's GPU half compiles here now
+
+`drivers/Adreno650` is the vendored `NativeAdreno` driver. Its GPU half -- `NativeAdrenoService.cpp`,
+`NativeAdrenoGmuConfig.cpp`, `NativeAdrenoGmuPlatform.cpp` -- was written against the SM8550
+`ShengGmu` ABI, and `scripts/build-adreno650.py` left all three out of the archive with a comment
+saying so. That comment was honest and the consequence was not: the archive linked, `CONFIG_XNU_NATIVE_ADRENO`
+loaded it, and the one file that would have called a cold start was never compiled.
+
+Five headers in `drivers/Adreno650/` supply the ABI. None of them implements anything: each is a
+translation into `package/`, so there is still exactly one GMU implementation on this board.
+
+* `ShengGmu.h` -- the five-window enum, the eleven statuses, `ShengGmuIo`/`ShengGmuServices`,
+  `ShengGmuConfig`/`ShengGmuResult`/`ShengGmuDevice`, the vote inputs, and both entry points as
+  `static inline` calls into `Sdm845GmuLoadAndStartHfi`/`Sdm845GmuColdStart`.
+* `ShengGmuCommandDb.h` -- the include `NativeAdrenoService.cpp:29` takes unconditionally. It carries
+  no constant, because the command DB window is a caller input on this board.
+* `ShengGmuSource.h` -- `SHENG_GMU_FIRMWARE_BYTES` (32768) and `sheng_gmu_firmware_sha256`, the same
+  digest `scripts/gen-gmu-firmware.py` pins.
+* `ShengGmuVotesSource.h` -- `SHENG_GMU_VOTES_CHIP_ID` as an alias of `SDM845_GMU_CHIP_ID`, not a
+  second number.
+* `ShengGmuCommandDbSource.h` -- `SHENG_GMU_COMMAND_DB_BASE 0x861E0000` and `..._BYTES 0x20000`.
+
+**The three `__has_include` guards are why the last three files matter more than they look.**
+`NativeAdrenoService.cpp:32/36/40` wraps its entire cold-start block in
+`#if __has_include("ShengGmuSource.h")` and its two siblings. A missing header there is not a compile
+error; it is a driver that builds, links, loads and boots nothing, without a line in the log. The
+shim's job is as much to make that block exist as to satisfy the compiler.
+
+Four defects surfaced while making the shim compile, and every one of them was real:
+
+* **The first draft's adapter dangled.** `ShengGmuIoAdapter` pointed the board's cookie at a
+  stack-local struct, so the pointer was dead the moment the call returned. Deleted: the two callback
+  sets have identical signatures, so `ShengGmuBoardIo` copies `cookie`/`read32`/`write32`/`barrier`
+  through and only re-slices the three windows the board's enum has (`ShengGmuGpu` and
+  `ShengGmuCxMisc` are dropped -- an a630 cold start never touches them, and
+  `Sdm845GmuIo.bytes` has no slot to hold them).
+* **`ShengGmuDevice` cannot be the board's struct.** The driver stores a five-window `ShengGmuIo` and a
+  `ShengGmuServices` that carries `sha256`; `Sdm845GmuDevice` holds three windows and no hash callback.
+  A `typedef` produced `assigning to 'Sdm845GmuServices' from incompatible type 'ShengGmuServices'`,
+  so the shim defines its own device and translates across the boundary -- `poisoned` and
+  `boot_attempted` included, so a GMU that faulted once is not retried behind the driver's back.
+* **`AdrenoHfiStartupArgument` does not exist.** The kit's enum is
+  `Success/Invalid/Busy/Poisoned/ClockError/WaitError/Timeout/PlatformFault/TransportError`.
+* **`{0}` is a warning in C++ under `-Werror`.** `(T){}` is a GNU extension there and a
+  missing-field-initializer elsewhere, so `SHENG_GMU_ZERO(type)` picks `type{}` in C++ and
+  `(type){0}` in C.
+
+The shim also found a bug in the driver itself: `gmu_device_` was declared and read but never filled.
+`bind()` filled `gmu_io_` and `services()` filled a local, and nothing copied either into the device
+that `ShengGmuColdStart` is handed, so the cold start would have refused with `Argument` before
+touching a register. `NativeAdrenoService.cpp` now assigns both immediately before the limits, with a
+comment that says why.
+
+Two claims in the shim are deliberately weaker than the SM8550 kit's, and both are recorded rather
+than papered over. There is no `sha256` call on this path, so `complete_hash_verified` is always `0`:
+the a630 loader copies 32 KiB straight into ITCM and reads every word back, which is a different
+proof, not a missing one. And `SHENG_GMU_COMMAND_DB_BASE` is inferred, not measured: the live FDT's
+`/soc/qcom,cmd-db@861e0000` declares `reg = <0xc3f000c 0x8>` -- eight bytes for a 144-byte header --
+and the unit address it does publish sits inside the board's own `removed_region`
+(`0x85fc0000+0x4b40000`). The extent comes from upstream's `aop-cmd-db-mem@85fe0000`, used as an
+upper bound; over-stating is safe because `Sdm845CmdDb` range-checks every access, under-stating
+would truncate the walk.
+
+`scripts/check-gmu-abi-shim.py` holds all of it: every `ShengGmu*`/`SHENG_GMU_*` name the driver uses
+is defined by one of the five headers, the window order and the three mapped windows, the eleven
+statuses, `complete_hash_verified = 0`, `legacy = 1` as the last assignment before `return built;` in
+both config translators, the two-language zero macro, the digest and length against
+`firmware/a630_gmu.bin`, the chip id against `Sdm845Gmu.h`, the command DB window against the board's
+carve-out, and that `NativeAdrenoService.cpp` both includes `ShengGmuCommandDb.h` before the guards
+and assigns `gmu_device_.io`/`.services`. Measured: `ok: drivers/Adreno650's 5 shim headers define all
+23 ShengGmu names the driver uses, the five-window order with 3 mapped, the eleven statuses and both
+entry points, report complete_hash_verified = 0 and legacy = 1, and carry this board's numbers
+(32768 bytes, digest b0..1f, chip id 0x06030001, command DB 0x861e0000+0x20000 inside
+removed_region)`. Eighteen mutations under `work/tmp/shim_negatives.py` fail it, including the three
+that would have made this round's work cosmetic: a firmware length copied from the SM8550 kit, a
+window enum in the board's order, and the device left empty before the cold start.
+
+What this does not prove: the three `.cpp` files were never compiled here. They need
+`IOKit/IOTypes.h` and `.cache/xnu-work`, neither of which exists on this host -- that build is the
+Linux CI's. The local evidence is `work/tmp/shim_smoke.c`, which links the shim against the real
+`Sdm845Gmu.c`, `Sdm845CmdDb.c` and `Sdm845GmuBoardConfig.c` and runs as both C11 and C++17 under
+`-Wall -Wextra -Werror`.
 
 ## The composition
 

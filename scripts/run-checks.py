@@ -75,6 +75,7 @@ CHECKS = [
     ("gmu-bw-table", "check-gmu-bw-table.py", [], ("pre",), False),
     ("gmu-hfi-v1", "check-gmu-hfi-v1.py", [], ("pre",), False),
     ("driver-symbols", "check-driver-symbols.py", [], ("pre",), False),
+    ("gmu-abi-shim", "check-gmu-abi-shim.py", [], ("pre",), False),
     ("gpu-windows", "check-gpu-windows.py", [], ("pre",), True),
     ("hfi-wire", "check-hfi-wire.py", [], ("pre",), False),
     ("config", "check-selected-config.py", [], ("post",), True),
