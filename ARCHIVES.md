@@ -112,6 +112,14 @@ call against one fake board with the real image, so the order and the register
 handoff between them are exercised without hardware. It is the closest thing to a
 boot this repository can run on Windows.
 
+The RSC and PDC setup that precedes the image is not the 19-entry table it once
+was. `a6xx_gmu_rpmh_init` only skips the PDC block for a650/a660, whose PDC lives in
+the AOP; an a630 owns its own, so the board writes the five-word sequencer
+microcode plus the TCS1 and TCS3 handshake words -- 31 PDC words in all, with the
+a630 branch's `0x30080` address offset and `0x3` for TCS3's second command.
+`scripts/check-gmu-pdc-writes.py` holds the module's table to that sequence, in
+order, and `package/test_sdm845gmu.c` pins the values.
+
 The image is loaded the way an a630 loads one: `a6xx_gmu.c:1640` marks the
 family legacy, and the legacy branch copies the whole file into
 `GMU_CM3_ITCM_START` word by word (the 32 KiB runs on into DTCM) instead of

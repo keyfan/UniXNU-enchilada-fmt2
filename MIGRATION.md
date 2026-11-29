@@ -187,7 +187,7 @@ and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 the firmware test compiles the array the generator derives from
 `firmware/a630_gmu.bin` first, which is why the generator runs at the top of that
 Those checks are not listed here any more. `scripts/run-checks.py` holds the
-table and the workflow calls it twice: `--stage pre` for the twelve checks that
+table and the workflow calls it twice: `--stage pre` for the thirteen checks that
 need only this repository and the SoC layer (trees and contracts, the memory map,
 the link inputs, the command blobs, the firmware image, the driver's weak globals
 and the HFI wire facts), so a source regression fails before a fetch can mask it,
@@ -231,7 +231,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: fifteen checks, `all-checks True`, and a fifteen-step
+Measured on this host: sixteen checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -601,6 +601,40 @@ spans (`Sdm845GmuBoardConfig.c`), the `Sdm845Gmu.c` host test and the
 GPU-core-clock question (it belongs to the GMU firmware, not the AP) are now
 implemented or resolved, leaving the first device boot and the Linux CI tree
 build.
+
+### The RSC and PDC sequence
+
+The 19-entry table this section used to describe was only partly right. Its last
+two writes were `PDC_GPU_SEQ_START_ADDR` and `PDC_GPU_ENABLE_PDC` under a comment
+saying the PDC sequence and its TCS commands belong to the AOP — true for the
+a650 kit this module was ported from, and false for an a630.
+`a6xx_gmu_rpmh_init` (`a6xx_gmu.c:510-627`) only takes that shortcut for a650 and
+a660; an a630 owns its own PDC, so Linux writes 29 more words before starting it:
+a five-word sequencer microcode (`0xfebea1e1 0xa5a4a3a2 0x8382a6e0 0xbce3e284
+0x002081fc`), twelve TCS1 words for the power-up handshake and twelve TCS3 words
+for the power-down one. The a630 branch is also where two numbers come from that
+look like constants and are not: `pdc_address_offset` is `0x30080` (a618/a640 use
+`0x30090`, a619 `0x300a0`) and TCS3's second command data is `0x3` (a618/a619/a650
+use `0x2`). Both now sit in the table with that provenance in a comment.
+
+Without the microcode the PDC has nothing to run when RPMh asks it to power the
+GPU up or down, so this was a boot-breaking omission, not tidiness — and nothing
+on this host would have noticed, because the host test's PDC window is a plain
+array that accepts any write. `package/test_sdm845gmu.c` now pins the whole block:
+the five microcode words, the TCS1 and TCS3 enables and command triples, and the
+`0x30080`/`0x3` values. `scripts/check-gmu-pdc-writes.py` goes further and compares
+the module's `{Sdm845GmuPdc, …}` entries — resolved through the module's own
+register enum, so a renamed constant still has to name the same dword — against the
+vendored a630 sequence, in order, and refuses a PDC block written before the RSC
+one (the sequencer reads its TCS configuration from RSCC's hidden words).
+
+Measured: `ok: the board writes the 31 PDC words Linux v6.6 writes for an a630 --
+the sequencer microcode, the TCS1 and TCS3 handshakes with the a630 address offset
+0x30080 -- after the RSC block, and the host test pins the values`. Five mutations
+under `work/tmp/pdc_writes_negatives.py` are caught: dropping the microcode back to
+the two setup writes, swapping TCS1's command data, moving the address offset to
+the a618/a640 `0x30090`, giving TCS3 the a650 `0x2`, and loosening either of the two
+test pins.
 
 ## Board memory spans
 

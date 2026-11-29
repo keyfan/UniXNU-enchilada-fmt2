@@ -24,6 +24,15 @@ enum {
     RSCC_PDC_MATCH_VALUE_HI = 0x00a, RSCC_PDC_SLAVE_ID_DRV0 = 0x00b, RSCC_HIDDEN_TCS_CMD0_ADDR = 0x00d,
     RSCC_HIDDEN_TCS_CMD0_DATA = 0x00e, RSCC_OVERRIDE_START_ADDR = 0x100, RSCC_SEQ_BUSY_DRV0 = 0x101,
     RSCC_SEQ_MEM_0_DRV0 = 0x180,
+    /* a6xx.xml.h, through pdc_write()'s dword offsets: the PDC sequencer microcode,
+     * then the two TCS banks that drive the power-up and power-down handshakes. */
+    PDC_GPU_SEQ_MEM_0 = 0x0000,
+    PDC_GPU_TCS1_CONTROL = 0x1572, PDC_GPU_TCS1_CMD_ENABLE_BANK = 0x1573,
+    PDC_GPU_TCS1_CMD_WAIT_FOR_CMPL_BANK = 0x1574, PDC_GPU_TCS1_CMD0_MSGID = 0x1575,
+    PDC_GPU_TCS1_CMD0_ADDR = 0x1576, PDC_GPU_TCS1_CMD0_DATA = 0x1577,
+    PDC_GPU_TCS3_CONTROL = 0x15d6, PDC_GPU_TCS3_CMD_ENABLE_BANK = 0x15d7,
+    PDC_GPU_TCS3_CMD_WAIT_FOR_CMPL_BANK = 0x15d8, PDC_GPU_TCS3_CMD0_MSGID = 0x15d9,
+    PDC_GPU_TCS3_CMD0_ADDR = 0x15da, PDC_GPU_TCS3_CMD0_DATA = 0x15db,
     PDC_GPU_ENABLE_PDC = 0x1140, PDC_GPU_SEQ_START_ADDR = 0x1148,
 };
 /* A6XX_GMU_IRQ_MASK (WDOG_BITE, HOST_AHB_BUS_ERROR, FENCE_ERR) and A6XX_HFI_IRQ_MASK (CM3_FAULT). */
@@ -244,7 +253,35 @@ Sdm845GmuStatus Sdm845GmuLoadAndStartHfi(Sdm845GmuDevice *d, const Sdm845GmuConf
         {Sdm845GmuRscc, RSCC_SEQ_MEM_0_DRV0, 0xa7a506a0u}, {Sdm845GmuRscc, RSCC_SEQ_MEM_0_DRV0 + 1, 0xa1e6a6e7u},
         {Sdm845GmuRscc, RSCC_SEQ_MEM_0_DRV0 + 2, 0xa2e081e1u}, {Sdm845GmuRscc, RSCC_SEQ_MEM_0_DRV0 + 3, 0xe9a982e2u},
         {Sdm845GmuRscc, RSCC_SEQ_MEM_0_DRV0 + 4, 0x0020e8a8u},
-        /* pdc_in_aop: the PDC sequence and its TCS commands belong to the AOP; only start and enable it */
+        /* The PDC block. a6xx_gmu_rpmh_init only skips this for a650/a660, whose PDC lives
+         * in the AOP; an a630 owns its own, so Linux writes the sequencer microcode and both
+         * TCS banks here. The a630 branch of that code also picks pdc_address_offset 0x30080
+         * (a618/a640 use 0x30090, a619 0x300a0) and 0x3 for TCS3's second command, which is
+         * what makes this a per-chip table rather than a constant. */
+        {Sdm845GmuPdc, PDC_GPU_SEQ_MEM_0, 0xfebea1e1u}, {Sdm845GmuPdc, PDC_GPU_SEQ_MEM_0 + 1, 0xa5a4a3a2u},
+        {Sdm845GmuPdc, PDC_GPU_SEQ_MEM_0 + 2, 0x8382a6e0u}, {Sdm845GmuPdc, PDC_GPU_SEQ_MEM_0 + 3, 0xbce3e284u},
+        {Sdm845GmuPdc, PDC_GPU_SEQ_MEM_0 + 4, 0x002081fcu},
+        /* TCS1: the power-up sequence. Enable the bank, wait for no command, load three
+         * commands: MSGID 0x10108 (the PDC's own message id) to 0x30010, to 0x30000 and to
+         * the address offset. */
+        {Sdm845GmuPdc, PDC_GPU_TCS1_CMD_ENABLE_BANK, 7}, {Sdm845GmuPdc, PDC_GPU_TCS1_CMD_WAIT_FOR_CMPL_BANK, 0},
+        {Sdm845GmuPdc, PDC_GPU_TCS1_CONTROL, 0},
+        {Sdm845GmuPdc, PDC_GPU_TCS1_CMD0_MSGID, 0x10108u}, {Sdm845GmuPdc, PDC_GPU_TCS1_CMD0_ADDR, 0x30010u},
+        {Sdm845GmuPdc, PDC_GPU_TCS1_CMD0_DATA, 1},
+        {Sdm845GmuPdc, PDC_GPU_TCS1_CMD0_MSGID + 4, 0x10108u}, {Sdm845GmuPdc, PDC_GPU_TCS1_CMD0_ADDR + 4, 0x30000u},
+        {Sdm845GmuPdc, PDC_GPU_TCS1_CMD0_DATA + 4, 0},
+        {Sdm845GmuPdc, PDC_GPU_TCS1_CMD0_MSGID + 8, 0x10108u}, {Sdm845GmuPdc, PDC_GPU_TCS1_CMD0_ADDR + 8, 0x30080u},
+        {Sdm845GmuPdc, PDC_GPU_TCS1_CMD0_DATA + 8, 0},
+        /* TCS3: the power-down sequence, the same three commands with data 2, 3 and 3. */
+        {Sdm845GmuPdc, PDC_GPU_TCS3_CMD_ENABLE_BANK, 7}, {Sdm845GmuPdc, PDC_GPU_TCS3_CMD_WAIT_FOR_CMPL_BANK, 0},
+        {Sdm845GmuPdc, PDC_GPU_TCS3_CONTROL, 0},
+        {Sdm845GmuPdc, PDC_GPU_TCS3_CMD0_MSGID, 0x10108u}, {Sdm845GmuPdc, PDC_GPU_TCS3_CMD0_ADDR, 0x30010u},
+        {Sdm845GmuPdc, PDC_GPU_TCS3_CMD0_DATA, 2},
+        {Sdm845GmuPdc, PDC_GPU_TCS3_CMD0_MSGID + 4, 0x10108u}, {Sdm845GmuPdc, PDC_GPU_TCS3_CMD0_ADDR + 4, 0x30000u},
+        {Sdm845GmuPdc, PDC_GPU_TCS3_CMD0_DATA + 4, 3},
+        {Sdm845GmuPdc, PDC_GPU_TCS3_CMD0_MSGID + 8, 0x10108u}, {Sdm845GmuPdc, PDC_GPU_TCS3_CMD0_ADDR + 8, 0x30080u},
+        {Sdm845GmuPdc, PDC_GPU_TCS3_CMD0_DATA + 8, 3},
+        /* setup_pdc: start the sequencer and enable the PDC. */
         {Sdm845GmuPdc, PDC_GPU_SEQ_START_ADDR, 0}, {Sdm845GmuPdc, PDC_GPU_ENABLE_PDC, 0x80000001u},
     };
     for (unsigned i = 0; i < sizeof rsc / sizeof rsc[0]; ++i)

@@ -47,6 +47,13 @@ enum {
     RSCC_PDC_MATCH_VALUE_HI = 0x00a, RSCC_PDC_SLAVE_ID_DRV0 = 0x00b, RSCC_HIDDEN_TCS_CMD0_ADDR = 0x00d,
     RSCC_HIDDEN_TCS_CMD0_DATA = 0x00e, RSCC_OVERRIDE_START_ADDR = 0x100, RSCC_SEQ_BUSY_DRV0 = 0x101,
     RSCC_SEQ_MEM_0_DRV0 = 0x180,
+    PDC_GPU_SEQ_MEM_0 = 0x0000,
+    PDC_GPU_TCS1_CONTROL = 0x1572, PDC_GPU_TCS1_CMD_ENABLE_BANK = 0x1573,
+    PDC_GPU_TCS1_CMD_WAIT_FOR_CMPL_BANK = 0x1574, PDC_GPU_TCS1_CMD0_MSGID = 0x1575,
+    PDC_GPU_TCS1_CMD0_ADDR = 0x1576, PDC_GPU_TCS1_CMD0_DATA = 0x1577,
+    PDC_GPU_TCS3_CONTROL = 0x15d6, PDC_GPU_TCS3_CMD_ENABLE_BANK = 0x15d7,
+    PDC_GPU_TCS3_CMD_WAIT_FOR_CMPL_BANK = 0x15d8, PDC_GPU_TCS3_CMD0_MSGID = 0x15d9,
+    PDC_GPU_TCS3_CMD0_ADDR = 0x15da, PDC_GPU_TCS3_CMD0_DATA = 0x15db,
     PDC_GPU_ENABLE_PDC = 0x1140, PDC_GPU_SEQ_START_ADDR = 0x1148,
 };
 
@@ -363,6 +370,24 @@ static void expect_success(void)
     assert(fake.rscc[RSCC_SEQ_MEM_0_DRV0 + 2] == 0xa2e081e1u && fake.rscc[RSCC_SEQ_MEM_0_DRV0 + 3] == 0xe9a982e2u);
     assert(fake.rscc[RSCC_SEQ_MEM_0_DRV0 + 4] == 0x0020e8a8u);
     assert(fake.pdc[PDC_GPU_ENABLE_PDC] == 0x80000001u && fake.pdc[PDC_GPU_SEQ_START_ADDR] == 0u);
+    /* The PDC block itself. a6xx_gmu_rpmh_init only skips it for a650/a660, whose PDC lives in
+     * the AOP; an a630 owns its own, so the sequencer microcode and both TCS banks are written
+     * here, with the a630 branch's 0x30080 address offset and 0x3 for TCS3's second command. */
+    assert(fake.pdc[PDC_GPU_SEQ_MEM_0] == 0xfebea1e1u && fake.pdc[PDC_GPU_SEQ_MEM_0 + 1] == 0xa5a4a3a2u);
+    assert(fake.pdc[PDC_GPU_SEQ_MEM_0 + 2] == 0x8382a6e0u && fake.pdc[PDC_GPU_SEQ_MEM_0 + 3] == 0xbce3e284u);
+    assert(fake.pdc[PDC_GPU_SEQ_MEM_0 + 4] == 0x002081fcu);
+    assert(fake.pdc[PDC_GPU_TCS1_CMD_ENABLE_BANK] == 7u && fake.pdc[PDC_GPU_TCS1_CMD_WAIT_FOR_CMPL_BANK] == 0u);
+    assert(fake.pdc[PDC_GPU_TCS1_CONTROL] == 0u);
+    assert(fake.pdc[PDC_GPU_TCS1_CMD0_MSGID] == 0x10108u && fake.pdc[PDC_GPU_TCS1_CMD0_ADDR] == 0x30010u);
+    assert(fake.pdc[PDC_GPU_TCS1_CMD0_DATA] == 1u);
+    assert(fake.pdc[PDC_GPU_TCS1_CMD0_ADDR + 4] == 0x30000u && fake.pdc[PDC_GPU_TCS1_CMD0_DATA + 4] == 0u);
+    assert(fake.pdc[PDC_GPU_TCS1_CMD0_ADDR + 8] == 0x30080u && fake.pdc[PDC_GPU_TCS1_CMD0_DATA + 8] == 0u);
+    assert(fake.pdc[PDC_GPU_TCS3_CMD_ENABLE_BANK] == 7u && fake.pdc[PDC_GPU_TCS3_CMD_WAIT_FOR_CMPL_BANK] == 0u);
+    assert(fake.pdc[PDC_GPU_TCS3_CONTROL] == 0u);
+    assert(fake.pdc[PDC_GPU_TCS3_CMD0_MSGID] == 0x10108u && fake.pdc[PDC_GPU_TCS3_CMD0_ADDR] == 0x30010u);
+    assert(fake.pdc[PDC_GPU_TCS3_CMD0_DATA] == 2u);
+    assert(fake.pdc[PDC_GPU_TCS3_CMD0_ADDR + 4] == 0x30000u && fake.pdc[PDC_GPU_TCS3_CMD0_DATA + 4] == 3u);
+    assert(fake.pdc[PDC_GPU_TCS3_CMD0_ADDR + 8] == 0x30080u && fake.pdc[PDC_GPU_TCS3_CMD0_DATA + 8] == 3u);
     assert(fake.core[GMU_PWR_COL_CP_RESP] == 0u);
     assert(fake.core[GMU_RSCC_CONTROL_REQ] == 0u);
     /* Phase 7: HFI init was written and the ready status was polled. */
