@@ -640,6 +640,18 @@ the zeroed tail, the four-byte alignment the word copies need, and then hands th
 blobs are deliberately absent: they are only needed once the ring is submitted or the secure processor is
 brought up, and carrying them now would be unused data in the link.
 
+The driver does not include the generated header, which is why this seam needs a check rather than a
+type. `NativeAdrenoService.cpp` declares `native_adreno_firmware_image` and its size weak and tests
+their addresses at run time, so a board that names them differently links and then reports "no
+embedded GMU firmware in this image" on the device with no build error to point at. The generator
+therefore emits the image a second time as a link-time alias of `Sdm845GmuFirmwareImage` - one object
+under two names, not a copy - and the size as a `uint64_t`, the type the driver reads; a 32-bit
+definition would leave it reading four bytes nobody wrote. The SQE pair stays undefined on purpose,
+which is safe because the driver computes `sqe_bytes` from it and guards the copy with `if(sqe_bytes)`.
+`scripts/check-driver-symbols.py` reads the driver's declarations, requires every weak
+`native_adreno_*` global to be classified as supplied or absent, and holds the two sides to the same
+types and definitions, so a rename on either side fails a check instead of failing on the phone.
+
 ## The attach join
 
 `package/Sdm845GpuProbe.c` wants four prepared register adapters, a services pair, a carved arena, the

@@ -87,7 +87,12 @@ objects in all — into
 `build/enchilada-gmu/libEnchiladaGmu.a`. The firmware object is generated from
 `firmware/a630_gmu.bin` at the start of every build, because the cold start copies
 the image and a payload has no file system to read it from; the blob is committed
-once and `scripts/check-gmu-firmware.py` re-hashes both it and the generated C.
+once and `scripts/check-gmu-firmware.py` re-hashes both it and the generated C. The
+generated object also defines the driver's two weak names --
+`native_adreno_firmware_image` as a link-time alias of the same 32 KiB object and
+`native_adreno_firmware_image_size` as a `uint64_t` -- because
+`NativeAdrenoService.cpp` looks for them by address and not by header;
+`scripts/check-driver-symbols.py` holds the two sides together.
 
 `component:Adreno650` (entry 25, `scripts/build-adreno650.py`) is the other
 half: the driver's own objects, the three kits (ArmSmmu4K, AdrenoPM4 and the

@@ -113,6 +113,25 @@ static void expect_arena(void) {
     }
 }
 
+/* The driver's own names for this image. drivers/Adreno650/NativeAdrenoService.cpp declares both weak
+ * and checks their addresses at run time, so a rename on the board side does not fail a build - it
+ * silently turns into "no embedded GMU firmware in this image" on the device. That is why the test
+ * asserts the link-time facts rather than the names alone: one object under two names, and a 64-bit
+ * size, because a 32-bit definition would leave the driver reading four bytes nobody wrote. */
+static void expect_driver_names(void) {
+    /* Through volatile pointers on purpose: a direct `a == b` of two distinct declared arrays is folded
+     * to false by the C rule that distinct objects have distinct addresses, which is exactly the fact the
+     * alias breaks. The addresses have to be read at run time for the assertion to mean anything. */
+    const uint8_t *volatile aliased = native_adreno_firmware_image;
+    const uint8_t *volatile canonical = Sdm845GmuFirmwareImage;
+    CHECK_EQ((uintptr_t)aliased, (uintptr_t)canonical);
+    CHECK_EQ((uintptr_t)&native_adreno_firmware_image[0], (uintptr_t)&Sdm845GmuFirmwareImage[0]);
+    CHECK_EQ(memcmp(native_adreno_firmware_image, Sdm845GmuFirmwareImage, SDM845_GMU_FIRMWARE_BYTES), 0);
+    CHECK_EQ(sizeof native_adreno_firmware_image_size, 8u);
+    CHECK_EQ(native_adreno_firmware_image_size, (unsigned long long)SDM845_GMU_FIRMWARE_BYTES);
+    CHECK_EQ(((uintptr_t)&native_adreno_firmware_image_size) % 8u, 0u);
+}
+
 /* The image is 32 KiB; the refusal boundaries are the cold start's own window, not arbitrary. */
 static void expect_refusals(void) {
     static uint8_t small[16];
@@ -137,12 +156,14 @@ static void expect_refusals(void) {
 
 int main(void) {
     expect_image();
+    expect_driver_names();
     expect_arena();
     expect_refusals();
 
     printf("sdm845-gmu-firmware: %u checks, %u failures\n", g_checks, g_failures);
     if (g_failures)
         return 1;
-    printf("sdm845-gmu-firmware: the 32 KiB image, its size, its hash, its edges and the arena carve passed\n");
+    printf("sdm845-gmu-firmware: the 32 KiB image, its size, its hash, its edges, the driver's two names "
+           "and the arena carve passed\n");
     return 0;
 }

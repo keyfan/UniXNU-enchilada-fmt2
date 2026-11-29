@@ -39,11 +39,29 @@ The binary is the single source of truth; the C form is generated, never hand-ed
 python scripts/gen-gmu-firmware.py            # writes build/enchilada-gmu/Sdm845GmuFirmware.{c,h}
 python scripts/gen-gmu-firmware.py --check-only
 python scripts/check-gmu-firmware.py          # size, hash, and a parse-back of the generated C
+python scripts/check-driver-symbols.py        # the globals the driver declares weak
 ```
 
 `scripts/build-enchilada-gmu.py` runs the generator before it compiles, so the archive always carries
 the bytes of the blob in this directory. `scripts/check-gmu-firmware.py` parses the generated array
 back and re-hashes it, which is what catches a generator bug rather than a hand-edit.
+
+## The names the driver looks for
+
+`drivers/Adreno650/NativeAdrenoService.cpp` does not include this header. It declares four globals
+weak - `native_adreno_firmware_image` and `native_adreno_firmware_image_size`, plus the same pair for
+the SQE - and checks their addresses at run time, because the component has to build without a board.
+
+The generated source therefore defines the first two: the image as a link-time alias of
+`Sdm845GmuFirmwareImage` (one 32 KiB object under two names - a second array would double what the
+payload carries and let the copies drift) and the size as a `uint64_t`, which is the type the driver
+declares; a 32-bit definition would leave it reading four bytes nobody wrote. The SQE pair stays
+undefined on purpose: the driver's `sqe_bytes` guard is zero when the symbols are absent, so nothing
+tries to copy an image that is not there.
+
+`scripts/check-driver-symbols.py` classifies every weak `native_adreno_*` global the driver declares
+as supplied or absent, then checks the types and the definitions on this side. Without it a rename on
+either side still links and only shows up as "no embedded GMU firmware in this image" on the device.
 
 ## Licensing
 

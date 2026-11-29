@@ -20,6 +20,14 @@ The generated files land in the build directory and are not committed:
 
 `scripts/check-gmu-firmware.py` parses the generated C back and re-hashes it, so a generator bug (a
 dropped trailing byte, a `0x`-prefix slip) fails the check instead of shipping a corrupt image.
+
+The same generated file also answers to the names the driver looks for. `NativeAdrenoService.cpp`
+declares `native_adreno_firmware_image` and `native_adreno_firmware_image_size` weak and checks them at
+run time, so the archive has to define exactly those names or the driver reports that the image carries
+no firmware. `native_adreno_firmware_image` is a link-time alias of `Sdm845GmuFirmwareImage` - one
+32 KiB object, two names - and the size is 64-bit because that is how the driver declares it;
+`scripts/check-driver-symbols.py` holds the two sides together so a rename on either side fails a check
+rather than falling back to "no embedded GMU firmware" on the device.
 """
 import argparse
 import hashlib
@@ -82,6 +90,13 @@ extern "C" {{
 extern const uint8_t Sdm845GmuFirmwareImage[SDM845_GMU_FIRMWARE_BYTES];
 extern const uint32_t Sdm845GmuFirmwareImageSize;
 
+/* The names drivers/Adreno650/NativeAdrenoService.cpp declares weak, and checks at run time. The
+ * image is one object under both names (a link-time alias), not a second 32 KiB copy, and the size is
+ * 64-bit because that is the type the driver declares - a 32-bit definition would leave the driver
+ * reading four bytes it never wrote. scripts/check-driver-symbols.py holds the two sides together. */
+extern const uint8_t native_adreno_firmware_image[SDM845_GMU_FIRMWARE_BYTES];
+extern const uint64_t native_adreno_firmware_image_size;
+
 #ifdef __cplusplus
 }}
 #endif
@@ -104,6 +119,14 @@ const uint8_t Sdm845GmuFirmwareImage[SDM845_GMU_FIRMWARE_BYTES] = {{
 }};
 
 const uint32_t Sdm845GmuFirmwareImageSize = SDM845_GMU_FIRMWARE_BYTES;
+
+/* The driver's name for the same bytes. An alias and not a copy: a second array would double what the
+ * payload carries and would let the two diverge the moment someone edits one of them. The target has
+ * to be defined in this translation unit, which it is, one block above. */
+extern const uint8_t native_adreno_firmware_image[SDM845_GMU_FIRMWARE_BYTES]
+    __attribute__((alias("Sdm845GmuFirmwareImage")));
+
+const uint64_t native_adreno_firmware_image_size = SDM845_GMU_FIRMWARE_BYTES;
 '''
 
 

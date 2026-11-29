@@ -152,8 +152,16 @@ carry the bytes; carrying them twice — a committed array plus a hand-copied ha
 drift, so the blob is committed once and everything else is derived and checked. The generator refuses a
 blob whose size or SHA-256 differs from the pinned `b07f9029…`, and `scripts/check-gmu-firmware.py`
 parses the generated C back into bytes and re-hashes it, which is what catches a generator bug rather
-than a hand edit. The blob's provenance and the reason the SQE and ZAP images are not here are in
-`firmware/README.md`.
+than a hand edit.
+
+The generated file also answers to the names the driver looks for: `NativeAdrenoService.cpp` declares
+`native_adreno_firmware_image` and `native_adreno_firmware_image_size` weak and checks their addresses
+at run time, so the generator emits the image once more as a link-time alias of
+`Sdm845GmuFirmwareImage` and the size as a `uint64_t` (the driver's own type). The SQE pair stays
+undefined on purpose and `scripts/check-driver-symbols.py` classifies every weak `native_adreno_*`
+global the driver declares as supplied or absent, so a rename fails a check instead of turning into
+"no embedded GMU firmware in this image" on the device. The blob's provenance and the reason the SQE
+and ZAP images are not here are in `firmware/README.md`.
 
 Host tests (they build and run on any host, no device needed):
 
@@ -190,7 +198,10 @@ Host tests (they build and run on any host, no device needed):
   generator printed, the 32-bit FNV-1a check over all 32 KiB, the first sixteen bytes and the zeroed
   tail, the four-byte alignment the cold start's word copies need, and then the image handed to the real
   arena carve, so the firmware and the four windows are proven not to overlap. The refusals are the
-  cold start's own window: 16 bytes, 1 MiB, and a missing pointer.
+  cold start's own window: 16 bytes, 1 MiB, and a missing pointer. The driver's two names are checked as
+  link-time facts: both names have to reach the same object (read through a volatile pointer, because a
+  direct comparison of two declared arrays is folded to false), and the size has to be eight bytes wide
+  and equal to the image length.
 - `test_sdm845gmuboardconfig.c`: the four-window layout and its refusals — a wrong IOVA, a short
   window, an unaligned span, the firmware sizes, the poll budget, CPU and IOVA aliasing, a firmware
   image that shares a span, and the arena carve at its minimum size.

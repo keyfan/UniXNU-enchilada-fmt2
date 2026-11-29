@@ -175,6 +175,14 @@ jobs:
         run: |
           python scripts/check-gpu-windows.py --soc ../UniXNU-sdm845-common
 
+      # The driver finds the firmware through weak globals, not a header: a rename on either side links and
+      # then silently reports "no embedded GMU firmware". This holds the driver's declarations and the
+      # generated definitions to the same set, including the ones that are absent on purpose.
+      - name: Check the driver's weak globals against the firmware
+        working-directory: device
+        run: |
+          python scripts/check-driver-symbols.py
+
       - name: Resolve feeds, components and patches
         working-directory: device
         run: |
