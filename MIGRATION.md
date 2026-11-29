@@ -103,7 +103,10 @@ images until this path resolves and builds.
    programs `gmu_clk_src` to 200 MHz (CFG `0x0602` off `GPLL0_OUT_MAIN_DIV`, the
    rate Linux's `a6xx_gmu_resume` picks; the 220 MHz / `hub_clk_src` figures in
    the earlier draft of this list were SM8550 ShengGmu numbers). What remains is
-   the first device boot (and the Linux CI tree build).
+   the first device boot (and the Linux CI tree build). The two clock modules are
+   no longer merely tested: `drivers/Adreno650/ShengGmuClock.h` votes them before
+   the first GMU register write and refuses to start the GMU when the vote fails —
+   see "Nothing voted the GPU clock".
 5. **Host.** `unixnu` and the packaging path need macOS or glibc Linux.
    Windows can only run `scripts/porting-record.py check`; the build must be
    verified on the Linux CI runner.
@@ -258,8 +261,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: thirty-two checks in the table, `all-checks True` over
-the thirty-four rows the wrapper runs, and a fifteen-step workflow whose only
+Measured on this host: thirty-three checks in the table, `all-checks True` over
+the thirty-five rows the wrapper runs, and a fifteen-step workflow whose only
 hand-written `python scripts/...` line is the generator.
 
 ### The record is a claim about the tree
@@ -2465,6 +2468,47 @@ still parses, not that it links or runs. The evidence for this section's *values
 `major==6 && minor==3` test, the `debug_iova` threading into the debug selection and `end_iova`, the
 absence of the `0xffc000`/`0x7000` literals in `NativeAdrenoGmuConfig.cpp`, and the chip id reaching
 `bringUp`. Eleven mutations cover it, all caught.
+
+### Nothing voted the GPU clock
+
+`package/Sdm845Gcc.c` votes six branches and `package/Sdm845Gpucc.c` brings up the CX GDSC, the
+`gmu_clk_src` row and two branches, and both had host tests and a checker. The driver called neither.
+It bound the GMU window and walked straight into the SMMU and the cold start, so on a cold board the
+first GMU register write would have landed on a clock tree that was never enabled -- and a gated clock
+does not fault, it ignores the write, so the symptom would have been a cold start that hangs with no
+error line anywhere. Nothing in the driver looked wrong at review time: the missing piece was an
+absence, and absences do not show up in a diff.
+
+The join is `drivers/Adreno650/ShengGmuClock.h`, header-only, because the driver owns its own windows:
+this board publishes no clock-controller service (the three IOKit personalities in `Info.plist` are the
+GPU, the SMMU and the GMU), so `NativeAdrenoService.cpp` maps GCC `0x100000+0x1f0000` and GPUCC
+`0x5090000+0x9000` itself with `IODeviceMemory::withRange`, exactly the way the command DB already
+reaches its range. Both windows and their sizes are in `ShengGmuClockSource.h` and are **measured**,
+not inferred: they are the two `reg` properties of `clock-controller@100000` and
+`clock-controller@5090000` in `dts/sdm845.dtsi`. The sizes are also the minimums each module needs --
+the highest GCC register is `0x71018` (`Sdm845GccGpuSnocDvmCbcr`) and the highest GPUCC register is
+`0x1540` (`Sdm845GpuccCxStatus`), and the checker compares the window against those two constants
+rather than against a number it carries itself.
+
+`ShengGmuClockPowerUp()` keeps the order the board header demands: `Sdm845GccEnableGpu()` first, and
+`return -1` on anything but `Sdm845GccSuccess` before `Sdm845GpuccBringUp()` is called once. A branch
+that never reports halt-clear is a `Timeout`, not a warning -- the caller must not program GPUCC on top
+of it. The 200 MHz `gmu_clk_src` row off `GPLL0_DIV` belongs to `Sdm845GpuccBringUp()`; the join never
+configures PLL1 and never spells the row, so the 500 MHz PLL1 path stays the board's business.
+
+`work/tmp/clock_smoke.c` runs seven cases over a fake register file, in **both** languages because the
+header is C and the driver is C++: a cold board reaching all six branches and `rcg_cfg_after == 0x602`
+with PLL1 untouched; a stuck `SnocDvm` returning `Timeout` with **zero** GPUCC writes and reads and
+GDSCR still `0x00222001`; a GPUCC failure reported apart with the GCC votes not rolled back; an I/O
+error; the two argument refusals; the bounds checks a base-only window needs (unaligned, one byte
+short, at the end); and a window with no wait callback. `scripts/check-gmu-clock-order.py` pins the
+order, the refusals, the bounds checks, the call site and the smoke test's own assertions;
+`work/tmp/clock_negatives.py` mutates each of those twenty ways and every one is caught. Six of those
+mutations found real holes in the checker: the top-register rule was comparing against the tree's number
+instead of the constant actually mapped, `defines` could not see enum members (the board's offsets are
+enumerators), the bounds rules were whole-file so one function satisfied both, `IODeviceMemory::withRange(`
+also matched the command-DB mapping, and two smoke assertions appeared in several cases so deleting one
+in the right case passed.
 
 ## The composition
 

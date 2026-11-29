@@ -59,13 +59,18 @@ REMOVED_REGION = (0x85FC0000, 0x4B40000)
 COMMAND_DB_BASE = 0x861E0000
 COMMAND_DB_BYTES = 0x20000
 
+# The five headers that make the SM8550 ShengGmu ABI exist here, plus the two that own the clock join.
+# The join is not part of the ABI, but it does define ShengGmu-prefixed names the driver uses, and the
+# coverage rule is "every ShengGmu name a driver file names is defined by a header in this directory" --
+# so it has to be counted, or the rule would report ShengGmuPowerResult as undefined.
 SHIM_HEADERS = ("ShengGmu.h", "ShengGmuCommandDb.h", "ShengGmuSource.h", "ShengGmuVotesSource.h",
-                "ShengGmuCommandDbSource.h")
+                "ShengGmuCommandDbSource.h", "ShengGmuClock.h", "ShengGmuClockSource.h")
+ABI_HEADERS = 5
 DRIVER_FILES = ("NativeAdrenoService.cpp", "NativeAdrenoGmuConfig.cpp", "NativeAdrenoGmuConfig.h",
                 "NativeAdrenoGmuPlatform.cpp", "NativeAdrenoGmuPlatform.h")
 # Include guards and include names, not symbols the shim has to define.
 NOT_SYMBOLS = {"ShengGmu", "ShengGmuSource", "ShengGmuVotesSource", "ShengGmuCommandDb",
-               "ShengGmuCommandDbSource", "ShengGmuH"}
+               "ShengGmuCommandDbSource", "ShengGmuH", "ShengGmuClock", "ShengGmuClockSource"}
 
 
 def mask_comments(text: str) -> str:
@@ -407,14 +412,15 @@ def main() -> int:
             print(f"error: {problem}")
         return 1
 
-    print(f"ok: drivers/Adreno650's {len(SHIM_HEADERS)} shim headers define all {len(wanted)} ShengGmu names the "
+    print(f"ok: drivers/Adreno650's {ABI_HEADERS} shim headers define all {len(wanted)} ShengGmu names the "
           f"driver uses, the five-window order with {MAPPED} mapped, the eleven statuses and both entry points, "
           f"report complete_hash_verified = 0 and legacy = 1, and carry this board's numbers "
           f"({FIRMWARE_BYTES} bytes, digest {SHA256_FIRST:02x}..{SHA256_LAST:02x}, chip id {CHIP_ID:#010x}, command DB "
           f"{COMMAND_DB_BASE:#x}+{COMMAND_DB_BYTES:#x} inside removed_region); the allocator offers both memory "
           f"profiles (a650 icache {0xffc000:#x}/debug {0x7000:#x} at {0x60400000:#x}, a630 icache {0x10000:#x}/debug "
           f"{0x4000:#x} at {LEGACY_DEBUG_IOVA:#x}), picks one from the chip id's major 6 minor 3, the assembler reads "
-          f"the layout instead of a second copy of the numbers, and the service passes {CHIP_ID:#010x} into it")
+          f"the layout instead of a second copy of the numbers, and the service passes {CHIP_ID:#010x} into it "
+          f"(the clock join in ShengGmuClock.h and ShengGmuClockSource.h carries its own names too)")
     return 0
 
 

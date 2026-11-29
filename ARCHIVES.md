@@ -224,3 +224,12 @@ numbers. `NativeAdrenoService.cpp` passes the chip id into the GMU context for t
 
 What remains for both is the XNU build record each script reads, which only
 exists after a kernel build on Linux.
+
+The last join is the clock tree. `package/Sdm845Gcc.c` and `package/Sdm845Gpucc.c` were both
+host-tested and both uncalled, so the driver would have written the first GMU register into a gated
+clock — which does not fault, it drops the write, and the cold start would have hung with no error.
+`drivers/Adreno650/ShengGmuClock.h` joins them behind one header: GCC first, and the GPUCC half only
+if the six branches came up. The driver maps the two windows itself (`ShengGmuClockSource.h`, both
+measured from `dts/sdm845.dtsi`), because this board publishes no clock-controller service.
+`scripts/check-gmu-clock-order.py` holds the order, the refusals, the bounds checks and the call site;
+`work/tmp/clock_smoke.c` runs seven cases in C11 and C++17 over a fake register file.

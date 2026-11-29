@@ -27,6 +27,8 @@
 #include "NativeAdrenoPwrup.h"
 #include "NativeAdrenoRing.h"
 #include "ShengGmuCommandDb.h"
+#include "ShengGmuClock.h"
+#include "ShengGmuClockSource.h"
 #include "NativeAdrenoSmmuService.h"
 #include <pexpert/pexpert.h>
 #if __has_include("ShengGmuSource.h")
@@ -66,6 +68,11 @@ class NativeAdrenoGpuService : public IOService {
     ShengGmuDevice gmu_device_{};
     ShengGmuStartupResult gmu_startup_{};
     NativeAdrenoFirmwareView firmware_{};
+    /* The two clock windows, mapped for the life of the service: ShengGmuClockPowerUp runs against
+     * them and every halt poll in the board modules goes through their accessors. */
+    OSSharedPtr<IOMemoryMap> clock_maps_[2];
+    ShengGmuClockWindow clock_windows_[2]{};
+    bool clock_ready_=false;
     bool gmu_io_bound_=false,firmware_valid_=false,ready_=false;
     /* Set only once a separate GPU-stream context exists; until then the CP path below is refused. */
     bool gpu_context_ready_=false;
@@ -308,6 +315,64 @@ bool NativeAdrenoGpuService::start(IOService *provider)
      * hypervisor-managed (docs/native-ufs.md) and the adreno SMMU has not been shown to differ. */
     uint32_t bringup=0;
     if(PE_parse_boot_argn("gpu-bringup",&bringup,sizeof(bringup)) && bringup) {
+        /* The clock tree first. The GMU window is mapped and its bases published, but not one GMU
+         * register may be written until the six GCC branches are voted and GPUCC has brought CX out of
+         * collapse and parked gmu_clk_src on the 200 MHz row: on a cold board the GPU register window
+         * does not answer at all, so the first write would be the last thing that happens. Both ranges
+         * are the device tree's own (ShengGmuClockSource.h) and both modules are host-tested, but until
+         * this call nothing joined them, which is why the cold start below could never have worked. */
+        if(!clock_ready_) {
+            static const struct {uint32_t base;uint32_t bytes;} kClockRanges[2]={
+                {SHENG_GMU_GCC_BASE,SHENG_GMU_GCC_BYTES},
+                {SHENG_GMU_GPUCC_BASE,SHENG_GMU_GPUCC_BYTES}};
+            bool mapped=true;
+            for(unsigned index=0;index<2;++index) {
+                IODeviceMemory *memory=IODeviceMemory::withRange(
+                    kClockRanges[index].base,kClockRanges[index].bytes);
+                if(!memory) {mapped=false;break;}
+                clock_maps_[index]=OSSharedPtr<IOMemoryMap>(
+                    memory->map(kIOMapAnywhere|kIOMapInhibitCache),OSNoRetain);
+                memory->release();
+                if(!clock_maps_[index]) {mapped=false;break;}
+                clock_windows_[index].base=reinterpret_cast<volatile uint8_t *>(
+                    clock_maps_[index]->getVirtualAddress());
+                clock_windows_[index].bytes=kClockRanges[index].bytes;
+            }
+            if(!mapped) {
+                IOLog("NativeAdreno: clock windows did not map (gcc 0x%x, gpucc 0x%x)\n",
+                    SHENG_GMU_GCC_BASE,SHENG_GMU_GPUCC_BASE);
+            } else {
+                clock_ready_=true;
+                IOLog("NativeAdreno: clock windows mapped, gcc 0x%x/0x%x gpucc 0x%x/0x%x\n",
+                    SHENG_GMU_GCC_BASE,SHENG_GMU_GCC_BYTES,
+                    SHENG_GMU_GPUCC_BASE,SHENG_GMU_GPUCC_BYTES);
+            }
+        }
+        if(clock_ready_) {
+            Sdm845GccResult branches{};
+            Sdm845GpuccResult clocks{};
+            ShengGmuPowerResult power{};
+            /* The kernel's own timebase gives every halt poll a real wait; without one each poll spins,
+             * which is bounded (200 x 10 us for GCC, up to 100000 x 10 us for CX) but wasteful. */
+            clock_windows_[0].wait_cookie=nullptr;
+            clock_windows_[0].wait_us=NativeAdrenoKernelTime::wait_us;
+            clock_windows_[1].wait_cookie=nullptr;
+            clock_windows_[1].wait_us=NativeAdrenoKernelTime::wait_us;
+            const int voted=ShengGmuClockPowerUp(&clock_windows_[0],&clock_windows_[1],
+                &branches,&clocks,&power);
+            /* Numeric statuses on purpose: both enums are the board modules' own and neither publishes
+             * a name table, so printing the number keeps this file from becoming a third copy of them. */
+            IOLog("NativeAdreno: clocks gcc=%d gpucc=%d ready=%u gcc_writes=%u gpucc_writes=%u rcg=0x%x\n",
+                static_cast<int>(power.gcc),static_cast<int>(power.gpucc),power.ready,
+                branches.writes,clocks.writes,clocks.rcg_cfg_after);
+            if(voted) {
+                IOLog("NativeAdreno: clock tree refused, GMU registers stay untouched\n");
+                return false;
+            }
+        } else {
+            IOLog("NativeAdreno: no clock windows, GMU registers stay untouched\n");
+            return false;
+        }
         NativeAdrenoSmmuService *node=OSDynamicCast(NativeAdrenoSmmuService,smmu);
         if(node && node->windowCount() && node->windowAddress(0)) {
             volatile uint8_t *smmu_base=node->windowAddress(0);
