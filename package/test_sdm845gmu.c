@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Host test for Sdm845GmuLoadAndStartHfi: the Sdm845Gmu.c register sequence from the untouched GMU through the release
- * and the HFI queues' readiness (phases 1-8), against a fake GMU core, RSCC and PDC window model.
+/* Host tests for Sdm845Gmu.c: Sdm845GmuLoadAndStartHfi's register sequence from the untouched GMU through the release
+ * and the HFI queues' readiness (phases 1-8), Sdm845GmuColdStart's HFI startup sequence (a6xx_hfi_start's performance,
+ * bandwidth, core-start and start messages), and the votes Sdm845GmuSetFreq and Sdm845GmuPowerGx send, against a fake
+ * GMU core, RSCC and PDC window model plus the documented host-only HFI peer.
  *
  * What this pins, all of it invisible until a phone boots and none of it covered by a compile:
  *   - the window protocol: three extents read from IO, byte offsets are dword * 4, every poll is bounded by the budget;
@@ -10,6 +12,8 @@
  *   - the boot registers Linux's a6xx_gmu_fw_start writes (CM3_CFG 0x4052, the HFI table and SFR address, the AHB fence
  *     range, the log's CP_MSG, the idle level) and the RPMh vote mask;
  *   - the DTCM firmware-version gate (<= 0x20010004 gets 0xbabeface, anything newer gets 0x100 in the low 9 bits);
+ *   - the startup sequencing: the four messages the caller's table becomes, one ACK each, then the GMU2HOST interrupt
+ *     clear and mask a6xx_gmu_resume does; the votes' payloads, their bounds, and GX-on when SPTPRAC's off bits clear;
  *   - the failure contract: a fault or a timeout puts the GMU back in reset, verifies it, and poisons the device.
  *
  * The real AdrenoFirmware planner runs over a synthetic record image (the same 16-byte header + payload stream), so the
@@ -18,6 +22,7 @@
  * one AdrenoHfi.c writes. */
 #include "Sdm845Gmu.h"
 #include "AdrenoFirmware.h"
+#include "test_sdm845gmu_hfi.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -28,6 +33,7 @@ enum {
     CM3_ITCM_START = 0x0c00, CM3_DTCM_START = 0x1c00,
     GMU_ICACHE_CONFIG = 0x4c00, GMU_DCACHE_CONFIG = 0x4c01, GMU_SYS_BUS_CONFIG = 0x4c0f,
     GMU_CM3_SYSRESET = 0x5000, GMU_CM3_BOOT_CONFIG = 0x5001, GMU_CM3_FW_INIT_RESULT = 0x501c, GMU_CM3_CFG = 0x502d,
+    GMU_SPTPRAC_PWR_CLK_STATUS = 0x50d0,
     GMU_PWR_COL_INTER_FRAME_CTRL = 0x50c0, GMU_RPMH_CTRL = 0x50e8, GMU_CX_FAL_INTF = 0x50f0,
     GMU_CX_FALNEXT_INTF = 0x50f1, GMU_PWR_COL_CP_MSG = 0x5100, GMU_PWR_COL_CP_RESP = 0x5101,
     GMU_HFI_CTRL_STATUS = 0x5180, GMU_HFI_SFR_ADDR = 0x5182, GMU_HFI_QTBL_INFO = 0x5184, GMU_HFI_QTBL_ADDR = 0x5185,
@@ -45,6 +51,9 @@ enum {
 #define AO_FATAL_MASK 0x29u          /* WDOG_BITE | HOST_AHB_BUS_ERROR | FENCE_ERR */
 #define CM3_FATAL_BIT (1u << 23)     /* A6XX_HFI_IRQ_MASK's CM3_FAULT */
 #define RPMH_VOTES 0x00000f11u
+#define GX_OFF_BITS 0xc0u            /* GX_HM_GDSC_POWER_OFF | GX_HM_CLK_OFF, a6xx_gmu_gx_is_on */
+#define OOB_GPU_SET_ACK 31u          /* GMU2HOST_INTR_INFO's OOB_GPU_SET answer, a6xx_gmu_wait_for_ack */
+#define OOB_GPU_SET_REQUEST 30u      /* HOST2GMU_INTR_SET's GMU_OOB_GPU_SET request */
 
 #define ICACHE_IOVA 0x4000u
 #define DUMMY_IOVA 0x60000000u
@@ -62,6 +71,8 @@ typedef struct {
     unsigned seq_busy;                     /* RSCC_SEQ_BUSY_DRV0 reads nonzero: the RSC is not idle */
     unsigned corrupt_dword;                /* a core dword whose reads are one bit off (0 = none) */
     unsigned write_budget;                 /* zero: unlimited; else writes fail once this many have succeeded */
+    unsigned oob_never_ack;                /* GMU_OOB_GPU_SET gets no answer: PowerGx's 100-poll timeout */
+    unsigned gx_never_on;                  /* the GX domain stays off after the OOB request: StateMismatch */
 } Fake;
 
 static Fake fake;
@@ -129,6 +140,14 @@ static int fake_write(void *cookie, unsigned window, size_t offset, uint32_t val
     } else if (dword == GMU_AO_HOST_INTERRUPT_CLR) {
         f->core[GMU_AO_HOST_INTERRUPT_STATUS] &= ~value;
         f->core[dword] = value;
+    } else if (dword == GMU_HOST2GMU_INTR_SET) {
+        f->core[dword] = value;
+        /* The GMU firmware answers GMU_OOB_GPU_SET and turns GX on; a board whose GX never comes up leaves SPTPRAC's
+         * off bits set, which is what a6xx_gmu_gx_is_on reads. */
+        if ((value & (1u << OOB_GPU_SET_REQUEST)) && !f->oob_never_ack) {
+            f->core[GMU_GMU2HOST_INTR_INFO] |= 1u << OOB_GPU_SET_ACK;
+            if (!f->gx_never_on) f->core[GMU_SPTPRAC_PWR_CLK_STATUS] = 0;
+        }
     } else {
         f->core[dword] = value;
     }
@@ -170,6 +189,8 @@ static void reset_fake(void)
     memset(log_memory, 0, sizeof log_memory);
     memset(hfi_memory, 0, sizeof hfi_memory);
     fake.core[GMU_CM3_SYSRESET] = 1;   /* a fresh board holds the GMU in reset */
+    fake.core[GMU_SPTPRAC_PWR_CLK_STATUS] = GX_OFF_BITS;   /* and its GX domain is off until PowerGx */
+    TestHfiReset();
 }
 
 static uint8_t *put_le32(uint8_t *p, uint32_t value)
@@ -234,6 +255,41 @@ static Sdm845GmuConfig new_config(uint32_t version)
     config.hfi = (Sdm845GmuMemory){(volatile uint32_t *)hfi_memory, sizeof hfi_memory, HFI_IOVA};
     config.poll_budget = 64;
     return config;
+}
+
+/* The startup table ColdStart is given: the off and 257 MHz GPU levels, the GMU's off and 200 MHz levels, one CNOC and
+ * one DDR bandwidth level with the BCM addresses the board build also uses. Votes and addresses are platform inputs the
+ * protocol library never guesses, so the test states them. */
+static AdrenoHfiStartupConfig new_startup(void)
+{
+    AdrenoHfiStartupConfig startup;
+    memset(&startup, 0, sizeof startup);
+    startup.gpu_count = 2;
+    startup.gmu_count = 2;
+    startup.gpu[0] = (AdrenoHfiPerformanceLevel){0, 0};
+    startup.gpu[1] = (AdrenoHfiPerformanceLevel){257000000u, 64};
+    startup.gmu[0] = (AdrenoHfiPerformanceLevel){0, 0};
+    startup.gmu[1] = (AdrenoHfiPerformanceLevel){200000000u, 48};
+    startup.bandwidth_count = 1;
+    startup.cnoc_count = 1;
+    startup.ddr_count = 1;
+    startup.cnoc_wait_mask = 1;
+    startup.ddr_wait_mask = 1;
+    startup.cnoc_addresses[0] = 0x40000000u;
+    startup.cnoc_data[0][0] = 0x40000000u;
+    startup.ddr_addresses[0] = 0x60000000u;
+    startup.ddr_data[0][0] = 0x60000000u;
+    return startup;
+}
+
+static const Sdm845GmuStartupLimits startup_limits = {8, 100, 10000, 100000};
+
+/* A CM3 fault the peer raises with its second answer: ColdStart's health callback must catch it at the next stage
+ * boundary, before the next message is published. */
+static void raise_cm3_fault_after_two(uint32_t acknowledgements)
+{
+    assert(acknowledgements == 2);
+    fake.core[GMU_GMU2HOST_INTR_INFO] |= CM3_FATAL_BIT;
 }
 
 static void expect_success(void)
@@ -401,6 +457,192 @@ static void expect_argument(void)
     assert(fake.writes == 0 && fake.reads == 0);
 }
 
+static void expect_cold_start(void)
+{
+    reset_fake();
+    Sdm845GmuDevice device = new_device();
+    Sdm845GmuConfig config = new_config(0x20010005u);
+    AdrenoHfiStartupConfig startup = new_startup();
+    Sdm845GmuStartupResult result;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &startup_limits, &result) == Sdm845GmuSuccess);
+    assert(result.load.phase == 8 && result.load.reset_verified == 0 && result.load.hfi_ready_observed);
+    /* Four messages -- performance (4), bandwidth (3), core start (14), start (10) -- each acknowledged after one empty
+     * poll; the wait between the two polls is the 100 us the protocol's wait callback asks for. */
+    assert(result.protocol.stage == AdrenoHfiStageComplete);
+    assert(result.protocol.acknowledged_stages == 0xc6u);
+    assert(result.protocol.published_commands == 4 && result.protocol.poll_reads == 8);
+    assert(result.protocol.transport_status == AdrenoHfiSuccess && result.protocol.firmware_error == 0);
+    assert(result.protocol.elapsed_us == 4 * 100);
+    assert(TestHfiIdCount == 4 && TestHfiIds[0] == 4 && TestHfiIds[1] == 3 && TestHfiIds[2] == 14 && TestHfiIds[3] == 10);
+    assert(TestHfiWords[0] == 58 && TestHfiWords[1] == 159 && TestHfiWords[2] == 1 && TestHfiWords[3] == 0);
+    /* The performance table: the two GPU levels and the two GMU levels with their votes and kHz values, in order. */
+    assert(TestHfiPayload[0][0] == 2 && TestHfiPayload[0][1] == 2);
+    assert(TestHfiPayload[0][2] == 0 && TestHfiPayload[0][3] == 0xffffffffu && TestHfiPayload[0][4] == 0);
+    assert(TestHfiPayload[0][5] == 64 && TestHfiPayload[0][6] == 0xffffffffu && TestHfiPayload[0][7] == 257000u);
+    assert(TestHfiPayload[0][50] == 0 && TestHfiPayload[0][51] == 0);
+    assert(TestHfiPayload[0][52] == 48 && TestHfiPayload[0][53] == 200000u);
+    /* The bandwidth table: one level, one CNOC vote and one DDR vote, their addresses and data. */
+    assert(TestHfiPayload[1][0] == 1 && TestHfiPayload[1][1] == 1 && TestHfiPayload[1][2] == 1);
+    assert(TestHfiPayload[1][3] == 1 && TestHfiPayload[1][4] == 1);
+    assert(TestHfiPayload[1][5] == 0x40000000u && TestHfiPayload[1][11] == 0x40000000u);
+    assert(TestHfiPayload[1][23] == 0x60000000u && TestHfiPayload[1][31] == 0x60000000u);
+    assert(TestHfiPayload[2][0] == 0);
+    /* a6xx_gmu_resume after a6xx_hfi_start: clear GMU2HOST, unmask only the CM3 fault. */
+    assert(fake.core[GMU_GMU2HOST_INTR_CLR] == 0xffffffffu);
+    assert(fake.core[GMU_GMU2HOST_INTR_MASK] == ~CM3_FATAL_BIT);
+    assert(device.startup.completed == 1);
+    /* One attempt per device: a second cold start is refused before it publishes anything. */
+    const unsigned sends = TestHfiSends;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &startup_limits, &result) == Sdm845GmuBusy);
+    assert(TestHfiSends == sends);
+}
+
+static void expect_cold_start_timeout(void)
+{
+    reset_fake();
+    TestHfiSilent = 1;   /* the GMU never answers the first startup message */
+    Sdm845GmuDevice device = new_device();
+    Sdm845GmuConfig config = new_config(0x20010005u);
+    AdrenoHfiStartupConfig startup = new_startup();
+    Sdm845GmuStartupResult result;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &startup_limits, &result) == Sdm845GmuTimeout);
+    assert(result.protocol_status == AdrenoHfiStartupTimeout);
+    assert(result.protocol.stage == AdrenoHfiStagePerformance);
+    assert(result.protocol.published_commands == 1 && result.protocol.poll_reads == 8);
+    assert(result.protocol.elapsed_us == 7 * 100);
+    /* The load succeeded, but a startup failure still puts the GMU back in reset and poisons it. */
+    assert(device.poisoned == 1 && device.startup.poisoned == 1 && device.hfi.poisoned == 1);
+    assert(fake.core[GMU_CM3_SYSRESET] == 1 && result.load.reset_verified == 1);
+}
+
+static void expect_cold_start_firmware_error(void)
+{
+    reset_fake();
+    TestHfiFirmwareError = 0x1234u;
+    Sdm845GmuDevice device = new_device();
+    Sdm845GmuConfig config = new_config(0x20010005u);
+    AdrenoHfiStartupConfig startup = new_startup();
+    Sdm845GmuStartupResult result;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &startup_limits, &result) == Sdm845GmuProtocolError);
+    assert(result.protocol_status == AdrenoHfiStartupTransportError);
+    assert(result.protocol.transport_status == AdrenoHfiFirmwareError);
+    assert(result.protocol.stage == AdrenoHfiStagePerformance && result.protocol.firmware_error == 0x1234u);
+    assert(device.poisoned == 1 && fake.core[GMU_CM3_SYSRESET] == 1 && result.load.reset_verified == 1);
+}
+
+static void expect_cold_start_health_fault(void)
+{
+    reset_fake();
+    TestHfiFaultAfterAcks = 2;
+    TestHfiAckHook = raise_cm3_fault_after_two;
+    Sdm845GmuDevice device = new_device();
+    Sdm845GmuConfig config = new_config(0x20010005u);
+    AdrenoHfiStartupConfig startup = new_startup();
+    Sdm845GmuStartupResult result;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &startup_limits, &result) == Sdm845GmuFault);
+    assert(result.protocol_status == AdrenoHfiStartupPlatformFault);
+    assert(result.protocol.stage == AdrenoHfiStageBandwidth);
+    assert(result.protocol.acknowledged_stages == 1u << AdrenoHfiStagePerformance);
+    assert(result.health_status == Sdm845GmuFault && result.load.cm3_fault_status == CM3_FATAL_BIT);
+    assert(device.poisoned == 1 && fake.core[GMU_CM3_SYSRESET] == 1 && result.load.reset_verified == 1);
+}
+
+static void expect_cold_start_argument(void)
+{
+    reset_fake();
+    Sdm845GmuDevice device = new_device();
+    Sdm845GmuConfig config = new_config(0x20010005u);
+    AdrenoHfiStartupConfig startup = new_startup();
+    Sdm845GmuStartupResult result;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &startup_limits, NULL) == Sdm845GmuArgument);
+    assert(Sdm845GmuColdStart(NULL, &config, &startup, &startup_limits, &result) == Sdm845GmuArgument);
+    assert(Sdm845GmuColdStart(&device, NULL, &startup, &startup_limits, &result) == Sdm845GmuArgument);
+    assert(Sdm845GmuColdStart(&device, &config, NULL, &startup_limits, &result) == Sdm845GmuArgument);
+    assert(Sdm845GmuColdStart(&device, &config, &startup, NULL, &result) == Sdm845GmuArgument);
+    /* The service limits: a zero poll budget, a zero wait, a command budget at the total, and one past the contract. */
+    Sdm845GmuStartupLimits limits = startup_limits;
+    limits.polls_per_command = 0;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &limits, &result) == Sdm845GmuArgument);
+    limits = startup_limits; limits.wait_interval_us = 0;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &limits, &result) == Sdm845GmuArgument);
+    limits = startup_limits; limits.total_timeout_us = limits.command_timeout_us - 1;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &limits, &result) == Sdm845GmuArgument);
+    /* The table itself: the off level must come first and the frequencies must ascend. */
+    AdrenoHfiStartupConfig bad = startup;
+    bad.gpu[0].hz = bad.gpu[1].hz;
+    assert(Sdm845GmuColdStart(&device, &config, &bad, &startup_limits, &result) == Sdm845GmuArgument);
+    assert(fake.writes == 0 && TestHfiSends == 0);
+}
+
+static void expect_set_freq(void)
+{
+    reset_fake();
+    Sdm845GmuDevice device = new_device();
+    Sdm845GmuConfig config = new_config(0x20010005u);
+    AdrenoHfiStartupConfig startup = new_startup();
+    Sdm845GmuStartupResult started;
+    Sdm845GmuGxResult gx;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    assert(Sdm845GmuSetFreq(&device, 5, &gx) == Sdm845GmuSuccess);
+    assert(gx.vote_status == AdrenoHfiSuccess && gx.vote_error == 0 && gx.gx_on == 1);
+    assert(TestHfiIdCount == 5 && TestHfiIds[4] == 30 && TestHfiWords[4] == 3);
+    assert(TestHfiPayload[4][0] == 1 && TestHfiPayload[4][1] == 5 && TestHfiPayload[4][2] == 0);
+    assert(TestHfiExchanges == 1);
+    /* The bounds a6xx_hfi_set_freq enforces: seven levels above off, and a vote means the cold start already ran. */
+    assert(Sdm845GmuSetFreq(&device, 0, &gx) == Sdm845GmuArgument);
+    assert(Sdm845GmuSetFreq(&device, 8, &gx) == Sdm845GmuArgument);
+    Sdm845GmuDevice fresh = new_device();
+    assert(Sdm845GmuSetFreq(&fresh, 3, &gx) == Sdm845GmuStateMismatch);
+    /* A firmware error on the vote is a protocol error; a silent peer is a timeout that poisons the transport. */
+    TestHfiFirmwareError = 0x77u;
+    assert(Sdm845GmuSetFreq(&device, 2, &gx) == Sdm845GmuProtocolError);
+    assert(gx.vote_status == AdrenoHfiFirmwareError && gx.vote_error == 0x77u);
+    TestHfiFirmwareError = 0;
+    TestHfiSilent = 1;
+    assert(Sdm845GmuSetFreq(&device, 7, &gx) == Sdm845GmuTimeout);
+    assert(gx.vote_status == AdrenoHfiTimeout && device.hfi.poisoned == 1);
+    assert(Sdm845GmuSetFreq(&device, 3, &gx) == Sdm845GmuPoisoned);
+}
+
+/* 0: the normal answer; 1: the GMU never answers the out-of-band request; 2: it answers but GX never leaves its off
+ * state, which a6xx_gmu_gx_is_on reports through SPTPRAC's two bits. */
+static void expect_power_gx(unsigned kind)
+{
+    reset_fake();
+    if (kind == 1) fake.oob_never_ack = 1;
+    if (kind == 2) fake.gx_never_on = 1;
+    Sdm845GmuDevice device = new_device();
+    Sdm845GmuConfig config = new_config(0x20010005u);
+    AdrenoHfiStartupConfig startup = new_startup();
+    Sdm845GmuStartupResult started;
+    Sdm845GmuGxResult gx;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    const unsigned sends = TestHfiSends;
+    if (kind == 0) {
+        assert(Sdm845GmuPowerGx(&device, 5, &gx) == Sdm845GmuSuccess);
+        assert(gx.vote_status == AdrenoHfiSuccess && gx.gx_on == 1);
+        assert(gx.gx_before == GX_OFF_BITS && gx.gx_after == 0);
+        assert(gx.oob_polls == 1 && (gx.oob_info & (1u << OOB_GPU_SET_ACK)));
+        assert(TestHfiSends == sends + 1 && TestHfiIds[TestHfiIdCount - 1] == 30);
+        assert(TestHfiPayload[TestHfiIdCount - 1][0] == 1 && TestHfiPayload[TestHfiIdCount - 1][1] == 5);
+        /* a6xx_gmu_clear_oob: the answer does not stay raised, and the request word was written. */
+        assert(!(fake.core[GMU_GMU2HOST_INTR_INFO] & (1u << OOB_GPU_SET_ACK)));
+        assert(fake.core[GMU_HOST2GMU_INTR_SET] == (1u << OOB_GPU_SET_REQUEST));
+        assert(Sdm845GmuPowerGx(&device, 0, &gx) == Sdm845GmuArgument);
+        assert(Sdm845GmuPowerGx(&device, 8, &gx) == Sdm845GmuArgument);
+        Sdm845GmuDevice fresh = new_device();
+        assert(Sdm845GmuPowerGx(&fresh, 3, &gx) == Sdm845GmuStateMismatch);
+    } else if (kind == 1) {
+        assert(Sdm845GmuPowerGx(&device, 5, &gx) == Sdm845GmuTimeout);
+        assert(gx.vote_status == AdrenoHfiSuccess && gx.oob_polls == 101 && gx.gx_on == 0);
+        assert(gx.gx_after == GX_OFF_BITS && !(fake.core[GMU_GMU2HOST_INTR_INFO] & (1u << OOB_GPU_SET_ACK)));
+    } else {
+        assert(Sdm845GmuPowerGx(&device, 5, &gx) == Sdm845GmuStateMismatch);
+        assert(gx.vote_status == AdrenoHfiSuccess && gx.oob_polls == 1 && gx.gx_on == 0);
+        assert(gx.gx_after == GX_OFF_BITS);
+    }
+}
+
 int main(void)
 {
     expect_success();
@@ -411,6 +653,13 @@ int main(void)
     expect_copy_mismatch();
     expect_io_error();
     expect_argument();
-    puts("sdm845-gmu: load-and-start phases 1-8 and ten refusal, fault, timeout and mismatch controls passed");
+    expect_cold_start();
+    expect_cold_start_timeout();
+    expect_cold_start_firmware_error();
+    expect_cold_start_health_fault();
+    expect_cold_start_argument();
+    expect_set_freq();
+    expect_power_gx(0); expect_power_gx(1); expect_power_gx(2);
+    puts("sdm845-gmu: load-and-start phases 1-8, the 4/3/14/10 cold start, and the frequency and GX votes passed");
     return 0;
 }

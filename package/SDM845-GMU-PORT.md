@@ -72,15 +72,22 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       regions still come from the caller. Format-1 findings that carry over: `S2CR0.TYPE` must be 0
       (translation), `CBAR` type 1 (S1 translate / S2 bypass), `CB_SCTLR.M` set, `TCR.EAE` optional;
       any configuration that lets the CM3 read the table through a *bypass* dies.
-- [x] The `Sdm845Gmu.c` host test — `package/test_sdm845gmu.c` drives `Sdm845GmuLoadAndStartHfi` through
+- [x] The `Sdm845Gmu.c` host tests — `package/test_sdm845gmu.c` drives `Sdm845GmuLoadAndStartHfi` through
       phases 1-8 against a fake GMU/RSCC/PDC register file: the held-in-reset/MSC-idle/stale-HFI checks,
       the a630 RSC microcode, the PDC start and enable, the firmware copy and its read-back, the twelve
       boot registers and the RPMh vote, both firmware-version gates, the HFI ready poll, and ten
       controls (three refusals, a CM3 fault on `HFI_CTRL_INIT`, a firmware timeout, a copy mismatch,
-      an injected write failure, and the argument checks). The transport is a documented host double
-      in `package/test_sdm845gmu_hfi.c` because `AdrenoHfi.c` is little-endian AArch64 only; the full
-      cold start and its seven HFI messages stay with the kit's `test_hfi.c` and `test_startup.c`.
-      Build and run:
+      an injected write failure, and the argument checks). Over the same file it then drives
+      `Sdm845GmuColdStart`: the four startup messages `a6xx_hfi_start` sends (performance 58 words,
+      bandwidth 159, core start 1, start 0) built from the caller's table, one empty poll and one ACK
+      each, then the GMU2HOST interrupt clear and the CM3-fault-only mask. The same run covers a silent
+      peer (timeout), a firmware error on the answer, a CM3 fault raised between two messages (health
+      callback), the table and service-limit refusals, `Sdm845GmuSetFreq`'s id 30 vote with its index,
+      firmware-error and timeout controls, and `Sdm845GmuPowerGx`'s out-of-band request with its ACK,
+      its 100-poll timeout and a GX domain that never leaves its off state. The transport is a
+      documented host double in `package/test_sdm845gmu_hfi.c` because `AdrenoHfi.c` is little-endian
+      AArch64 only; the wire format of the startup tables stays with the kit's `test_hfi.c` and
+      `test_startup.c`. Build and run:
       `clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware package/test_sdm845gmu.c
       package/Sdm845Gmu.c package/test_sdm845gmu_hfi.c kits/AdrenoFirmware/AdrenoFirmware.c
       kits/AdrenoFirmware/AdrenoHfiStartup.c kits/AdrenoFirmware/AdrenoHfiVotes.c -o test_sdm845gmu`.

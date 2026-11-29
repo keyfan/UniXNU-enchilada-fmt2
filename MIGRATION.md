@@ -174,7 +174,7 @@ the GPUCC clock tree (`Sdm845Gpucc.c`), the GMU SMMU context
 (it belongs to the GMU firmware, not the AP) are now implemented or resolved,
 leaving the first device boot and the Linux CI tree build.
 
-## GMU load-and-start host test
+## GMU host tests
 
 `package/test_sdm845gmu.c` drives `Sdm845GmuLoadAndStartHfi` through phases 1-8
 against a fake GMU core, RSCC and PDC register file, with the real
@@ -187,10 +187,21 @@ vote, the DTCM version gate in both directions, the `SYSRESET` pulse, and the
 (the round-332 observation), a firmware-ready timeout, a copy mismatch, an
 injected write failure, the three phase-1 refusals and the argument checks; every
 failure must poison the device and leave the GMU verified in reset.
-`package/test_sdm845gmu_hfi.c` is a documented host double for the HFI transport
-because `AdrenoHfi.c` only compiles for little-endian AArch64; the full cold
-start and its seven startup messages remain the kit's `test_hfi.c` and
-`test_startup.c`. Both tests build with LLVM-MinGW clang 23.1.4 and pass.
+
+The same file then drives `Sdm845GmuColdStart` over that loader: the caller's
+table becomes the four `a6xx_hfi_start` messages (performance 58 words, bandwidth
+159, core start 1, start 0), each answered after one empty poll, after which the
+GMU2HOST interrupt is cleared and only the CM3 fault left unmasked. Further
+scenarios cover a silent peer (timeout at the first message), a firmware error in
+the answer (protocol error), a CM3 fault raised between two messages (the health
+callback must stop the sequence before the next message), the startup table and
+service-limit refusals, `Sdm845GmuSetFreq`'s id 30 vote with its index,
+firmware-error and timeout controls, and `Sdm845GmuPowerGx`'s out-of-band request
+with its ACK, its 100-poll timeout and a GX domain that stays off
+(StateMismatch). `package/test_sdm845gmu_hfi.c` is a documented host double for
+the HFI transport because `AdrenoHfi.c` only compiles for little-endian AArch64;
+the wire format of the startup tables remains the kit's `test_hfi.c` and
+`test_startup.c`. The tests build with LLVM-MinGW clang 23.1.4 and pass.
 
 ## GPUCC bring-up
 
