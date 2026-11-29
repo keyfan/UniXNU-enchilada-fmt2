@@ -44,6 +44,7 @@ GCC = {
     31: 'GCC_GPU_GPLL0_CLK_SRC',
     32: 'GCC_GPU_GPLL0_DIV_CLK_SRC',
     33: 'GCC_GPU_MEMNOC_GFX_CLK',
+    128: 'GCC_UFS_MEM_CLKREF_CLK',
     129: 'GCC_UFS_PHY_AHB_CLK',
     130: 'GCC_UFS_PHY_AXI_CLK',
     132: 'GCC_UFS_PHY_ICE_CORE_CLK',
@@ -133,6 +134,7 @@ PROVIDERS = {
     'dispcc': (1, DISPCC, DISPCC_GDSC, {}),
     'rpmhcc': (1, RPMH, {}, {}),
     'rpmhpd': (None, {}, RPMHPD, {}),
+    'ufshc': (None, {}, {}, {0: 'the PHY reset line'}),
     'xo_board': (0, {}, {}, {}),
     'dsi0_phy': (1, DSI_PHY, {}, {}),
 }

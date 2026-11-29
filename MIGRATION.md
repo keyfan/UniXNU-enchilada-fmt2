@@ -53,9 +53,8 @@ images until this path resolves and builds.
    clock, because `dt-bindings` is not on the include path;
    `scripts/check-clock-cells.py` holds each number to the binding header it came
    from — see "Clock and power-domain cells". Still missing: the RPMh/PDC driver
-   (the provider is described, nothing programs it), the nine-clock UFS
-   refinement's ICE/PHY aux parents (spelled, but nothing programs them yet),
-   and the SoC-owned XNU patches.
+   (the provider is described, nothing programs it), the UFS PHY's two gates are
+   spelled but nothing votes them yet, and the SoC-owned XNU patches.
 2. **Board DTS.** Must be authored from the format 1 ADT facts
    (`enchilada-facts/`, `scripts/make-enchilada-adt.py`) and the live device
    tree. The GPU wiring arrives from the SoC dtsi; the board file now also
@@ -389,8 +388,8 @@ That is the same trade the OPP tables made, and it has the same failure mode: a
 wrong cell is invisible until a kernel resolves it.
 
 `python scripts/check-clock-cells.py --soc ../UniXNU-sdm845-common` exits 0 and
-prints `ok: 9 clock consumers name 37 cells (37 parents, 36 ids checked against 4
-controllers), 6 power domains and 1 resets resolve in enchilada.dts,
+prints `ok: 10 clock consumers name 39 cells (39 parents, 38 ids checked against 4
+controllers), 6 power domains and 2 resets resolve in enchilada.dts,
 sdm845.dtsi`. It carries the Linux v6.6 binding headers by hand
 (`qcom,gcc-sdm845.h`, `qcom,gpucc-sdm845.h`, `qcom,dispcc-sdm845.h`,
 `qcom,rpmh.h`, and the GDSC/reset halves of the same files) and holds every
@@ -399,11 +398,11 @@ a clock of that controller, every provider must declare the cell count its
 consumers use, and each `power-domains` or `resets` id must be a domain or a
 reset of the controller it names. `clock-names` must have one entry per parent —
 a count, not a spelling check, because the names are the board's own words for
-what it means to use that parent. The measurement covers nine consumers: the
+what it means to use that parent. The measurement covers ten consumers: the
 `rpmhcc` node itself, `dispcc`, `gpucc`, `gmu`, `adreno_smmu`, `mdss`, `dsi0`,
-`dsi0_phy` and `ufshc`. The `xo_board` parent is the odd one: a fixed clock
+`dsi0_phy`, `ufshc` and `ufsphy`. The `xo_board` parent is the odd one: a fixed clock
 carries no cells, so it is one entry in `clock-names` with zero numbers, which is
-why the checker reports both 37 parents and 36 ids.
+why the checker reports both 39 parents and 38 ids.
 
 The nodes the board already programs agree with the description rather than
 duplicating it. `package/Sdm845Gcc.c` votes the six GPU branches including
@@ -414,7 +413,7 @@ sets `gpu_clk_src` to the 200 MHz row off `GCC_GPU_GPLL0_DIV_CLK_SRC`;
 programs the PHY PLL that feeds `dsi0_phy` cells 0 and 1. The device tree now
 says the same thing in the language a kernel reads.
 
-Fourteen mutations under `work/tmp/clock_cells_negatives.py` exit 1 and restore
+Eighteen mutations under `work/tmp/clock_cells_negatives.py` exit 1 and restore
 the file byte for byte. The clock family: a GCC id nobody declares (`&gcc 23 is
 not a clock of that controller`), a GMU clock left without its name (`4 clock
 entries but 3 clock names`), a power domain the controller does not own (`&gpucc
@@ -429,7 +428,19 @@ cell, the cell lists 0`), `rpmhpd` dropping `#power-domain-cells`, `rpmhpd`
 pretending to export clocks, a consumer taking it under `clocks` (`&rpmhpd
 exports power domains, not clocks`), a corner naming a level the binding does not
 define (`opp-level 255 is not an RPMh corner`), two corners claiming one level,
-a corner missing from the table and a corner entry without `opp-level`.
+a corner missing from the table and a corner entry without `opp-level`. The UFS
+PHY family: its memory reference naming a gate GCC does not export (`&gcc 127 is
+not a clock of that controller`), its aux gate losing its name (`2 clock entries
+but 1 clock names`), its reset naming a line the controller does not own (`&ufshc
+[1] is not a reset of that controller`) and the controller dropping
+`#reset-cells` while the PHY still hangs its reset off it.
+
+The UFS PHY's two gates are the newest cells and the smallest: upstream's
+`ufs_phy` node takes `GCC_UFS_MEM_CLKREF_CLK` (128) and
+`GCC_UFS_PHY_PHY_AUX_CLK` (134), and its reset is `<&ufshc 0>` — the controller's
+own reset line, which is why `ufshc` carries `#reset-cells = <1>`. That made the
+checker's second kind of "provider with no clocks" (`'ufshc': (None, {}, {}, {0:
+…})`), and it took the measured count from nine consumers to ten.
 
 `rpmhpd` used to be the absence this section apologized for. It is now the RPMh
 power-domain provider upstream has at `sdm845.dtsi:5159-5207`: a child of the RSC
