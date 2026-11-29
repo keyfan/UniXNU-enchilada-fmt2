@@ -58,7 +58,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The twelve board GPU and display modules are plain C: compile them with the runner's clang and
+      # The thirteen board GPU and display modules are plain C: compile them with the runner's clang and
       # run the host tests before the network steps, so a source regression fails here and not after a fetch.
       - name: Build and run the board GPU host tests
         working-directory: device
@@ -79,6 +79,9 @@ jobs:
           clang -std=c11 -Wall -Wextra -Werror -I package \
             package/Sdm845DsiLink.c package/test_sdm845dsilink.c \
             -o build/host/test_sdm845dsilink
+          clang -std=c11 -Wall -Wextra -Werror -I package \
+            package/Sdm845DsiPanel.c package/test_sdm845dsipanel.c \
+            -o build/host/test_sdm845dsipanel
           clang -std=c11 -Wall -Wextra -Werror -I package \
             package/Sdm845GmuSmmu.c package/test_sdm845gmusmmu.c -o build/host/test_sdm845gmusmmu
           clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware \
@@ -105,8 +108,9 @@ jobs:
             package/test_sdm845gpuwindows.c -o build/host/test_sdm845gpuwindows
           for test in test_sdm845gcc test_sdm845gmuboardconfig test_sdm845gpucc \
                       test_sdm845dispcc test_sdm845panelpower test_sdm845dsilink \
-                      test_sdm845gmusmmu test_sdm845gmu test_sdm845gmupplatform \
-                      test_sdm845gpubringup test_sdm845gpuprobe test_sdm845gpuwindows; do
+                      test_sdm845dsipanel test_sdm845gmusmmu test_sdm845gmu \
+                      test_sdm845gmupplatform test_sdm845gpubringup test_sdm845gpuprobe \
+                      test_sdm845gpuwindows; do
             echo "== $test"
             ./build/host/$test
           done
@@ -135,6 +139,14 @@ jobs:
         working-directory: device
         run: |
           python scripts/check-archives-linked.py
+
+      # The panel's on and off command blobs live twice: in the board device tree and, copied by hand, in
+      # the host test that byte-checks the DMA packing. A retimed panel in the device tree would keep the
+      # test green against stale bytes, so the two copies are compared here.
+      - name: Check the DSI command blobs against the device tree
+        working-directory: device
+        run: |
+          python scripts/check-dsi-command-blobs.py
 
       - name: Resolve feeds, components and patches
         working-directory: device

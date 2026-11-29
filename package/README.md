@@ -98,6 +98,33 @@ that does *not* agree with the driver's derivation (the blob says clk_zero 9, th
 bit rate). The driver recomputes from the bit rate and this module follows the driver; do not "fix" the
 numbers to match the blob.
 
+`Sdm845DsiPanel.c` is the command transport itself — the module that turns the panel's on and off byte
+lists into DSI command-mode DMA packets. Two things it encodes are easy to get wrong:
+
+- The controller window it addresses starts at 0x0ae94004, not 0x0ae94000. The 6G block puts
+  `6G_HW_VERSION` at offset 0, and `msm_dsi_host_init` then advances `ctrl_base` by
+  `DSI_6G_REG_SHIFT` (4) before any register access. A module built on the unshifted base reads the
+  version register as CTRL, which on a live controller looks like "command mode is off" and leads to a
+  second, wrong attempt to enable it.
+- The blob header is seven bytes, not six: type, last, virtual channel, acknowledge, settle time,
+  16-bit length. A six-byte header parses the same two blobs for a while and then runs off the end
+  partway through the on list — that is how the width was settled, by byte accounting rather than by
+  reading the vendor's source (`oneplus6-ios\work\tmp\r391_parse_oncmd2.py` in the working tree). The
+  on list is 103 bytes over 11 commands (4 long `0x39` writes and 7 short writes), the off list 18
+  bytes over 2 short writes, and both decode with no remainder.
+
+Sending is a polled transfer: read CTRL, assert ENABLE and CMD_MODE_EN, write DMA_BASE, DMA_LEN and
+TRIG_DMA, order the trigger with a barrier, then poll `STATUS0.CMD_DMA_BUSY` for up to 2000 samples
+10 µs apart. The settle time between commands is a CPU spin, not a sleep: the format-1 tree records
+that a WFE-based poll never returned on this board. CTRL is restored on the way out, including on a
+timeout, because leaving CMD_MODE_EN asserted while a transfer is stuck makes the next command's
+prepare a no-op and hides the stall. Every command carries `ack = 0`, so no bus turnaround is ever
+performed and the panel is written only.
+
+The counts are not decoration: 10 ms after sleep-out, 40 ms after display-off and 160 ms after sleep-in.
+A panel fed the right pixels and no settle time stays black, which is indistinguishable from a dead
+link.
+
 `GpuPowerBoard.h` is the Sheng board's power/clock policy header and documents the two hard
 constraints:
 
@@ -127,6 +154,14 @@ Host tests (they build and run on any host, no device needed):
   bit and VCO rates, the dec/frac pair, the divider fields, the twelve D-PHY timing registers), the two
   steps in the order the hardware needs them, the REFGEN and lock timeouts, three read-backs that must
   fail loudly, injected I/O errors at each stage, the rate refusals and the disable round trip.
+- `test_sdm845dsipanel.c`: both blobs copied verbatim out of `dts/enchilada.dts` and parsed into their
+  eleven and two commands, the packed DMA header for a short write and a long write, the `0xff` padding
+  to a word, the 5-write/2-read transfer, the 55-write/22-read on list with its 10 ms settle time, the
+  200 ms of the off list, a poll that never clears (2000 samples and CTRL still restored), injected I/O
+  errors mid-transfer with the partial counters that prove where it stopped, and the argument,
+  malformed and capacity refusals. `scripts/check-dsi-command-blobs.py` re-reads both blobs from the
+  board device tree and compares them to the arrays here, so a retimed panel cannot leave a green test
+  against stale bytes.
 - `test_sdm845gmusmmu.c`: the geometry checks, the install path, the refusals and the fault decode.
 - `test_sdm845gmuboardconfig.c`: the four-window layout and its refusals — a wrong IOVA, a short
   window, an unaligned span, the firmware sizes, the poll budget, CPU and IOVA aliasing, a firmware
@@ -145,12 +180,15 @@ Host tests (they build and run on any host, no device needed):
   board-config and SMMU refusals that must happen before any stage, the stop-at-first-failure order,
   and the default-ops fallback.
 
-Build entries: `scripts/build-enchilada-gmu.py` archives these twelve sources for the kernel link, and
+Build entries: `scripts/build-enchilada-gmu.py` archives these thirteen sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is
 `Sdm845GccEnableGpu` → `Sdm845GpuccBringUp` → `Sdm845GmuSmmu` → `Sdm845GmuColdStart`: the GPLL0 gates
 feed the RCG the GPUCC step programs, and the GMU is only touched once both are live. The display side
 is independent of that order: `Sdm845DispccEnableDisplay`, then `Sdm845DsiLinkEnable`, then
-`Sdm845PanelPowerOn` — the panel needs a live link clock before its reset pulse releases it.
+`Sdm845PanelPowerOn`, then `Sdm845DsiPanelSendCommands` with the on list — the panel needs a live link
+clock before its reset pulse releases it, and it needs its rail up and its reset released before the
+first DCS write. Powering down is the mirror image: the off list first, then `Sdm845PanelPowerOff`, then
+`Sdm845DsiLinkDisable`.
 `Sdm845GpuBringUp.c` / `Sdm845GpuBringUp.h` own exactly that order in one call
 (`Sdm845GpuBringUp`), so a caller does not repeat it, and `Sdm845GpuProbe` wraps that call with the
 board-config and SMMU-context assembly a probe needs.

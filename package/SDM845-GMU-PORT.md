@@ -86,6 +86,19 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
    `disp_cc_mdss_pclk0_clk_src`, whose `clk_pixel_ops` ratio table has no 1:1 entry, so the pixel clock
    comes from the PHY divider instead. `package/test_sdm845dsilink.c` covers the plan arithmetic, both
    steps, the timeouts, the read-backs, the I/O faults and the disable round trip.
+8. `package/Sdm845DsiPanel.c` transmits the panel's command blobs. The two facts that took measurement
+   rather than reading: the controller window is 0x0ae94004, because the 6G block puts `6G_HW_VERSION` at
+   offset 0 and `msm_dsi_host_init` advances the base by `DSI_6G_REG_SHIFT` before any access; and the
+   blob header is seven bytes (type, last, virtual channel, acknowledge, settle time, 16-bit length),
+   not six. The on list is 103 bytes over 11 commands (4 long `0x39` writes, 7 short), the off list 18
+   bytes over 2 short writes, both consuming exactly. Sending is polled: CTRL gets ENABLE and
+   CMD_MODE_EN, then DMA_BASE, DMA_LEN, TRIG_DMA, a barrier, then up to 2000 `STATUS0` samples 10 µs
+   apart; the settle time is a CPU spin because a WFE poll never returned on this board in the format-1
+   tree, and CTRL is restored on the timeout path too so a stuck transfer cannot hide behind the next
+   prepare. `package/test_sdm845dsipanel.c` pins both blobs, the packed DMA bytes, the padding, the
+   counter totals, a poll that never clears and the partial counters on injected I/O errors;
+   `scripts/check-dsi-command-blobs.py` compares the test's arrays to `dts/enchilada.dts` so the two
+   copies cannot drift.
 
 ## Still missing before a device boot
 
@@ -163,6 +176,7 @@ Host-test coverage, one line per module:
 | `package/test_sdm845dispcc.c` | The two display MDP rows through the shared-RCG sequence, the ten display branch votes, the shared `0x52004` register with the GPU bits, the halt rules, a stuck branch, the unsupported rows |
 | `package/test_sdm845panelpower.c` | The `vddio` rail, VCI and POC enable pins and the `<1 5 0 2 1 12>` reset pulse in order, the reverse order on power-off, a rail/I-O/delay failure at each step, a pin held by another owner, a latch that does not follow the write, the argument refusals |
 | `package/test_sdm845dsilink.c` | The panel mode's pixel/byte/bit/VCO rates, the dec/frac pair, the divider fields and the twelve D-PHY timing registers against the driver's formulas, the PHY-then-PLL order, the set-usecase global-clock trap, the REFGEN and lock timeouts, three read-backs that must fail loudly, injected I/O errors, the rate refusals, the disable round trip |
+| `package/test_sdm845dsipanel.c` | Both blobs out of the board device tree and their 11 + 2 commands, the packed DMA header for a short and a long write, the `0xff` pad to a word, the 5-write/2-read transfer, the 55-write/22-read on list with its 10 ms settle time, the 200 ms off list, a poll that never clears with CTRL still restored, injected I/O errors with the partial counters, the argument/malformed/capacity refusals |
 | `package/test_sdm845gmu.c` | Load-and-start phases 1-8, the 4/3/14/10 cold start, `SetFreq`, `PowerGx`, ten refusal/fault/timeout/mismatch controls |
 | `package/test_sdm845gmusmmu.c` | SMMU geometry, the measured defaults, the install path, the refusals, the fault decode |
 | `package/test_sdm845gmuboardconfig.c` | The four-window layout, the arena carve, the firmware and poll-budget checks, the alignment/IOVA/window/aliasing refusals |

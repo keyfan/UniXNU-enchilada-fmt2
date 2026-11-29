@@ -78,6 +78,14 @@ images until this path resolves and builds.
 5. **Host.** `unixnu` and the packaging path need macOS or glibc Linux.
    Windows can only run `scripts/porting-record.py check`; the build must be
    verified on the Linux CI runner.
+6. **Display.** The board side is software-complete for a first light-up: the
+   DISPCC MDP clocks (`Sdm845Dispcc.c`), the panel rail/VCI/POC/reset sequence
+   (`Sdm845PanelPower.c`), the DSI0 link clock and PHY (`Sdm845DsiLink.c`) and the
+   command transport that sends the panel's on/off blobs (`Sdm845DsiPanel.c`) all
+   exist and are host-tested. What is missing is the kernel-side MDP/DSI host
+   driver — the framebuffer path that writes the pixels the link now clocks —
+   which is `archives` row 20 in `ARCHIVES.md` ("port: MDP/DSI driver") and the
+   precondition `component:GopFramebuffer` names.
 
 ## Measured: `unixnu status` / `defconfig` on this draft
 
@@ -165,15 +173,16 @@ the kernel toolchain are not on this host. The workflow in
 `.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
 tree → porting-record check); before that it compares `scripts/package.sh`
 against the upstream template (it must stay byte-identical), before the network
-steps it compiles the twelve board GPU and display modules with the runner's clang
+steps it compiles the thirteen board GPU and display modules with the runner's clang
 and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gpucc`, `test_sdm845dispcc`, `test_sdm845panelpower`,
-`test_sdm845dsilink`, `test_sdm845gmusmmu`, `test_sdm845gmu`,
-`test_sdm845gmupplatform`, `test_sdm845gpuwindows`, `test_sdm845gpubringup`,
-`test_sdm845gpuprobe`),
-and it runs the four cross-repo
+`test_sdm845dsilink`, `test_sdm845dsipanel`, `test_sdm845gmusmmu`,
+`test_sdm845gmu`, `test_sdm845gmupplatform`, `test_sdm845gpuwindows`,
+`test_sdm845gpubringup`, `test_sdm845gpuprobe`),
+and it runs the five cross-repo
 checks that stand in for `dtc`/the kernel build (`check-opp-tables.py`,
-`check-dts-phandles.py`, `check-dts-structure.py`, `check-board-memory.py`), plus
+`check-dts-phandles.py`, `check-dts-structure.py`, `check-board-memory.py`,
+`check-dsi-command-blobs.py`), plus
 `check-archives-linked.py`, so a source regression fails before a fetch can mask it. The workflow needs the
 fork and the SoC layer published under the two repository names it names.
 
@@ -560,7 +569,45 @@ exactly six times the pixel clock).
 sequence is done, and reports `Sdm845DsiLinkStateMismatch` on any disagreement instead of returning
 success. That matters because a framebuffer handed to a dead link shows nothing and the failure would
 otherwise be attributed to the panel. The order a caller uses is `Sdm845DispccEnableDisplay` →
-`Sdm845DsiLinkEnable` → `Sdm845PanelPowerOn`.
+`Sdm845DsiLinkEnable` → `Sdm845PanelPowerOn` → `Sdm845DsiPanelSendCommands`.
+
+## DSI command transport
+
+A lit link clock is not a lit panel: the panel still has to be told to leave sleep and turn its display
+on. `package/Sdm845DsiPanel.c` / `.h` sends the two blobs the board device tree already carries
+(`qcom,mdss-dsi-on-command`, `qcom,mdss-dsi-off-command`) through DSI command mode. Both facts that
+needed measurement are in the header so a later reader does not undo them:
+
+* The controller window is `0x0ae94004`, not `0x0ae94000`. The 6G block puts `6G_HW_VERSION` at offset
+  0 and `msm_dsi_host_init` advances `ctrl_base` by `DSI_6G_REG_SHIFT` (4) before any access. A module
+  written against the unshifted base reads the version register as `CTRL`: on a live controller that
+  looks like "command mode is off", so it enables a mode that was already on and sends its packets to
+  the wrong offsets. This is the same finding the format-1 tree recorded on the device.
+* The blob header is seven bytes — type, last, virtual channel, acknowledge, settle time, and a 16-bit
+  length — then that many payload bytes. A six-byte header was tried first and parsed several commands
+  before running off the end: the on list at 103 bytes stopped at offset 12 with 85 bytes left. With the
+  seven-byte header the on list is exactly 11 commands (4 long `0x39` writes of 10 bytes and 7 short
+  writes of 9, 103 bytes) and the off list exactly 2 short writes (18 bytes), no remainder either way.
+
+Packing follows the format-1 DMA layout byte for byte: the packet header is `{type, length, 0x00, 0x00}`
+for a short write and the DMA buffer is `{length, 0x00, type, 0x80 | 0x40-when-long, payload…}` padded
+with `0xff` to a four-byte boundary. Bit 5 of the fourth byte would be a read (bus turnaround), and every
+command in both blobs carries `ack = 0`, so the module never asks the panel a question.
+
+The transfer is polled, not interrupt driven: read `CTRL`, set `ENABLE | CMD_MODE_EN`, write `DMA_BASE`,
+`DMA_LEN` and `TRIG_DMA`, order the trigger behind a barrier, then sample `STATUS0.CMD_DMA_BUSY` up to
+2000 times at 10 µs. The settle time between commands is a CPU spin, not a sleep — the format-1 tree
+records that a WFE-based poll never returned on this board. `CTRL` is written back on every path
+including the timeout, because leaving `CMD_MODE_EN` asserted behind a stuck transfer makes the next
+command's prepare a no-op and hides the stall. `Sdm845DsiPanelSendCommands` reports the commands, bytes
+and counters it actually completed, so a failure part-way through the on list says how far it got.
+
+The settle times are part of the data: 10 ms after sleep-out, 40 ms after display-off, 160 ms after
+sleep-in. A panel fed correct pixels and no settle time stays black, which looks exactly like a dead
+link. `package/test_sdm845dsipanel.c` pins both blobs, the packed bytes, the padding, the counter totals,
+a poll that never clears and the partial counters after injected I/O errors; since the test carries its
+own hand copy of the blobs, `scripts/check-dsi-command-blobs.py` re-reads them from
+`dts/enchilada.dts` and compares byte for byte, so a retimed panel cannot leave a green test behind.
 
 ## GPUCC bring-up
 
