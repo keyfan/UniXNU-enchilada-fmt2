@@ -95,14 +95,44 @@ DISPCC_GDSC = {0: 'MDSS_GDSC'}
 
 RPMH = {0: 'RPMH_CXO_CLK', 1: 'RPMH_CXO_CLK_A', 12: 'RPMH_IPA_CLK', 15: 'RPMH_CE_CLK'}
 
+# qcom-rpmpd.h's SDM845_* power domains, one cell each on the RPMh provider.
+RPMHPD = {
+    0: 'SDM845_EBI',
+    1: 'SDM845_MX',
+    2: 'SDM845_MX_AO',
+    3: 'SDM845_CX',
+    4: 'SDM845_CX_AO',
+    5: 'SDM845_LMX',
+    6: 'SDM845_LCX',
+    7: 'SDM845_GFX',
+    8: 'SDM845_MSS',
+}
+
+# The ten corners upstream's rpmhpd_opp_table declares, as
+# RPMH_REGULATOR_LEVEL_* resolves them in qcom-rpmpd.h.
+CORNERS = {
+    16: 'RETENTION',
+    48: 'MIN_SVS',
+    64: 'LOW_SVS',
+    128: 'SVS',
+    192: 'SVS_L1',
+    256: 'NOM',
+    320: 'NOM_L1',
+    336: 'NOM_L2',
+    384: 'TURBO',
+    416: 'TURBO_L1',
+}
+
 DSI_PHY = {0: 'byte clock', 1: 'pixel clock'}
 
-# label -> (clock cells, clock table, power-domain table, reset table)
+# label -> (clock cells, clock table, power-domain table, reset table). A clock
+# width of None means the provider exports no clocks at all, only domains.
 PROVIDERS = {
     'gcc': (1, GCC, GCC_GDSC, GCC_RESET),
     'gpucc': (1, GPUCC, GPUCC_GDSC, {}),
     'dispcc': (1, DISPCC, DISPCC_GDSC, {}),
     'rpmhcc': (1, RPMH, {}, {}),
+    'rpmhpd': (None, {}, RPMHPD, {}),
     'xo_board': (0, {}, {}, {}),
     'dsi0_phy': (1, DSI_PHY, {}, {}),
 }
@@ -197,7 +227,11 @@ def check_providers(files, problems):
             continue
         path, text, start, end = declared[label]
         body = text[start:end]
-        if f'#clock-cells = <{width}>;' not in body:
+        if width is None:
+            if '#clock-cells' in body:
+                problems.append(f'{path}:{line_of(text, start)}: '
+                                f'{label} exports power domains, not clocks, but declares #clock-cells')
+        elif f'#clock-cells = <{width}>;' not in body:
             problems.append(f'{path}:{line_of(text, start)}: {label} does not declare #clock-cells = <{width}>')
         if resets and '#reset-cells = <1>;' not in body:
             problems.append(f'{path}:{line_of(text, start)}: {label} has reset consumers but no #reset-cells = <1>')
@@ -224,6 +258,9 @@ def check_file(path, text, nodes, problems, counts):
                 fail(match.start(), f'{where}: &{label} is not a clock provider this check knows')
                 continue
             width, table, _, _ = PROVIDERS[label]
+            if width is None:
+                fail(match.start(), f'{where}: &{label} exports power domains, not clocks')
+                continue
             if len(ids) != width:
                 fail(match.start(), f'{where}: &{label} takes {width} cells, the cell lists {len(ids)}')
                 continue
@@ -300,6 +337,37 @@ def check_file(path, text, nodes, problems, counts):
             counts['resets'] += 1
 
 
+OPP_LEVEL = re.compile(r'\bopp-level\s*=\s*<(\d+)>;')
+
+
+def check_corners(path, text, nodes, problems):
+    """The RPMh corner table must name each of the binding's levels once."""
+    seen = {}
+    for label, start, end in nodes:
+        if not label or not label.startswith('rpmhpd_opp_'):
+            continue
+        body = text[start:end]
+        if '{' in body:
+            continue  # the opp-table node itself, not a corner entry
+        found = OPP_LEVEL.search(body)
+        if found is None:
+            problems.append(f'{path}:{line_of(text, start)}: {label} declares no opp-level')
+            continue
+        value = int(found.group(1))
+        if value not in CORNERS:
+            known = ', '.join(f'{CORNERS[level]} {level}' for level in sorted(CORNERS))
+            problems.append(f'{path}:{line_of(text, start)}: '
+                            f'{label} opp-level {value} is not an RPMh corner ({known})')
+            continue
+        if value in seen:
+            problems.append(f'{path}:{line_of(text, start)}: {label} repeats {seen[value]}\'s corner {value}')
+            continue
+        seen[value] = label
+    missing = sorted(CORNERS[value] for value in set(CORNERS) - set(seen))
+    if missing:
+        problems.append(f'{path}: the corner table does not declare {", ".join(missing)}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--soc', type=Path, default=ROOT.parent / 'UniXNU-sdm845-common',
@@ -319,6 +387,9 @@ def main():
     check_providers(files, problems)
     for path, (text, nodes, _declared) in files.items():
         check_file(path, text, nodes, problems, counts)
+    soc = args.soc / 'dts/sdm845.dtsi'
+    soc_text, soc_nodes, _soc_declared = files[soc]
+    check_corners(soc, soc_text, soc_nodes, problems)
     if problems:
         raise SystemExit('\n'.join(problems))
     print(f'ok: {counts["consumers"]} clock consumers name {counts["names"]} cells '

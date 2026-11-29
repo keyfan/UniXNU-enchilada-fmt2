@@ -41,7 +41,8 @@ images until this path resolves and builds.
 1. **SDM845 SoC layer.** Upstream has no `UniXNU-sdm845-common`. The draft in
    `../UniXNU-sdm845-common` now carries the CPU topology, PSCI, GICv3, timer,
    TLMM, the GCC/RSC windows, UFS host and PHY, the apps and Adreno SMMUs, the
-   GPUCC power domains, the display subsystem (`mdss`/`dsi0`/`dsi0_phy`/
+   GPUCC power domains, the RPMh power-domain provider with its ten-corner
+   table (`rpmhpd`, inside the RSC), the display subsystem (`mdss`/`dsi0`/`dsi0_phy`/
    `dsi0_pll`/`dispcc`), and the GPU/GMU nodes with their upstream windows,
    register names, interrupts and power/IOMMU references, plus the GPU/GMU OPP
    tables as raw-cell `opp-table` nodes (`dts/sdm845.dtsi`). `scripts/check-opp-tables.py`
@@ -51,9 +52,10 @@ images until this path resolves and builds.
    DSI PHY and UFS nodes, with `rpmhcc` and the board's 38.4 MHz `xo_board` fixed
    clock, because `dt-bindings` is not on the include path;
    `scripts/check-clock-cells.py` holds each number to the binding header it came
-   from — see "Clock and power-domain cells". Still missing: the RPMh/PDC driver,
-   the nine-clock UFS refinement's ICE/PHY aux parents (spelled, but nothing
-   programs them yet), and the SoC-owned XNU patches.
+   from — see "Clock and power-domain cells". Still missing: the RPMh/PDC driver
+   (the provider is described, nothing programs it), the nine-clock UFS
+   refinement's ICE/PHY aux parents (spelled, but nothing programs them yet),
+   and the SoC-owned XNU patches.
 2. **Board DTS.** Must be authored from the format 1 ADT facts
    (`enchilada-facts/`, `scripts/make-enchilada-adt.py`) and the live device
    tree. The GPU wiring arrives from the SoC dtsi; the board file now also
@@ -388,7 +390,7 @@ wrong cell is invisible until a kernel resolves it.
 
 `python scripts/check-clock-cells.py --soc ../UniXNU-sdm845-common` exits 0 and
 prints `ok: 9 clock consumers name 37 cells (37 parents, 36 ids checked against 4
-controllers), 5 power domains and 1 resets resolve in enchilada.dts,
+controllers), 6 power domains and 1 resets resolve in enchilada.dts,
 sdm845.dtsi`. It carries the Linux v6.6 binding headers by hand
 (`qcom,gcc-sdm845.h`, `qcom,gpucc-sdm845.h`, `qcom,dispcc-sdm845.h`,
 `qcom,rpmh.h`, and the GDSC/reset halves of the same files) and holds every
@@ -412,21 +414,43 @@ sets `gpu_clk_src` to the 200 MHz row off `GCC_GPU_GPLL0_DIV_CLK_SRC`;
 programs the PHY PLL that feeds `dsi0_phy` cells 0 and 1. The device tree now
 says the same thing in the language a kernel reads.
 
-Six mutations under `work/tmp/clock_cells_negatives.py` exit 1 and restore the
-file byte for byte: a GCC id nobody declares (`&gcc 23 is not a clock of that
-controller`), a GMU clock left without its name (`4 clock entries but 3 clock
-names`), a power domain the controller does not own (`&gpucc 5 is not a power
-domain of that controller`), a reset id it does not own (`&gcc [15] is not a
-reset of that controller`), a provider that forgets `#clock-cells`
-(`gpucc does not declare #clock-cells = <1>`) and a parent label that does not
-exist (`&rpmhcz is not a clock provider this check knows`).
+Fourteen mutations under `work/tmp/clock_cells_negatives.py` exit 1 and restore
+the file byte for byte. The clock family: a GCC id nobody declares (`&gcc 23 is
+not a clock of that controller`), a GMU clock left without its name (`4 clock
+entries but 3 clock names`), a power domain the controller does not own (`&gpucc
+5 is not a power domain of that controller`, and the second domain of a
+two-domain node naming `&gpucc 2`), a reset id it does not own (`&gcc [15] is not
+a reset of that controller`), a provider that forgets `#clock-cells` (`gpucc does
+not declare #clock-cells = <1>`) and a parent label that does not exist
+(`&rpmhcz is not a clock provider this check knows`). The RPMh family: the CX
+cell naming a domain `rpmhpd` does not export (`9 is not a power domain of that
+controller`), the same cell losing its domain number (`takes one power-domain
+cell, the cell lists 0`), `rpmhpd` dropping `#power-domain-cells`, `rpmhpd`
+pretending to export clocks, a consumer taking it under `clocks` (`&rpmhpd
+exports power domains, not clocks`), a corner naming a level the binding does not
+define (`opp-level 255 is not an RPMh corner`), two corners claiming one level,
+a corner missing from the table and a corner entry without `opp-level`.
 
-Two things are still deliberately absent. `rpmhpd` (the CX/MX/GX corners) is not
-a node here, so `gcc`'s upstream `power-domains = <&rpmhpd SDM845_CX>` is
-omitted and the GPU power domains are described only through `gpucc`'s two
-GDSCs, which is what the board's own cold start uses. And `dsi1`/`dp` do not
-exist in this draft, so the four DISPCC parents they would add are left out;
-their absence is a true statement about the tree, not an oversight.
+`rpmhpd` used to be the absence this section apologized for. It is now the RPMh
+power-domain provider upstream has at `sdm845.dtsi:5159-5207`: a child of the RSC
+next to `rpmhcc`, `compatible = "qcom,sdm845-rpmhpd"`, `#power-domain-cells =
+<1>`, and a ten-corner `operating-points-v2` table whose `opp-level`s are
+`RPMH_REGULATOR_LEVEL_*` written as the numbers `qcom-rpmpd.h` gives them (16,
+48, 64, 128, 192, 256, 320, 336, 384, 416) with upstream's labels kept, because a
+`required-opps` cell names a corner by label. Nine domains hang off it (EBI 0, MX
+1, MX_AO 2, CX 3, CX_AO 4, LMX 5, LCX 6, GFX 7, MSS 8), and `gcc` now carries
+upstream's own `power-domains = <&rpmhpd 3>` — the CX corner the clock controller
+runs in, written as the binding's `SDM845_CX`. The GPU is deliberately not a
+consumer: `gpucc`'s two GDSCs are what the board's cold start votes, and
+`&rpmhpd SDM845_GFX` would describe a domain nothing in this tree asks for.
+Adding the provider needed one change to the checker rather than to the tree: a
+provider in `PROVIDERS` may now export no clocks at all (`(None, {}, RPMHPD,
+{})`), which it treats as "must not declare `#clock-cells`" and "must not appear
+under any `clocks` property".
+
+One thing is still deliberately absent. `dsi1`/`dp` do not exist in this draft,
+so the four DISPCC parents they would add are left out; their absence is a true
+statement about the tree, not an oversight.
 
 ## IOMMU cells
 
