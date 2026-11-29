@@ -170,6 +170,14 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       SHA-256 are pinned in the generator, and `scripts/check-gmu-firmware.py` parses the generated C back
       into bytes and re-hashes them. `firmware/README.md` records the extraction and why the SQE and ZAP
       images are deliberately not carried yet. Host-tested by `package/test_sdm845gmufirmware.c`.
+- [x] The join a driver actually calls — `package/Sdm845GpuAttach.c` takes six mapped windows, the two
+      clock callbacks, the arena, the firmware pair, the root table and the startup tables, derives RSCC
+      from the core window's tail, builds the four register adapters and the startup config, and runs the
+      probe once. A zero SID defaults to the measured 4 and a zero CbNDX to 0; a zero root table is
+      refused, because no measured candidate exists and a zero would make every later stage translate
+      through nothing. `scripts/check-gpu-windows.py` holds the header's six minima, the derived RSCC
+      slice and the PDC's second `reg` entry against `dts/sdm845.dtsi`, so the numbers cannot drift from
+      the tree a caller gets them from. Host-tested by `package/test_sdm845gpuattach.c`.
 - [ ] Build the tree and the payload on Linux CI (the local Windows host has no dtc, no XNU build
       records and no Linux toolchain; `unixnu tree` itself now runs here through the junction fallback).
 
@@ -190,6 +198,7 @@ Host-test coverage, one line per module:
 | `package/test_sdm845gmupplatform.c` | The three pinned windows, the byte-size/alignment/bounds refusals, the read/write/barrier counters, the clock wrapper |
 | `package/test_sdm845gpuwindows.c` | The six window adapters, the per-window counters, the pinned minimums, the bounds checks at the last word, the clock cookie and wait accounting |
 | `package/test_sdm845gpubringup.c` | The GCC → GPUCC → SMMU → GMU order, the stop-at-first-failure rule, the completed mask, the stage names, argument and partial-table refusals |
+| `package/test_sdm845gpuattach.c` | The six window refusals (missing, short, misaligned), the RSCC slice derived from the core window, the firmware/poll/SID/CbNDX defaults, the caller's limits, GCC running to completion over the fake window, GPUCC stopping the walk before it writes, the untouched late windows and the intact guards |
 | `package/test_sdm845gpuprobe.c` | The plan joins, the SMMU defaults, the zeroed device, the plan/board/SMMU refusals that precede every stage, the stop-at-first-failure order, the default-ops fallback |
 
 `package/Sdm845GpuBringUp.c` is the one entry point a board or driver caller uses instead of the

@@ -79,10 +79,11 @@ for twice, or when both force-loaded archives compile the same source.
 `package/Sdm845PanelPower.c`, `package/Sdm845Gmu.c`,
 `package/Sdm845GmuSmmu.c`, `package/Sdm845GmuBoardConfig.c`,
 `package/Sdm845GmuPlatform.c`, `package/Sdm845GpuWindows.c`,
-`package/Sdm845GpuBringUp.c` and `package/Sdm845GpuProbe.c` are board code, not
-components: they need an archive entry of their own, `build-enchilada-gmu.py`,
-which compiles exactly those thirteen sources plus the generated
-`Sdm845GmuFirmware.c` (fourteen objects) into
+`package/Sdm845GpuBringUp.c`, `package/Sdm845GpuProbe.c` and
+`package/Sdm845GpuAttach.c` are board code, not components: they need an archive
+entry of their own, `build-enchilada-gmu.py`, which compiles exactly those
+fourteen handwritten sources plus the generated `Sdm845GmuFirmware.c` — fifteen
+objects in all — into
 `build/enchilada-gmu/libEnchiladaGmu.a`. The firmware object is generated from
 `firmware/a630_gmu.bin` at the start of every build, because the cold start copies
 the image and a payload has no file system to read it from; the blob is committed

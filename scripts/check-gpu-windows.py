@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Hold the attach window table against the device tree it came from.
+
+`package/Sdm845GpuAttach.c` does not know where its six windows are: the driver
+passes the base and size of each one after mapping it from the device tree.  So
+the only record of "which window" is the header's comment plus the caller's
+`req->windows[]`, and a stale comment is exactly the kind of mistake that shows up
+as a register write landing in the wrong block on a phone.  This check pins the
+board's five measured device tree nodes, reads the SoC layer's `reg` values, and
+then holds the header's minimum sizes, the RSCC slice and the unused `reg`
+entries against them.
+
+The device tree is authoritative here rather than the header, because the caller
+gets its windows from the tree; the header only says how much of each window the
+modules need.  Two things are checked on top of the addresses:
+
+  * every minimum fits inside the node's own size, so a caller passing exactly the
+    node's window is never refused, and
+  * the derived RSCC slice (core window from +0x23000 to its end) is at least the
+    0x10000 the a630's RSC registers need, which is why the slice is taken to the
+    window's end rather than claimed as a full 0x10000 block.
+
+Usage: python scripts/check-gpu-windows.py [--soc ../UniXNU-sdm845-common]
+"""
+import argparse
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+HEADER = ROOT / 'package/Sdm845GpuAttach.h'
+
+# The five measured nodes, in the order Sdm845GpuAttach.h documents them.  A tuple is
+# (label, expected base, expected reg count, header macro for the minimum the modules need).
+NODES = [
+    ('gmu', 0x0506A000, 3, 'SDM845_GPU_ATTACH_MIN_CORE'),
+    ('gpu', 0x05000000, 2, 'SDM845_GPU_ATTACH_MIN_GPU'),
+    ('gcc', 0x00100000, 1, 'SDM845_GPU_ATTACH_MIN_GCC'),
+    ('gpucc', 0x05090000, 1, 'SDM845_GPU_ATTACH_MIN_GPUCC'),
+    ('adreno_smmu', 0x05040000, 1, 'SDM845_GPU_ATTACH_MIN_SMMU'),
+]
+# The PDC has no window of the SoC layer's own: it is the GMU node's second entry.
+PDC_INDEX, PDC_BASE, PDC_MIN = 1, 0x0B280000, 'SDM845_GPU_ATTACH_MIN_PDC'
+
+LABEL = re.compile(r'(?m)^[ \t]*([A-Za-z_][\w-]*)[ \t]*:[ \t]*[A-Za-z0-9,_@.-]+[ \t]*\{')
+REG = re.compile(r'reg[ \t]*=[ \t]*((?:<[^>]*>\s*,?\s*)+)')
+GROUP = re.compile(r'<([^>]*)>')
+INTEGER = re.compile(r'0x[0-9a-fA-F]+|\d+')
+
+
+def strip_comments(text):
+    text = re.sub(r'/\*.*?\*/', lambda m: '\n' * m.group(0).count('\n'), text, flags=re.S)
+    return re.sub(r'//[^\n]*', '', text)
+
+
+def node_body(text, label):
+    """The braced body of `label`, found by counting braces from its opening one."""
+    match = None
+    for candidate in LABEL.finditer(text):
+        if candidate.group(1) == label:
+            match = candidate
+            break
+    if match is None:
+        return None
+    depth, start = 0, match.end() - 1
+    for i in range(start, len(text)):
+        if text[i] == '{':
+            depth += 1
+        elif text[i] == '}':
+            depth -= 1
+            if depth == 0:
+                return text[start + 1:i], text.count('\n', 0, start) + 1
+    return None
+
+
+def reg_entries(body, address_cells=2, size_cells=2):
+    """`reg` as (address, size) entries. The SoC layer's root is 2/2 cells, unlike the
+    board file, so a pair-per-two-cells reading would take the top address cell as the base."""
+    entries = []
+    for match in REG.finditer(body):
+        numbers = []
+        for group in GROUP.finditer(match.group(1)):
+            numbers += [int(v, 0) for v in INTEGER.findall(group.group(1))]
+        i, stride = 0, address_cells + size_cells
+        while i + stride <= len(numbers):
+            address = size = 0
+            for k in range(address_cells):
+                address = (address << 32) | numbers[i + k]
+            for k in range(size_cells):
+                size = (size << 32) | numbers[i + address_cells + k]
+            entries.append((address, size))
+            i += stride
+    return entries
+
+
+def header_macros(path):
+    macros = {}
+    for line in path.read_text(encoding='utf-8').splitlines():
+        match = re.match(r'#define[ \t]+(SDM845_GPU_ATTACH_\w+)[ \t]+(0x[0-9a-fA-F]+|\d+)u?\b', line)
+        if match:
+            macros[match.group(1)] = int(match.group(2), 0)
+    return macros
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--soc', type=Path, default=ROOT.parent / 'UniXNU-sdm845-common',
+                        help='SoC layer checkout that holds dts/sdm845.dtsi')
+    args = parser.parse_args()
+
+    dtsi = args.soc / 'dts/sdm845.dtsi'
+    for path in (dtsi, HEADER):
+        if not path.is_file():
+            raise SystemExit(f'{path}: no such file; pass --soc <path to UniXNU-sdm845-common>')
+
+    text = strip_comments(dtsi.read_text(encoding='utf-8'))
+    macros = header_macros(HEADER)
+    problems = []
+    checked = 0
+
+    for label, base, count, macro in NODES:
+        found = node_body(text, label)
+        if found is None:
+            problems.append(f'{label}: no node in {dtsi.name}')
+            continue
+        body, line = found
+        pairs = reg_entries(body)
+        if len(pairs) != count:
+            problems.append(f'{label}: {len(pairs)} reg entries, the attach expects {count}')
+        if not pairs:
+            continue
+        got_base, got_size = pairs[0]
+        if got_base != base:
+            problems.append(f'{label}: base 0x{got_base:08x}, the attach documents 0x{base:08x}')
+        need = macros.get(macro)
+        if need is None:
+            problems.append(f'{label}: {macro} is not defined in {HEADER.name}')
+        elif got_size < need:
+            problems.append(f'{label}: node is 0x{got_size:x} bytes, {macro} asks for 0x{need:x}')
+        else:
+            checked += 1
+        if label == 'gmu':
+            if len(pairs) > PDC_INDEX:
+                pdc_base, pdc_size = pairs[PDC_INDEX]
+                if pdc_base != PDC_BASE:
+                    problems.append(f'gmu reg[{PDC_INDEX}]: base 0x{pdc_base:08x}, the attach documents 0x{PDC_BASE:08x}')
+                need = macros.get(PDC_MIN)
+                if need is None:
+                    problems.append(f'gmu reg[{PDC_INDEX}]: {PDC_MIN} is not defined')
+                elif pdc_size < need:
+                    problems.append(f'gmu reg[{PDC_INDEX}]: entry is 0x{pdc_size:x} bytes, {PDC_MIN} asks for 0x{need:x}')
+                else:
+                    checked += 1
+            # RSCC is derived, not passed: core window minus the offset must cover the RSC registers.
+            offset = macros.get('SDM845_GPU_ATTACH_RSCC_OFFSET')
+            rscc_bytes = macros.get('SDM845_GPU_ATTACH_RSCC_BYTES')
+            if offset is None or rscc_bytes is None:
+                problems.append('RSCC offset or size macros missing from the header')
+            elif offset >= got_size:
+                problems.append(f'RSCC offset 0x{offset:x} is past the core window (0x{got_size:x})')
+            elif got_size - offset < rscc_bytes:
+                problems.append(f'RSCC slice is 0x{got_size - offset:x} bytes, the RSC registers need 0x{rscc_bytes:x}')
+            else:
+                checked += 1
+
+    if problems:
+        for problem in problems:
+            print(f'FAIL {problem}')
+        print(f'{len(problems)} window problem(s) between {HEADER.name} and {dtsi.name}')
+        return 1
+    print(f'ok: {checked} window facts agree with {dtsi.name}: six bases, the derived RSCC slice and the minimum '
+          'each module asks for')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

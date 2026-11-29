@@ -58,7 +58,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The fourteen board GPU and display modules are plain C: compile them with the runner's clang and
+      # The fifteen board GPU and display modules are plain C: compile them with the runner's clang and
       # run the host tests before the network steps, so a source regression fails here and not after a fetch.
       # Sdm845GmuFirmware.c is generated from firmware/a630_gmu.bin first, because it is data, not source.
       - name: Build and run the board GPU host tests
@@ -111,11 +111,18 @@ jobs:
           clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware \
             package/Sdm845GpuWindows.c package/Sdm845GmuPlatform.c \
             package/test_sdm845gpuwindows.c -o build/host/test_sdm845gpuwindows
+          clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware -I build/enchilada-gmu \
+            package/Sdm845GpuAttach.c package/Sdm845GpuProbe.c package/Sdm845GpuBringUp.c \
+            package/Sdm845GmuBoardConfig.c package/Sdm845GmuSmmu.c package/Sdm845Gcc.c \
+            package/Sdm845Gpucc.c package/Sdm845Gmu.c build/enchilada-gmu/Sdm845GmuFirmware.c \
+            package/test_sdm845gpuattach.c package/test_sdm845gmu_hfi.c \
+            kits/AdrenoFirmware/AdrenoFirmware.c kits/AdrenoFirmware/AdrenoHfiStartup.c \
+            kits/AdrenoFirmware/AdrenoHfiVotes.c -o build/host/test_sdm845gpuattach
           for test in test_sdm845gcc test_sdm845gmuboardconfig test_sdm845gmufirmware \
                       test_sdm845gpucc test_sdm845dispcc test_sdm845panelpower \
                       test_sdm845dsilink test_sdm845dsipanel test_sdm845gmusmmu test_sdm845gmu \
                       test_sdm845gmupplatform test_sdm845gpubringup test_sdm845gpuprobe \
-                      test_sdm845gpuwindows; do
+                      test_sdm845gpuwindows test_sdm845gpuattach; do
             echo "== $test"
             ./build/host/$test
           done
@@ -159,6 +166,14 @@ jobs:
         working-directory: device
         run: |
           python scripts/check-gmu-firmware.py
+
+      # The attach header names six windows and derives a seventh (RSCC inside the GMU core window); the
+      # device tree is where a caller gets those numbers. A stale comment is a register write in the wrong
+      # block, so the header's minima and the tree's reg values are held together here.
+      - name: Check the GPU windows against the device tree
+        working-directory: device
+        run: |
+          python scripts/check-gpu-windows.py --soc ../UniXNU-sdm845-common
 
       - name: Resolve feeds, components and patches
         working-directory: device

@@ -173,10 +173,11 @@ the kernel toolchain are not on this host. The workflow in
 `.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
 tree → porting-record check); before that it compares `scripts/package.sh`
 against the upstream template (it must stay byte-identical), before the network
-steps it compiles the fourteen board GPU and display modules with the runner's clang
+steps it compiles the fifteen board GPU and display modules with the runner's clang
 and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gmufirmware`, `test_sdm845gpucc`, `test_sdm845dispcc`,
 `test_sdm845panelpower`, `test_sdm845dsilink`, `test_sdm845dsipanel`,
+`test_sdm845gpuattach`,
 `test_sdm845gmusmmu`, `test_sdm845gmu`, `test_sdm845gmupplatform`,
 `test_sdm845gpuwindows`, `test_sdm845gpubringup`, `test_sdm845gpuprobe`);
 the firmware test compiles the array the generator derives from
@@ -638,6 +639,37 @@ the zeroed tail, the four-byte alignment the word copies need, and then hands th
 `Sdm845GmuBoardArenaInit`, so the image and the four windows are proven not to overlap. The SQE and ZAP
 blobs are deliberately absent: they are only needed once the ring is submitted or the secure processor is
 brought up, and carrying them now would be unused data in the link.
+
+## The attach join
+
+`package/Sdm845GpuProbe.c` wants four prepared register adapters, a services pair, a carved arena, the
+firmware image, the SMMU routing and the startup tables. A kernel driver has none of those; it has six
+mapped windows and a clock. `package/Sdm845GpuAttach.c` is that join and nothing else: the caller passes
+the windows, the two clock callbacks, the arena, the firmware pair, the root table and the startup
+tables, and the module derives RSCC as the core window's tail, builds the adapters with bounds checks
+and runs the probe once.
+
+Three decisions are worth keeping:
+
+* **RSCC is derived, not passed.** `a6xx_gmu.c` sets `gmu->rscc = gmu->base + 0x23000`, so the board
+  slices its own core window instead of asking a caller to split it. The slice stops at the core window's
+  end (0xd000 bytes here), which is why `SDM845_GPU_ATTACH_RSCC_BYTES` is the 0x200 the cold start's RSC
+  registers actually reach (`+0x004`, `+0x101`, `+0x180..0x184`) and not a claimed 0x10000 block.
+* **Two defaults, one refusal.** A zero SID becomes the measured 4 and a zero CbNDX becomes 0, because
+  both have measured values. A zero root table is refused: there is no measured candidate, and a zero
+  would make every later stage translate through nothing.
+* **The clock has one path.** Every adapter's `wait_us` and the GMU's `services.wait_us` go through the
+  caller's own callback, so the whole attach delays on the driver's clock and the host test can count it.
+  An earlier revision had the span adapters ignoring the caller's clock entirely.
+
+`scripts/check-gpu-windows.py` holds the header's six minima, the derived RSCC slice and the PDC's second
+`reg` entry against `dts/sdm845.dtsi`, with the device tree as the authority, because that is where a
+caller gets its windows. Measured: `ok: 7 window facts agree with sdm845.dtsi`.
+
+The probe stops at the first stage that fails, so on a fake register file that reads as powered up the
+GCC stage runs to completion (seven writes) and the GPUCC stage stops it on the CX domain's status
+before writing anything. The host test pins exactly that, plus every window guard, so the join is
+exercised end to end without hardware.
 
 ## GPUCC bring-up
 

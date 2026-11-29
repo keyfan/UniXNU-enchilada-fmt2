@@ -64,6 +64,19 @@ with `Sdm845GmuSmmuConfiguration` (SID 4, CBNdx 0, MAIR Normal non-cacheable), h
 freshly zeroed device, and runs `Sdm845GpuBringUp` with the default ops unless the caller overrides
 them. A board-config or SMMU refusal is reported before the first stage touches a register.
 
+`Sdm845GpuAttach.c` / `Sdm845GpuAttach.h` are the join between a driver that has mapped windows and a
+probe that wants prepared adapters. A driver has no business deciding where RSCC begins or which SID the
+GMU carries, so it passes six windows (base and size each, as it mapped them from the device tree), the
+two clock callbacks it already owns, the arena, the firmware pair, the root table and the startup tables;
+the module derives RSCC as the core window from +0x23000 to its end, builds the four register adapters
+over those windows with bounds checks, fills the probe plan, and runs the probe once. The six window
+sizes are minimums, and `scripts/check-gpu-windows.py` holds them against `dts/sdm845.dtsi` because a
+window that is smaller than a module's highest register would otherwise only be caught by hardware.
+
+Two defaults are the caller's convenience and one refusal is not: a zero SID becomes the measured 4 and
+a zero CbNDX becomes 0, but a zero root table is refused, because there is no measured root table and a
+zero here would have every later stage translate through nothing.
+
 `Sdm845PanelPower.c` / `Sdm845PanelPower.h` turn the panel on and off in the order the panel's own
 device-tree data gives: the `vddio` rail (1,850,000 µV — this panel selects
 `dsi_panel_pwr_supply_no_labibb_2`, which declares one supply, not the four-supply `lab`/`ibb` table),
@@ -194,8 +207,13 @@ Host tests (they build and run on any host, no device needed):
   defaults, the zeroed device, the plan refusals (missing I/O, arena, firmware, budget, routing), the
   board-config and SMMU refusals that must happen before any stage, the stop-at-first-failure order,
   and the default-ops fallback.
+- `test_sdm845gpuattach.c`: the join against one fake register file — the six window refusals (missing,
+  short, misaligned), the RSCC slice derived from the core window's tail, the firmware and poll-budget
+  defaults, the SID and CbNDX defaults, the caller's own tables and limits, and the first two stages
+  actually running through the real modules: GCC completes against the fake window and GPUCC stops the
+  walk before it writes, with every later window still untouched and the guards on all six intact.
 
-Build entries: `scripts/build-enchilada-gmu.py` archives these fourteen sources for the kernel link, and
+Build entries: `scripts/build-enchilada-gmu.py` archives these fifteen sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is
 `Sdm845GccEnableGpu` → `Sdm845GpuccBringUp` → `Sdm845GmuSmmu` → `Sdm845GmuColdStart`: the GPLL0 gates
 feed the RCG the GPUCC step programs, and the GMU is only touched once both are live. The display side
