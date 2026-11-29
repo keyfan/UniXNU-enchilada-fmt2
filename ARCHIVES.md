@@ -133,6 +133,13 @@ commands whose addresses are the firmware's own BCM block (`0x50000` and friends
 not iovas this kernel maps. `scripts/check-gmu-bw-table.py` holds the eleven numbers
 and the level count.
 
+The sequence around those tables is the chip's as well. `a6xx_hfi_start` branches on
+`gmu->legacy`, and an a630 takes `a6xx_hfi_start_v1`: INIT, FW_VERSION, the v1
+performance table (two words per level, no ACD word), the bandwidth table and TEST,
+with no CORE_FW_START or START. `scripts/check-gmu-hfi-v1.py` holds the five ids, the
+debug buffer INIT reports, the skipped pair and the per-family rule that selects them
+together.
+
 The RSC and PDC setup that precedes the image is not the 19-entry table it once
 was. `a6xx_gmu_rpmh_init` only skips the PDC block for a650/a660, whose PDC lives in
 the AOP; an a630 owns its own, so the board writes the five-word sequencer

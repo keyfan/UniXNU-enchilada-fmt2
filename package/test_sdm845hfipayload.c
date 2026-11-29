@@ -212,6 +212,91 @@ static void expect_bandwidth_table(void)
     CHECK(DDR0_CNOC0 != DDR0_CNOC1 && DDR0_CNOC1 != DDR0_CNOC2 && DDR0_CNOC0 != DDR0_CNOC2);
 }
 
+static void expect_legacy_payloads(void)
+{
+    AdrenoHfiStartupConfig c = build();
+    /* What Sdm845GmuColdStart puts in the config it hands the protocol for an a630: the flag, the debug
+     * buffer INIT reports, and the cold boot state (a warm boot would need GMU_GENERAL_7 read back as 1). */
+    c.legacy = 1;
+    c.debug_address = 0x60000000u;
+    c.debug_size = 0x4000u;
+    c.boot_state = 0u;
+
+    uint32_t payload[159];
+    uint32_t id = 0;
+    size_t words = 0;
+
+    /* INIT: struct a6xx_hfi_msg_gmu_init_cmd {seg_id, dbg_buffer_addr, dbg_buffer_size, boot_state}. */
+    CHECK_EQ(AdrenoHfiStartupEncode(&c, AdrenoHfiStageInit, &id, payload, 159, &words),
+             AdrenoHfiStartupSuccess);
+    CHECK_EQ(id, 0u);                     /* HFI_H2F_MSG_INIT */
+    CHECK_EQ(words, 4u);
+    CHECK_EQ(payload[0], 0u);             /* seg_id */
+    CHECK_EQ(payload[1], 0x60000000u);
+    CHECK_EQ(payload[2], 0x4000u);
+    CHECK_EQ(payload[3], 0u);             /* GMU_COLD_BOOT */
+
+    /* FW_VERSION: one word, the version the driver says it supports, "1.10". */
+    CHECK_EQ(AdrenoHfiStartupEncode(&c, AdrenoHfiStageFwVersion, &id, payload, 159, &words),
+             AdrenoHfiStartupSuccess);
+    CHECK_EQ(id, 1u);                     /* HFI_H2F_MSG_FW_VERSION */
+    CHECK_EQ(words, 1u);
+    CHECK_EQ(payload[0], 0x100a0000u);
+
+    /* The v1 performance table: two words per level and no ACD word, over the whole fixed struct. */
+    CHECK_EQ(AdrenoHfiStartupEncode(&c, AdrenoHfiStagePerformance, &id, payload, 159, &words),
+             AdrenoHfiStartupSuccess);
+    CHECK_EQ(id, 4u);                     /* HFI_H2F_MSG_PERF_TABLE */
+    CHECK_EQ(words, 42u);
+    CHECK_EQ(payload[0], 8u);
+    CHECK_EQ(payload[1], 2u);
+    static const uint32_t gpu_vote[8] = {0x00000000u, 0x00400101u, 0x00800102u, 0x00c00103u,
+                                         0x01000104u, 0x01400105u, 0x01800106u, 0x01a00107u};
+    static const uint32_t gpu_khz[8] = {0u, 257000u, 342000u, 414000u,
+                                        520000u, 596000u, 675000u, 710000u};
+    for (unsigned i = 0; i < 8; ++i) {
+        CHECK_EQ(payload[2 + 2 * i], gpu_vote[i]);
+        CHECK_EQ(payload[3 + 2 * i], gpu_khz[i]);
+    }
+    /* gx_votes are 16 rows of two words (so cx_votes begin at 2 + 32 = 34); the eight rows this board does
+     * not use, and the two spare cx rows, stay zero. */
+    for (unsigned i = 2u + 2u * c.gpu_count; i < 34u; ++i) CHECK_EQ(payload[i], 0u);
+    CHECK_EQ(payload[34], 0x00000000u);
+    CHECK_EQ(payload[35], 0u);
+    CHECK_EQ(payload[36], 0x00300101u);
+    CHECK_EQ(payload[37], 200000u);
+    for (unsigned i = 34u + 2u * c.gmu_count; i < 42u; ++i) CHECK_EQ(payload[i], 0u);
+
+    /* The bandwidth table is the same message on both paths, and TEST closes an HFI v1 startup. */
+    words = 99;
+    CHECK_EQ(AdrenoHfiStartupEncode(&c, AdrenoHfiStageBandwidth, &id, payload, 159, &words),
+             AdrenoHfiStartupSuccess);
+    CHECK_EQ(id, 3u);
+    CHECK_EQ(words, 159u);
+
+    words = 99;
+    CHECK_EQ(AdrenoHfiStartupEncode(&c, AdrenoHfiStageTest, &id, payload, 159, &words),
+             AdrenoHfiStartupSuccess);
+    CHECK_EQ(id, 5u);                     /* HFI_H2F_MSG_TEST */
+    CHECK_EQ(words, 0u);
+
+    /* The two stages that belong to the other path are refused in both directions. */
+    words = 99;
+    CHECK_EQ(AdrenoHfiStartupEncode(&c, AdrenoHfiStageCoreStart, &id, payload, 159, &words),
+             AdrenoHfiStartupInvalid);
+    CHECK_EQ(words, 0u);
+    CHECK_EQ(AdrenoHfiStartupEncode(&c, AdrenoHfiStageStart, &id, payload, 159, &words),
+             AdrenoHfiStartupInvalid);
+
+    const AdrenoHfiStartupConfig modern = build();
+    CHECK_EQ(AdrenoHfiStartupEncode(&modern, AdrenoHfiStageInit, &id, payload, 159, &words),
+             AdrenoHfiStartupInvalid);
+    CHECK_EQ(AdrenoHfiStartupEncode(&modern, AdrenoHfiStageFwVersion, &id, payload, 159, &words),
+             AdrenoHfiStartupInvalid);
+    CHECK_EQ(AdrenoHfiStartupEncode(&modern, AdrenoHfiStageTest, &id, payload, 159, &words),
+             AdrenoHfiStartupInvalid);
+}
+
 static void expect_tail(void)
 {
     const AdrenoHfiStartupConfig c = build();
@@ -262,12 +347,14 @@ int main(void)
     expect_config();
     expect_perf_table();
     expect_bandwidth_table();
+    expect_legacy_payloads();
     expect_tail();
     expect_refusals();
     printf("sdm845-hfi-payload: %u checks, %u failures\n", g_checks, g_failures);
     if (g_failures) return 1;
-    printf("sdm845-hfi-payload: the four startup payloads say what the board measured -- "
+    printf("sdm845-hfi-payload: the startup payloads say what the board measured -- "
            "eight GPU levels with packed votes and kHz, the bandwidth table's commit words, "
-           "and the two-word tail\n");
+           "the a630's INIT/FW_VERSION/TEST with its two-word performance rows, and the "
+           "two-word tail\n");
     return 0;
 }

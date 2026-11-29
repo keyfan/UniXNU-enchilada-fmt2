@@ -195,6 +195,10 @@ static Sdm845GmuStatus validate(Sdm845GmuDevice *d, const Sdm845GmuConfig *c)
     if (c->log.bytes != 0x4000 || c->hfi.bytes != 0x4000) return Sdm845GmuArgument;
     if (!c->legacy && (c->icache.iova != ICACHE_IOVA || c->icache.bytes < 0x10000 || c->dummy.iova != DUMMY_IOVA))
         return Sdm845GmuArgument;
+    /* A legacy boot hands INIT the debug buffer the firmware logs into, so the span has to exist: 16 KiB, aligned, and
+     * mapped (a nonzero iova like every other span). */
+    if (c->legacy && (c->debug.bytes != 0x4000 || !c->debug.iova || (uintptr_t)c->debug.cpu & 4095))
+        return Sdm845GmuArgument;
     return Sdm845GmuSuccess;
 }
 /* Where a planned block goes: 1 ITCM, 2 the icache region, 3 DTCM, 4 the dummy region. */
@@ -459,9 +463,20 @@ Sdm845GmuStatus Sdm845GmuColdStart(Sdm845GmuDevice *d, const Sdm845GmuConfig *c,
     /* a6xx_gmu_gfx_rail_on votes gmu->gx_arc_votes[nr_gpu_freqs - 1]: the highest level's arc vote, which is the last row
      * of the startup table the caller built (the off row is row 0, exactly as Linux's a6xx_gmu_pwrlevels_probe adds it). */
     d->boot_vote = config->gpu_count ? config->gpu[config->gpu_count - 1].vote : 0;
+    /* The sequence itself is the chip's. On this a630 it is HFI v1's: INIT, FW_VERSION, the two-word performance table,
+     * the bandwidth table and TEST, none of CORE_FW_START or START (a6xx_hfi_start sends that pair only to a newer GMU).
+     * INIT carries the debug buffer the firmware writes its log into; a cold start boots cold, since a warm one would
+     * need GMU_GENERAL_7 read back as 1 before phase 3 writes it. */
+    AdrenoHfiStartupConfig effective = *config;
+    if (c->legacy) {
+        effective.legacy = 1;
+        effective.debug_address = (uint32_t)c->debug.iova;
+        effective.debug_size = (uint32_t)c->debug.bytes;
+        effective.boot_state = 0;
+    }
     Sdm845GmuStatus status = Sdm845GmuLoadAndStartHfi(d, c, &r->load);
     if (status != Sdm845GmuSuccess) return status;
-    r->protocol_status = AdrenoHfiStartupRun(&d->startup, &d->hfi, config, &services, &r->protocol);
+    r->protocol_status = AdrenoHfiStartupRun(&d->startup, &d->hfi, &effective, &services, &r->protocol);
     if (r->protocol_status == AdrenoHfiStartupSuccess) {
         /* a6xx_gmu_resume after a6xx_hfi_start: clear GMU2HOST and unmask only the CM3 fault. */
         if (core_write(d, GMU_GMU2HOST_INTR_CLR, ~0u, &r->load) || core_write(d, GMU_GMU2HOST_INTR_MASK, ~CM3_FATAL, &r->load) ||

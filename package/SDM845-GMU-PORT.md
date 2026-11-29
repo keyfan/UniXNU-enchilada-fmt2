@@ -201,6 +201,16 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       `Sdm845GmuBuildStartup` carries them and `Sdm845GpuAttachTables` no longer asks the caller for
       them; the second level and its `Sdm845GmuDdrVote` flag are gone, and the frequency votes send
       `bw = 0`. `scripts/check-gmu-bw-table.py` holds all of it.
+- [x] The startup sequence the chip has: HFI v1's five messages, chosen by `a6xx_hfi_start`'s
+      `if (gmu->legacy)` (`a6xx_hfi.c:620-653`). INIT (0) carries
+      `{seg_id = 0, dbg_buffer_addr, dbg_buffer_size, boot_state = 0}` from the config's debug span,
+      FW_VERSION (1) asks for `(1 << 28) | (1 << 19) | (1 << 17)`, the performance table (4) uses the v1
+      layout -- two words per level with no `acd` word, over 16 GPU and 4 GMU rows, 42 words -- then the
+      bandwidth table (3) and TEST (5) with no payload. CORE_FW_START (14) and START (10) are never sent to
+      this chip, and the encode refuses them for a legacy config while refusing INIT/FW_VERSION/TEST for a
+      modern one. `Sdm845GmuBoardConfigInit` hands the arena's unused 16 KiB page to the config as the debug
+      span, and `Sdm845GmuColdStart` runs the protocol on a copy marked `legacy`.
+      `scripts/check-gmu-hfi-v1.py` holds the ids, the debug buffer, the skipped pair and the per-family rule.
 - [x] The legacy boot tail, run in phase 6 between the firmware's release and the HFI start, in upstream's
       order (`a6xx_gmu.c:818-829`): `a6xx_gmu_gfx_rail_on` clears `BOOT_SLUMBER_OPTION` (`0x23f8`), splits
       the highest level's arc vote into `GX_VOTE_IDX` (`0x23f9`, low byte) and `MX_VOTE_IDX` (`0x23fa`,

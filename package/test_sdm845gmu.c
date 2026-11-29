@@ -227,6 +227,8 @@ _Alignas(4096) static uint8_t icache[0x10000];
 _Alignas(4096) static uint8_t dummy[0x1000];
 _Alignas(4096) static uint8_t log_memory[0x4000];
 _Alignas(4096) static uint8_t hfi_memory[0x4000];
+/* An a630 has no dummy page but does need a 16 KiB debug buffer for INIT; a650-style configs leave it unused. */
+_Alignas(4096) static uint8_t debug_memory[0x4000];
 _Alignas(16) static uint8_t image[0x600];
 static size_t image_bytes;
 
@@ -446,6 +448,8 @@ static Sdm845GmuConfig legacy_config(void)
     config.dummy = (Sdm845GmuMemory){(volatile uint32_t *)dummy, sizeof dummy, 0x70000000u};
     config.log = (Sdm845GmuMemory){(volatile uint32_t *)log_memory, sizeof log_memory, LOG_IOVA};
     config.hfi = (Sdm845GmuMemory){(volatile uint32_t *)hfi_memory, sizeof hfi_memory, HFI_IOVA};
+    /* INIT hands the firmware a 16 KiB debug buffer; a6xx_gmu.c allocates one for an a630 and no icache or dummy page. */
+    config.debug = (Sdm845GmuMemory){(volatile uint32_t *)debug_memory, sizeof debug_memory, 0x60000000u};
     config.poll_budget = 64;
     return config;
 }
@@ -507,7 +511,13 @@ static void expect_legacy_image(void)
     assert(startup_result.load.boot_vote == 64u);
     assert(fake.core[GMU_GX_VOTE_IDX] == 64u && fake.core[GMU_MX_VOTE_IDX] == 0u);
     assert(startup_result.load.gx_rail_observed == 1 && startup_result.load.sptprac_observed == 1);
-    assert(TestHfiIds[0] == 4 && TestHfiIds[1] == 3 && TestHfiIds[2] == 14 && TestHfiIds[3] == 10);
+    /* HFI v1's sequence, not a newer GMU's: INIT, FW_VERSION, the performance table, the bandwidth table and TEST. */
+    assert(TestHfiIdCount == 5);
+    assert(TestHfiIds[0] == 0 && TestHfiIds[1] == 1 && TestHfiIds[2] == 4 && TestHfiIds[3] == 3 && TestHfiIds[4] == 5);
+    assert(TestHfiWords[0] == 4 && TestHfiWords[1] == 1 && TestHfiWords[2] == 42 && TestHfiWords[3] == 159 && TestHfiWords[4] == 0);
+    assert(TestHfiPayload[0][0] == 0u && TestHfiPayload[0][1] == 0x60000000u && TestHfiPayload[0][2] == 0x4000u &&
+           TestHfiPayload[0][3] == 0u);
+    assert(TestHfiPayload[1][0] == ((1u << 28) | (1u << 19) | (1u << 17)));
 }
 
 static void expect_refusal(unsigned setup_kind)
@@ -617,7 +627,9 @@ static void expect_cold_start(void)
     /* Four messages -- performance (4), bandwidth (3), core start (14), start (10) -- each acknowledged after one empty
      * poll; the wait between the two polls is the 100 us the protocol's wait callback asks for. */
     assert(result.protocol.stage == AdrenoHfiStageComplete);
-    assert(result.protocol.acknowledged_stages == 0xc6u);
+    /* Stages 3, 4, 9 and 10 in the enum's numbering: performance, bandwidth, core start and start. */
+    assert(result.protocol.acknowledged_stages == ((1u << AdrenoHfiStagePerformance) | (1u << AdrenoHfiStageBandwidth) |
+                                                    (1u << AdrenoHfiStageCoreStart) | (1u << AdrenoHfiStageStart)));
     assert(result.protocol.published_commands == 4 && result.protocol.poll_reads == 8);
     assert(result.protocol.transport_status == AdrenoHfiSuccess && result.protocol.firmware_error == 0);
     assert(result.protocol.elapsed_us == 4 * 100);
@@ -778,7 +790,7 @@ static void expect_set_freq_legacy(void)
     assert(fake.dcvs_request_seen == 1u && fake.dcvs_clear_seen == 1u);
     assert((gx.oob_info & (1u << OOB_DCVS_SET_ACK_LEGACY)) != 0u && gx.oob_polls == 1u);
     /* No HFI traffic beyond the four startup messages: this chip's firmware has no GX_BW_PERF_VOTE handler to answer. */
-    assert(TestHfiIdCount == 4u);
+    assert(TestHfiIdCount == 5u); /* no HFI traffic beyond the five startup messages */
     /* A non-zero GMU_DCVS_RETURN is Linux's log line, not a failure: the status stays Success and the word is visible. */
     fake.core[GMU_DCVS_RETURN] = 0x77u;
     assert(Sdm845GmuSetFreq(&device, 3, &gx) == Sdm845GmuSuccess);
@@ -884,7 +896,8 @@ int main(void)
     expect_set_freq_legacy();
     expect_power_gx(0); expect_power_gx(1); expect_power_gx(2);
     expect_power_gx_legacy();
-    puts("sdm845-gmu: load-and-start phases 1-8, the a630 bulk copy of the real image, the 4/3/14/10 cold start, and the "
-         "frequency and GX votes passed, in both frequency paths -- HFI on a newer GMU, DCVS on this one");
+    puts("sdm845-gmu: load-and-start phases 1-8, the a630 bulk copy of the real image, the startup sequence "
+         "each GMU family has (INIT/FW_VERSION/4/3/TEST with two-word rows here, the 4/3/14/10 pair on a newer "
+         "one), and the frequency and GX votes passed, in both frequency paths");
     return 0;
 }

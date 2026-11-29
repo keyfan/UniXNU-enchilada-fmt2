@@ -612,9 +612,11 @@ static void expect_gpu_state(const Sdm845GpuProbeResult *gpu) {
   CHECK((B.core[GMU_GMU2HOST_INTR_INFO] & CM3_FATAL_BIT) == 0u);
   CHECK((B.core[GMU_GMU2HOST_INTR_MASK] & CM3_FATAL_BIT) == 0u);
   CHECK((B.core[GMU_AO_HOST_INTERRUPT_STATUS] & AO_FATAL_MASK) == 0u);
-  CHECK(TestHfiIdCount >= 4u);
-  CHECK(TestHfiIds[0] == 4u && TestHfiIds[1] == 3u && TestHfiIds[2] == 14u &&
-        TestHfiIds[3] == 10u);
+  /* HFI v1 is the chip's sequence: INIT, FW_VERSION, the performance table, the bandwidth table
+     and TEST -- none of the CORE_FW_START/START pair a newer GMU is sent. */
+  CHECK(TestHfiIdCount == 5u);
+  CHECK(TestHfiIds[0] == 0u && TestHfiIds[1] == 1u && TestHfiIds[2] == 4u &&
+        TestHfiIds[3] == 3u && TestHfiIds[4] == 5u);
 }
 
 static void expect_display_state(const Sdm845DisplayResult *display) {

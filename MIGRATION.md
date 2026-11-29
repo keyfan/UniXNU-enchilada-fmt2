@@ -189,7 +189,7 @@ the firmware test compiles the array the generator derives from
 step.
 
 Those checks are not listed here any more. `scripts/run-checks.py` holds the
-table and the workflow calls it twice: `--stage pre` for the seventeen checks that
+table and the workflow calls it twice: `--stage pre` for the eighteen checks that
 need only this repository and the SoC layer (trees and contracts, the memory map,
 the link inputs, the command blobs, the firmware image, the driver's weak globals
 and the HFI wire facts), so a source regression fails before a fetch can mask it,
@@ -233,7 +233,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: twenty checks, `all-checks True`, and a fifteen-step
+Measured on this host: twenty-one checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -855,6 +855,54 @@ frequency votes send `bw = 0`, which is what `a6xx_hfi_set_freq` does with a
 `/* TODO: bus scaling */` beside it. `scripts/check-gmu-bw-table.py` holds the eleven
 numbers, the level count, the absence of the flag and the zero bandwidth word; its
 seven mutations, in `work/tmp/bw_table_negatives.py`, were all caught.
+
+### The startup sequence is the chip's own
+
+The bandwidth table was not the only place this port sent a newer GMU's protocol to an
+a630. `a6xx_hfi_start` chooses the whole *sequence* by family:
+
+    if (gmu->legacy)
+        return a6xx_hfi_start_v1(gmu, boot_state);
+    ... perf table, bandwidth table, CORE_FW_START, START
+
+and `a6xx_hfi_start_v1` (`a6xx_hfi.c:620-653`) sends five messages, in this order:
+INIT (0) with `{seg_id, dbg_buffer_addr, dbg_buffer_size, boot_state}`, FW_VERSION (1)
+with `(1 << 28) | (1 << 19) | (1 << 17)` ("Currently supporting version 1.10"), the
+performance table (4) in its **v1 layout** -- two words per level and no `acd` word,
+over the whole fixed struct, so 16 GPU rows and 4 GMU rows make 42 words -- the
+bandwidth table (3), and TEST (5) with no payload. It never sends CORE_FW_START (14)
+or START (10); the `if (gmu->legacy)` at the top of `a6xx_hfi_start` is the only reason
+those two exist in the modern path at all.
+
+An SDM845 is an a630, and `a6xx_gmu.c:1640` says so in as many words (`/* HFI v1, has
+sptprac */ gmu->legacy = true;`), so this board was publishing a four-message sequence
+whose third message had the wrong row width and whose tail the firmware does not
+implement. The GMU would have loaded, started, and then answered ERROR to 14 -- or
+ignored it -- with nothing in the host tests able to tell, because the double answers
+any id it is handed.
+
+What the board does now: `Sdm845GmuColdStart` builds the config it runs with, marking
+it `legacy`, filling `debug_address`/`debug_size` from the config's debug span and
+`boot_state = 0` (a warm boot would need `GMU_GENERAL_7` read back as 1 *before* phase
+3 writes it), and runs the protocol on that copy. The kit encodes INIT, FW_VERSION and
+TEST, the v1 performance table, and refuses CORE_FW_START/START for a legacy config --
+and refuses INIT/FW_VERSION/TEST for a modern one, so a config cannot silently ask for
+a message its firmware does not have. `Sdm845GmuBoardConfigInit` hands the debug span
+to the config from the arena's dummy page, which is the same 16 KiB an a630's
+`a6xx_gmu_memory_alloc(gmu, &gmu->debug, SZ_16K, 0, "debug")` allocates and which no
+other part of this chip uses.
+
+The tests pin the consequence rather than the shape: `test_sdm845gmu.c` asserts the
+five ids `0, 1, 4, 3, 5` with word counts `4, 1, 42, 159, 0` and INIT's own payload
+(`seg_id` 0, the debug iova, 0x4000, a cold boot state), the two composition tests
+assert the same five ids for the board's cold start, and
+`package/test_sdm845hfipayload.c` grew a legacy scenario that walks the 42-word table
+row by row, the `0x100a0000` version word and the refusals in both directions (471
+checks in all). `scripts/check-gmu-hfi-v1.py` holds the encoder, the run-loop's
+per-family skips, the cold start's effective config, the arena carve and the four test
+pins together; its twelve mutations, in `work/tmp/hfi_v1_negatives.py`, were all
+caught -- including one that only the checker's own case-label anchor could see, since
+`unsigned message=0;` in the encoder makes a bare `message=0` needle match anywhere.
 
 ## Board memory spans
 

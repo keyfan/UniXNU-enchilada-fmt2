@@ -53,6 +53,9 @@ typedef struct {
     uint32_t chip_id;
     const uint8_t *firmware; size_t firmware_bytes;   /* a630_gmu.bin */
     Sdm845GmuMemory icache, dummy, log, hfi;            /* a6xx_gmu_init: icache at 0x4000, dummy page at 0x60000000 */
+    /* The region an HFI v1 firmware writes its log into, handed to it in INIT (a6xx_gmu.c allocates 16 KiB for an
+     * a630). Unused by a newer GMU, which is sent no such field. */
+    Sdm845GmuMemory debug;
     unsigned poll_budget;                              /* polls of 100 us, each poll also stopped at 10 ms */
     /* How the image is loaded. a6xx_gmu.c marks the a630 family legacy ("HFI v1, has sptprac") and then copies the
      * file to GMU_CM3_ITCM_START word by word instead of walking its block records: the a630 image is not a block

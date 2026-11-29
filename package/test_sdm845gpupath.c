@@ -453,13 +453,15 @@ static void expect_pipeline(void)
      * picks the legacy out-of-band pair. */
     CHECK(g_gmu.core[GMU_SPTPRAC_PWR_CLK_STATUS] == (GX_OFF_BITS | SPTPRAC_READY));
 
-    /* The four startup messages, in the order a6xx_hfi_start sends them, one acknowledgement each. */
-    CHECK(TestHfiIdCount == 4u);
-    CHECK(TestHfiIds[0] == 4u);
-    CHECK(TestHfiIds[1] == 3u);
-    CHECK(TestHfiIds[2] == 14u);
-    CHECK(TestHfiIds[3] == 10u);
-    CHECK(TestHfiAnswers == 4u);
+    /* The five startup messages an HFI v1 GMU is sent, in a6xx_hfi_start_v1's order, one
+     * acknowledgement each: INIT, FW_VERSION, the performance table, the bandwidth table and TEST. */
+    CHECK(TestHfiIdCount == 5u);
+    CHECK(TestHfiIds[0] == 0u);
+    CHECK(TestHfiIds[1] == 1u);
+    CHECK(TestHfiIds[2] == 4u);
+    CHECK(TestHfiIds[3] == 3u);
+    CHECK(TestHfiIds[4] == 5u);
+    CHECK(TestHfiAnswers == 5u);
 
     /* 5. The first GPU_SET after a cold start: still bits 16/24 because the device remembers it is legacy,
      * and the GX headswitch comes down on the answer. */
@@ -474,9 +476,10 @@ static void expect_pipeline(void)
 
     /* The vote went out after the queues were up: two more commands, both acknowledged, and the four
      * startup ids are still the ones just checked. */
-    CHECK(TestHfiIdCount > 4u);
+    CHECK(TestHfiIdCount > 5u);
     CHECK(TestHfiAnswers == TestHfiIdCount);
-    CHECK(TestHfiIds[0] == 4u && TestHfiIds[1] == 3u && TestHfiIds[2] == 14u && TestHfiIds[3] == 10u);
+    CHECK(TestHfiIds[0] == 0u && TestHfiIds[1] == 1u && TestHfiIds[2] == 4u && TestHfiIds[3] == 3u &&
+          TestHfiIds[4] == 5u);
 
     /* No fault anywhere: neither the CM3 fault the HFI mask carries nor the AO fault bits. */
     CHECK((g_gmu.core[GMU_GMU2HOST_INTR_INFO] & CM3_FATAL_BIT) == 0u);

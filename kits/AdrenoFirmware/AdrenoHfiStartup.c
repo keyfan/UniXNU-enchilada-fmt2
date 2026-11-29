@@ -42,6 +42,12 @@ AdrenoHfiStartupStatus AdrenoHfiStartupValidate(const AdrenoHfiStartupConfig *c)
         for(uint32_t bits=c->acd_enable_mask;bits;bits>>=1)count+=bits&1;
         if(c->acd_count!=count || !zero(c->acd_data+count,32-count))return AdrenoHfiStartupInvalid;
     }
+    /* An HFI v1 GMU is sent a debug buffer in INIT; a newer one is not sent one at all, so a
+     * leftover address there would be a field the firmware never reads. */
+    if(c->legacy) {
+        if(!c->debug_size || (c->debug_size&4095u) || (c->debug_address&3u) || c->boot_state>1 ||
+            (uint64_t)c->debug_address+c->debug_size>0xffffffffu)return AdrenoHfiStartupInvalid;
+    } else if(c->debug_address || c->debug_size || c->boot_state)return AdrenoHfiStartupInvalid;
     return AdrenoHfiStartupSuccess;
 }
 AdrenoHfiStartupStatus AdrenoHfiStartupEncode(const AdrenoHfiStartupConfig *c,
@@ -50,12 +56,38 @@ AdrenoHfiStartupStatus AdrenoHfiStartupEncode(const AdrenoHfiStartupConfig *c,
     if(!count)return AdrenoHfiStartupInvalid;
     *count=0;
     if(!id || !p || capacity<159 || AdrenoHfiStartupValidate(c)!=AdrenoHfiStartupSuccess ||
-        stage<AdrenoHfiStagePerformance || stage>AdrenoHfiStageStart ||
+        stage<=AdrenoHfiStageNone || stage>=AdrenoHfiStageComplete ||
+        (c->legacy && (stage==AdrenoHfiStageCoreStart || stage==AdrenoHfiStageStart)) ||
+        (!c->legacy && (stage==AdrenoHfiStageInit || stage==AdrenoHfiStageFwVersion ||
+            stage==AdrenoHfiStageTest)) ||
         ((stage==AdrenoHfiStageAcdEnable || stage==AdrenoHfiStageAcdTable) && !c->acd_enable_mask) ||
         (stage==AdrenoHfiStageIfpc && !c->enable_ifpc))return AdrenoHfiStartupInvalid;
     size_t n=0;unsigned message=0;
     switch(stage) {
+    case AdrenoHfiStageInit:
+        /* struct a6xx_hfi_msg_gmu_init_cmd: seg_id, dbg_buffer_addr, dbg_buffer_size, boot_state. */
+        message=0;n=4;p[0]=0;p[1]=c->debug_address;p[2]=c->debug_size;p[3]=c->boot_state;
+        break;
+    case AdrenoHfiStageFwVersion:
+        /* "Currently supporting version 1.10". */
+        message=1;n=1;p[0]=(1u<<28)|(1u<<19)|(1u<<17);
+        break;
+    case AdrenoHfiStageTest:message=5;n=0;break;
     case AdrenoHfiStagePerformance:
+        if(c->legacy) {
+            /* struct a6xx_hfi_msg_perf_table_v1: two words per level, no ACD field, and the
+             * firmware is handed the whole fixed struct -- 16 GPU rows and 4 GMU rows. */
+            message=4;n=42;
+            for(size_t i=0;i<n;++i)p[i]=0;
+            p[0]=c->gpu_count;p[1]=c->gmu_count;
+            for(unsigned i=0;i<c->gpu_count;++i) {
+                p[2+2*i]=c->gpu[i].vote;p[3+2*i]=(uint32_t)(c->gpu[i].hz/1000);
+            }
+            for(unsigned i=0;i<c->gmu_count;++i) {
+                p[34+2*i]=c->gmu[i].vote;p[35+2*i]=(uint32_t)(c->gmu[i].hz/1000);
+            }
+            break;
+        }
         message=4;n=58;
         for(size_t i=0;i<n;++i)p[i]=0;
         p[0]=c->gpu_count;p[1]=c->gmu_count;
@@ -122,7 +154,11 @@ AdrenoHfiStartupStatus AdrenoHfiStartupRun(AdrenoHfiStartup *state,AdrenoHfi *h,
     state->attempted=1;
     AdrenoHfiStartupStatus status=AdrenoHfiStartupSuccess;
     uint32_t payload[159],output[16],id;size_t words,returned;
-    for(unsigned step=AdrenoHfiStagePerformance;step<=AdrenoHfiStageStart;++step) {
+    for(unsigned step=AdrenoHfiStageInit;step<=AdrenoHfiStageStart;++step) {
+        if(c->legacy) {
+            if(step==AdrenoHfiStageCoreStart || step==AdrenoHfiStageStart)continue;
+        } else if(step==AdrenoHfiStageInit || step==AdrenoHfiStageFwVersion ||
+            step==AdrenoHfiStageTest)continue;
         if((step==AdrenoHfiStageAcdEnable || step==AdrenoHfiStageAcdTable) && !c->acd_enable_mask)continue;
         if(step==AdrenoHfiStageIfpc && !c->enable_ifpc)continue;
         r->stage=(AdrenoHfiStartupStage)step;command=last;

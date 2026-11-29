@@ -71,6 +71,10 @@ Sdm845GmuBoardConfigStatus Sdm845GmuBoardConfigInit(const Sdm845GmuBoardSpan *ic
     out->dummy = (Sdm845GmuMemory){dummy->cpu, dummy->bytes, dummy->iova};
     out->log = (Sdm845GmuMemory){log->cpu, log->bytes, log->iova};
     out->hfi = (Sdm845GmuMemory){hfi->cpu, hfi->bytes, hfi->iova};
+    /* An a630 has no dummy page, but it does need a 16 KiB buffer for the firmware's log, and the dummy span is
+     * exactly that size and nothing else on this chip uses it: a6xx_gmu.c allocates &gmu->debug with SZ_16K as well.
+     * The same allocation therefore serves as the debug buffer, and INIT tells the firmware where it is. */
+    out->debug = out->dummy;
     return Sdm845GmuBoardConfigSuccess;
 }
 

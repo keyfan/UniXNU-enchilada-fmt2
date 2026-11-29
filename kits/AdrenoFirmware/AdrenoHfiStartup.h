@@ -16,9 +16,15 @@ typedef struct {
     uint32_t ddr_addresses[8],ddr_data[16][8];
     uint32_t acd_version,acd_enable_mask,acd_stride,acd_count,acd_data[32];
     unsigned enable_ifpc;
+    /* Legacy (pre-a650/HFI v1) GMUs take a different sequence: INIT, FW_VERSION,
+     * the two-word performance table, the bandwidth table and TEST, with no CORE_FW_START
+     * and no START. INIT carries the debug buffer the firmware writes its log into. */
+    unsigned legacy;
+    uint32_t debug_address,debug_size,boot_state;
 } AdrenoHfiStartupConfig;
 typedef enum {
-    AdrenoHfiStageNone,AdrenoHfiStagePerformance,AdrenoHfiStageBandwidth,
+    AdrenoHfiStageNone,AdrenoHfiStageInit,AdrenoHfiStageFwVersion,
+    AdrenoHfiStagePerformance,AdrenoHfiStageBandwidth,AdrenoHfiStageTest,
     AdrenoHfiStageAcdEnable,AdrenoHfiStageAcdTable,AdrenoHfiStageIfpc,
     AdrenoHfiStageCoreStart,AdrenoHfiStageStart,AdrenoHfiStageComplete
 } AdrenoHfiStartupStage;

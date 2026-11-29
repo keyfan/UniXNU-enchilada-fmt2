@@ -189,7 +189,7 @@ def check_unit_test(test: str, problems: list[str]) -> None:
         ("fake.dcvs_request_seen == 1u && fake.dcvs_clear_seen == 1u", "the request and clear writes"),
         ("gx.dcvs_return == 0x77u", "a non-zero GMU_DCVS_RETURN still succeeding"),
         ("Sdm845GmuSetFreq(&mute, 6, &gx) == Sdm845GmuTimeout", "an unanswered handshake timing out"),
-        ("TestHfiIdCount == 4u", "no fifth HFI message on the legacy path"),
+        ("TestHfiIdCount == 5u", "no sixth HFI message on the legacy path"),
     ]
     for needle, what in pins:
         if needle not in body:
