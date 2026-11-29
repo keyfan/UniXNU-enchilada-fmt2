@@ -228,3 +228,156 @@
 		pinctrl-1 = <&ts_int_suspend>, <&ts_reset_suspend>;
 	};
 };
+
+/*
+ * [LOCAL] Panel power and reset pins, copied from the live FDT
+ * (/soc/pinctrl@03400000/pmx_sde/*): reset on GPIO 6, the panel's POC rail
+ * enable on GPIO 25 and the VCI enable on GPIO 26.  The vendor tree drives
+ * them through the display driver; the board file only records the wiring.
+ */
+&tlmm {
+	pmx_sde {
+		sde_dsi_active: sde-dsi-active {
+			mux {
+				pins = "gpio6", "gpio25", "gpio26";
+				function = "gpio";
+			};
+			config {
+				pins = "gpio6", "gpio25", "gpio26";
+				drive-strength = <8>;
+				bias-disable;
+			};
+		};
+
+		sde_dsi_suspend: sde-dsi-suspend {
+			mux {
+				pins = "gpio6", "gpio25", "gpio26";
+				function = "gpio";
+			};
+			config {
+				pins = "gpio6", "gpio25", "gpio26";
+				drive-strength = <2>;
+				bias-pull-down;
+			};
+		};
+	};
+};
+
+/*
+ * [LOCAL] Samsung SOFEF00_M command-mode AMOLED, 1080x2280 at 60 Hz, taken
+ * from the active DTBO entry (entry 9 of the dtbo_a partition, the one
+ * androidboot.dtbo_idx=9 selects) at
+ * /fragment@50/__overlay__/qcom,mdss_dsi_samsung_sofef00_m_cmd.
+ *
+ * Everything below is measured data, not a guess:
+ *   - timings  : 1080x2280, hfp 112 / hbp 36 / hpw 16, vbp 12 / vfp 36 / vpw 8
+ *   - commands : the 103-byte sleep-out sequence and the 18-byte sleep-in
+ *                sequence are byte-for-byte copies of the vendor blobs, which
+ *                is why they are written as DTS byte strings
+ *   - reset    : the vendor reset sequence is <1 5 0 2 1 12>, i.e. assert for
+ *                1 ms, wait 5 ms, release, wait 12 ms
+ *   - rails    : 1.8 V vddio from the panel supply table, plus the POC/VCI
+ *                enables on GPIO 25/26 that the pin states above describe
+ * The vendor node also carries seed/ACL/HBM/AOD command sets, per-unit serial
+ * number indices and a qcom,display-topology; those are display-driver policy
+ * and are deliberately left out.
+ */
+&dsi0 {
+	panel@0 {
+		compatible = "samsung,sofef00-m", "qcom,mdss-dsi-panel";
+		reg = <0>;
+
+		qcom,mdss-dsi-panel-name = "samsung sofef00_m cmd mode dsi panel";
+		qcom,mdss-dsi-panel-manufacture = "SAMSUNG";
+		qcom,mdss-dsi-panel-version = "SOFEF00_M";
+		qcom,mdss-dsi-backlight-manufacture = "SAMSUNG";
+		qcom,mdss-dsi-backlight-version = "SAMSUNG";
+		qcom,mdss-dsi-panel-type = "dsi_cmd_mode";
+		qcom,mdss-dsi-panel-framerate = <60>;
+		qcom,mdss-dsi-panel-width = <1080>;
+		qcom,mdss-dsi-panel-height = <2280>;
+		qcom,mdss-dsi-h-front-porch = <112>;
+		qcom,mdss-dsi-h-back-porch = <36>;
+		qcom,mdss-dsi-h-pulse-width = <16>;
+		qcom,mdss-dsi-h-sync-skew = <0>;
+		qcom,mdss-dsi-v-back-porch = <12>;
+		qcom,mdss-dsi-v-front-porch = <36>;
+		qcom,mdss-dsi-v-pulse-width = <8>;
+		qcom,mdss-dsi-h-left-border = <0>;
+		qcom,mdss-dsi-h-right-border = <0>;
+		qcom,mdss-dsi-v-top-border = <0>;
+		qcom,mdss-dsi-v-bottom-border = <0>;
+		qcom,mdss-dsi-panel-jitter = <8 10>;
+		qcom,mdss-dsi-h-sync-pulse = <0>;
+
+		qcom,mdss-dsi-virtual-channel-id = <0>;
+		qcom,mdss-dsi-stream = <0>;
+		qcom,mdss-dsi-bpp = <24>;
+		qcom,mdss-dsi-underflow-color = <0xff>;
+		qcom,mdss-dsi-border-color = <0>;
+		qcom,mdss-dsi-traffic-mode = "burst_mode";
+		qcom,mdss-dsi-bllp-eof-power-mode;
+		qcom,mdss-dsi-bllp-power-mode;
+		qcom,mdss-dsi-lane-0-state;
+		qcom,mdss-dsi-lane-1-state;
+		qcom,mdss-dsi-lane-2-state;
+		qcom,mdss-dsi-lane-3-state;
+		qcom,mdss-dsi-dma-trigger = "trigger_sw";
+		qcom,mdss-dsi-mdp-trigger = "none";
+		qcom,mdss-dsi-te-pin-select = <1>;
+		qcom,mdss-dsi-te-dcs-command = <1>;
+		qcom,mdss-dsi-te-check-enable;
+		qcom,mdss-dsi-te-using-te-pin;
+		qcom,mdss-dsi-wr-mem-start = <0x2c>;
+		qcom,mdss-dsi-wr-mem-continue = <0x3c>;
+		qcom,mdss-dsi-lp11-init;
+		qcom,ulps-enabled;
+		qcom,mdss-dsi-reset-sequence = <1 5 0 2 1 12>;
+		qcom,mdss-dsi-t-clk-post = <14>;
+		qcom,mdss-dsi-t-clk-pre = <54>;
+		qcom,mdss-dsi-panel-phy-timings = <0x00230909 0x26240909 0x06030400>;
+		qcom,mdss-dsi-panel-status-check-mode = "te_signal_check";
+
+		qcom,mdss-pan-physical-width-dimension = <68>;
+		qcom,mdss-pan-physical-height-dimension = <145>;
+
+		qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs";
+		qcom,mdss-dsi-bl-min-level = <1>;
+		qcom,mdss-dsi-bl-max-level = <1023>;
+		qcom,mdss-brightness-max-level = <1023>;
+
+		qcom,platform-reset-gpio = <&tlmm 6 0>;
+		qcom,platform-poc-gpio = <&tlmm 25 0>;
+		qcom,platform-vci-gpio = <&tlmm 26 0>;
+
+		pinctrl-names = "pmx_sde", "pmx_sde_suspend";
+		pinctrl-0 = <&sde_dsi_active>;
+		pinctrl-1 = <&sde_dsi_suspend>;
+
+		/*
+		 * Sleep-out, 103 bytes: DCS 0x11, then the F0 5A 5A vendor unlock,
+		 * the 0x35 / 0xB0 / 0xB6 / 0x53 / 0x55 writes, DCS 0x29 and the
+		 * F0 A5 A5 relock, exactly as the vendor blob has them.
+		 */
+		qcom,mdss-dsi-on-command =
+			[05 01 00 00 0a 00 02 11 00
+			 39 01 00 00 00 00 03 f0 5a 5a
+			 15 01 00 00 00 00 02 35 00
+			 39 01 00 00 00 00 03 f0 a5 a5
+			 39 01 00 00 00 00 03 f0 5a 5a
+			 15 01 00 00 00 00 02 b0 07
+			 15 01 00 00 00 00 02 b6 12
+			 39 01 00 00 00 00 03 f0 a5 a5
+			 15 01 00 00 00 00 02 53 20
+			 15 01 00 00 00 00 02 55 00
+			 05 01 00 00 00 00 02 29 00];
+
+		/* Sleep-in, 18 bytes: DCS 0x28, then 0x10 after the 0xA0 wait. */
+		qcom,mdss-dsi-off-command =
+			[05 01 00 00 28 00 02 28 00
+			 05 01 00 00 a0 00 02 10 00];
+
+		qcom,mdss-dsi-on-command-state = "dsi_lp_mode";
+		qcom,mdss-dsi-off-command-state = "dsi_hs_mode";
+	};
+};

@@ -41,7 +41,8 @@ images until this path resolves and builds.
 1. **SDM845 SoC layer.** Upstream has no `UniXNU-sdm845-common`. The draft in
    `../UniXNU-sdm845-common` now carries the CPU topology, PSCI, GICv3, timer,
    TLMM, the GCC/RSC windows, UFS host and PHY, the apps and Adreno SMMUs, the
-   GPUCC power domains, and the GPU/GMU nodes with their upstream windows,
+   GPUCC power domains, the display subsystem (`mdss`/`dsi0`/`dsi0_phy`/
+   `dsi0_pll`/`dispcc`), and the GPU/GMU nodes with their upstream windows,
    register names, interrupts and power/IOMMU references, plus the GPU/GMU OPP
    tables as raw-cell `opp-table` nodes (`dts/sdm845.dtsi`). `scripts/check-opp-tables.py`
    keeps those rows in step with the board startup table, because the two live
@@ -52,10 +53,11 @@ images until this path resolves and builds.
 2. **Board DTS.** Must be authored from the format 1 ADT facts
    (`enchilada-facts/`, `scripts/make-enchilada-adt.py`) and the live device
    tree. The GPU wiring arrives from the SoC dtsi; the board file now also
-   carries the Synaptics S3320 touch controller on QUP v3 SE12 (`i2c@a90000`),
-   its three pin states and a fixed 2.8 V rail, all copied from the live
-   FDT/DTBO nodes. Still missing: the UFS LUN table, the panel timings and the
-   PM8998 rails.
+   carries the Synaptics S3320 touch controller on QUP v3 SE12 (`i2c@a90000`)
+   with its three pin states and a fixed 2.8 V rail, and the Samsung
+   SOFEF00_M panel under `&dsi0` with the measured timings and command blobs,
+   all copied from the live FDT/DTBO nodes. Still missing: the UFS LUN table
+   (absent from all 24 overlay entries) and the PM8998 rails.
 3. **Archive plan.** The draft `[kernel] archives` has 7 entries; the
    format 1 plan has 25 builders (storage bindings, boot progress, display,
    touch, CPU frequency, gauge, SMMU survey, …). `ARCHIVES.md` maps all 25 to
@@ -165,11 +167,11 @@ their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gpucc`, `test_sdm845gmusmmu`, `test_sdm845gmu`,
 `test_sdm845gmupplatform`, `test_sdm845gpuwindows`,
 `test_sdm845gpubringup`, `test_sdm845gpuprobe`),
-and it runs the three cross-repo
+and it runs the four cross-repo
 checks that stand in for `dtc`/the kernel build (`check-opp-tables.py`,
-`check-dts-phandles.py`, `check-board-memory.py`), so a source regression fails
-before a fetch can mask it. The workflow needs the fork and the SoC layer
-published under the two repository names it names.
+`check-dts-phandles.py`, `check-dts-structure.py`, `check-board-memory.py`), so
+a source regression fails before a fetch can mask it. The workflow needs the
+fork and the SoC layer published under the two repository names it names.
 
 ## Measured: the live device tree
 
@@ -185,12 +187,16 @@ overlay; the two files are not committed, the extraction scripts stay in
 
 What the merged tree gives the board DTS: the touch controller
 (`/soc/i2c@a90000/synaptics-rmi-ts@20`, `"HWK,synaptics,s3320"`, IRQ on TLMM pin
-125, reset on pin 99, `vdd_2v8` from `pm8998_l28`, 1080x2160) and the UFS host/PHY
+125, reset on pin 99, `vdd_2v8` from `pm8998_l28`, 1080x2160), the UFS host/PHY
 properties (`ufshc@1d84000` with SPI 109, two lanes, nine clocks; `ufsphy_mem@
-1d87000` with `qcom,ufs-phy-qmp-v3`). What it still does not provide: the UFS LUN
-table (`qcom,lun` nodes live in the vendor kernel's own DTS), the panel timings
-(the panel is selected by the boot argument instead) and the PM8998 regulator
-nodes — so the board file keeps placeholder-free gaps rather than invented values.
+1d87000` with `qcom,ufs-phy-qmp-v3`) and — from the overlay — the display panel
+(`qcom,mdss_dsi_samsung_sofef00_m_cmd`: 1080x2280 at 60 Hz, DSI command mode,
+24 bpp, the 103-byte on-command and 18-byte off-command blobs, the 68x145 mm
+active area and the three DSI pins on GPIO 6/25/26). What it still does not
+provide: the UFS LUN table — all 24 overlay entries were scanned and none
+carries a `qcom,lun` or `ufs-device` node, so the LUN layout lives in the vendor
+kernel's own DTS — and the PM8998 regulator nodes, so the board file keeps
+placeholder-free gaps rather than invented values.
 
 What has been taken from it so far, all `[LOCAL]`:
 
@@ -202,12 +208,33 @@ What has been taken from it so far, all `[LOCAL]`:
   `ts_reset_suspend` with drive-strength 2 and pull-down) and a
   `regulator-fixed` 2.8 V rail named `vdd_touch_2v8` standing in for
   `pm8998_l28`.
+* `dts/enchilada.dts`: the panel node (`panel@0` under `&dsi0`,
+  `"samsung,sofef00-m"`/`"qcom,mdss-dsi-panel"`) carrying the measured timing
+  block, the two command blobs byte for byte, the reset/POC/VCI pins and the
+  `pmx_sde`/`pmx_sde_suspend` states under `&tlmm`.
 * `dts/sdm845.dtsi` (SoC repository): `i2c12: i2c@a90000` as `"qcom,i2c-geni"`
   with `#address-cells = <1>`/`#size-cells = <0>`, and the UFS host/PHY
   interrupt, lane count, `reg-names = "phy_mem"` and `#phy-cells`.
   The vendor clock, DMA, interconnect and pinctrl phandles are left out
   deliberately: this draft has no `rpmhcc`, `gpi` or interconnect nodes, and the
   bring-up never re-clocks the bus or the controller.
+* `dts/sdm845.dtsi`: the display subsystem (`mdss: display-subsystem@ae00000`
+  as `"qcom,sde-kms"` with its three register windows and the `apps_smmu`
+  stream IDs `0x880`/`0xc80`, the `dsi0` controller, the `dsi0_phy` PHY, the
+  `dsi0_pll` 10 nm PLL and `dispcc` at `0xaf00000`). The 150-odd vendor
+  `qcom,sde-*` offset properties belong to the display driver's catalog, and the
+  clock phandles are omitted for the same reason as the GPU's.
+
+The panel data is checked, not transcribed on trust. Two host helpers read the
+vendor blob back out of `entry09-0.dtb` and compare it with the board file:
+`work/tmp/verify_panel_blobs.py` reports `ok on-command: 103 bytes identical to
+the vendor blob` and `ok off-command: 18 bytes identical to the vendor blob`,
+and `work/tmp/verify_panel_timings.py` reports `ok` for each of the fifteen
+timing cells (framerate `0x3c`, width `0x438`, height `0x8e8`, hfp `0x70`, hbp
+`0x24`, hpw `0x10`, h-sync-skew `0x0`, vbp `0xc`, vfp `0x24`, vpw `0x8`, the
+four borders and h-sync-pulse `0x0`). Both exit 0. They stay in `work/tmp`
+because they read a device dump that is not part of the repository; the DTS
+carries the bytes they verified.
 
 ## Measured: `unixnu fetch`
 
@@ -240,15 +267,26 @@ script exit 1 with `gpu: 596000000 Hz starts at level 320, the device tree says
 256`.
 
 `python scripts/check-dts-phandles.py --soc ../UniXNU-sdm845-common` exits 0 and
-prints `ok: 39 labels and 18 references resolve across .../dts/enchilada.dts,
+prints `ok: 46 labels and 28 references resolve across .../dts/enchilada.dts,
 .../dts/sdm845.dtsi`. The device tree is split across the two repositories and
 neither host has `dtc`, so a `&label` the other file never defines would only
 fail on a Linux build; the check resolves every reference against both files and
 reports duplicate labels with both line numbers. A copy of the SoC dtsi with a
 `<&no_such_node>` reference exits 1 with the file and the line. The board file
-now makes nine references of its own (`&tlmm`, `&i2c12`, `&vdd_touch`,
-`&ts_active`, `&ts_int_suspend`, `&ts_reset_suspend` and the SoC-side joins), so
-the check covers both directions instead of only the SoC's.
+makes references of its own (`&tlmm`, `&i2c12`, `&vdd_touch`, `&dsi0`, the six
+touch and DSI pin states and the SoC-side joins), so the check covers both
+directions instead of only the SoC's.
+
+`python scripts/check-dts-structure.py` exits 0 and prints `ok: 2 device trees,
+665 lines, brackets and statements balanced`. It is the gate that replaces the
+throwaway line filter this draft used earlier: a property value may span lines
+(`<0x0 0x01d84000 0x0 0x2500>`, the 103-byte panel command list), so the
+scanner accumulates text until a `;` with no `<`, `(` or `[` left open, tracks
+braces as node delimiters and reports `unmatched '}'`, `unbalanced '<token>'`
+and `statement is never terminated`. Five mutated copies under
+`work/tmp/dts-neg` exit 1 — an unclosed brace, a dropped semicolon before a
+node close, an unclosed `<`, an extra `}` and an unclosed `[` — while the
+untouched copy still prints the ok line.
 
 `python scripts/check-board-memory.py` exits 0 and prints `ok: 21 reserved
 regions inside 0x80000000+0x1fc8a0000 (7.95 GiB), 344.3 MiB reserved, no

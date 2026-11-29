@@ -37,12 +37,15 @@ and must be adapted to the format 2 tree layout; "drop" means the step is gone.
 
 1. `ShengUfs` and `SoftwareAES` have to be added to `[components] include`
    (and `ShengUfs` needs a `feeds.toml` source, as alioth does).
-2. The 12 "port" scripts have to be copied from the format 1 repository and
-   rewritten against the format 2 tree layout — most of them reference
-   `drivers/Native*` paths that do not exist here.
-3. `component:GopFramebuffer` should be added to the archives only after the
-   board DTS describes the panel; until then the framebuffer handover has no
-   consumers.
+2. The 15 rows still marked "port" have to be copied from the format 1
+   repository and rewritten against the format 2 tree layout — most of them
+   reference `drivers/Native*` paths that do not exist here. Rows 6 and 11 are
+   better folded into `SoftwareAES` and `RamBlock` than ported as scripts.
+3. `component:GopFramebuffer` can now be added: the board DTS describes the
+   Samsung SOFEF00_M panel under `&dsi0` with the measured timings, the command
+   blobs and the three DSI pins, and the SoC dtsi carries `mdss`, `dsi0`,
+   `dsi0_phy`, `dsi0_pll` and `dispcc`. What is still missing for a lit panel is
+   the DISPCC/GCC clock votes and the panel power rails, both board code.
 
 The count that matters for the resolver is the `[kernel] archives` array in
 `board.toml`; today it has 8 entries (2 arch, 3 components, 3 scripts). The
