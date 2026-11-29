@@ -34,13 +34,18 @@ static Sdm845UfsStatus io_write(const Sdm845UfsConfig *config, uint32_t offset, 
     return Sdm845UfsSuccess;
 }
 
-static void sleep_us(const Sdm845UfsConfig *config, Sdm845UfsResult *result)
+static void delay_for(const Sdm845UfsConfig *config, Sdm845UfsResult *result, uint32_t microseconds)
 {
-    if (config->delay_us != 0u && config->io.delay_us != NULL) {
-        if (config->io.delay_us(config->io.cookie, config->delay_us) == 0) {
-            result->elapsed_us += config->delay_us;
+    if (microseconds != 0u && config->io.delay_us != NULL) {
+        if (config->io.delay_us(config->io.cookie, microseconds) == 0) {
+            result->elapsed_us += microseconds;
         }
     }
+}
+
+static void sleep_us(const Sdm845UfsConfig *config, Sdm845UfsResult *result)
+{
+    delay_for(config, result, config->delay_us);
 }
 
 /* Poll a register until (value & mask) == expected.  A failed readiness wait
@@ -159,6 +164,122 @@ Sdm845UfsStatus Sdm845UfsInit(const Sdm845UfsConfig *config, Sdm845UfsResult *re
 
     return poll_register(config, SDM845_UFS_REG_CONTROLLER_STATUS, SDM845_UFS_HCS_UTRL_READY,
                          SDM845_UFS_HCS_UTRL_READY, Sdm845UfsNotReady, result, &hcs);
+}
+
+Sdm845UfsStatus Sdm845UfsStartController(const Sdm845UfsConfig *config, Sdm845UfsResult *result)
+{
+    uint32_t hce = 0;
+    uint32_t attempts;
+    uint32_t stops;
+    Sdm845UfsStatus status;
+
+    if (result == NULL) {
+        return Sdm845UfsArgument;
+    }
+    result->hcs = 0u;
+    result->uic_result = 0u;
+    result->ocs = SDM845_UFS_OCS_INVALID_COMMAND_STATUS;
+    result->transaction = 0u;
+    if (!config_usable(config)) {
+        return Sdm845UfsArgument;
+    }
+
+    status = io_read(config, SDM845_UFS_REG_CONTROLLER_ENABLE, &hce, result);
+    if (status != Sdm845UfsSuccess) {
+        return status;
+    }
+    if ((hce & SDM845_UFS_HCE_ENABLE) != 0u) {
+        /* ufshcd_hba_stop(): the driver drops HCE and then waits a short, very
+         * tight loop for the controller to accept it before restarting. */
+        status = io_write(config, SDM845_UFS_REG_CONTROLLER_ENABLE, SDM845_UFS_HCE_DISABLE, result);
+        if (status != Sdm845UfsSuccess) {
+            return status;
+        }
+        for (stops = 0; stops < SDM845_UFS_HCE_STOP_POLLS; stops++) {
+            status = io_read(config, SDM845_UFS_REG_CONTROLLER_ENABLE, &hce, result);
+            if (status != Sdm845UfsSuccess) {
+                return status;
+            }
+            result->polls++;
+            if ((hce & SDM845_UFS_HCE_ENABLE) == 0u) {
+                break;
+            }
+            delay_for(config, result, SDM845_UFS_HCE_STOP_POLL_US);
+        }
+        if ((hce & SDM845_UFS_HCE_ENABLE) != 0u) {
+            return Sdm845UfsNotReady;
+        }
+    }
+
+    status = io_write(config, SDM845_UFS_REG_CONTROLLER_ENABLE, SDM845_UFS_HCE_ENABLE, result);
+    if (status != Sdm845UfsSuccess) {
+        return status;
+    }
+    /* The controller resets itself and raises HCE again when its own start-up
+     * is done.  A read taken too early sees the bit this write just set, which
+     * is why the driver waits hba_enable_delay_us (1000 us, +-100) first. */
+    delay_for(config, result, SDM845_UFS_HCE_SETTLE_US);
+    for (attempts = 0; attempts < SDM845_UFS_HCE_POLLS; attempts++) {
+        status = io_read(config, SDM845_UFS_REG_CONTROLLER_ENABLE, &hce, result);
+        if (status != Sdm845UfsSuccess) {
+            return status;
+        }
+        result->polls++;
+        if ((hce & SDM845_UFS_HCE_ENABLE) != 0u) {
+            return Sdm845UfsSuccess;
+        }
+        delay_for(config, result, SDM845_UFS_HCE_SETTLE_US);
+    }
+    return Sdm845UfsNotReady;
+}
+
+Sdm845UfsStatus Sdm845UfsLinkStartup(const Sdm845UfsConfig *config, Sdm845UfsResult *result)
+{
+    uint32_t retries = SDM845_UFS_LINK_STARTUP_RETRIES;
+    uint32_t hcs = 0;
+    uint32_t phy_error = 0;
+    Sdm845UfsStatus status;
+
+    if (result == NULL) {
+        return Sdm845UfsArgument;
+    }
+    result->hcs = 0u;
+    result->uic_result = 0u;
+    result->ocs = SDM845_UFS_OCS_INVALID_COMMAND_STATUS;
+    result->transaction = 0u;
+    if (!config_usable(config)) {
+        return Sdm845UfsArgument;
+    }
+
+    for (;;) {
+        status = Sdm845UfsUicCommand(config, SDM845_UFS_UIC_LINK_STARTUP, 0u, 0u, 0u, result);
+        if (status == Sdm845UfsSuccess) {
+            /* ufshcd_link_startup(): once the UIC command completes, the
+             * interconnect layer either detected the device or it did not,
+             * and that answer is HCS.DEVICE_PRESENT.  No retry follows a
+             * missing device: the driver returns -ENXIO there. */
+            status = io_read(config, SDM845_UFS_REG_CONTROLLER_STATUS, &hcs, result);
+            result->hcs = hcs;
+            if (status != Sdm845UfsSuccess) {
+                return status;
+            }
+            if ((hcs & SDM845_UFS_HCS_DEVICE_PRESENT) == 0u) {
+                return Sdm845UfsNoDevice;
+            }
+            /* The line reset inside link startup leaves a phy-adapter-layer
+             * error behind; the driver reads UECPA once to clear it. */
+            return io_read(config, SDM845_UFS_REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER, &phy_error,
+                           result);
+        }
+        if (retries == 0u || (status != Sdm845UfsUicFailed && status != Sdm845UfsTimeout)) {
+            return status;
+        }
+        retries--;
+        status = Sdm845UfsStartController(config, result);
+        if (status != Sdm845UfsSuccess) {
+            return status;
+        }
+    }
 }
 
 Sdm845UfsStatus Sdm845UfsUicCommand(const Sdm845UfsConfig *config, uint32_t opcode,
@@ -395,6 +516,8 @@ const char *Sdm845UfsStatusName(Sdm845UfsStatus status)
         return "transfer-failed";
     case Sdm845UfsBadResponse:
         return "bad-response";
+    case Sdm845UfsNoDevice:
+        return "no-device";
     case Sdm845UfsStatusCount:
     default:
         return "unknown";

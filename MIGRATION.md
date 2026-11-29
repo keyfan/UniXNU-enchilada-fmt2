@@ -1165,11 +1165,12 @@ root filesystem it will have to be told the layout by other means.
 ## The UFS command path
 
 `package/Sdm845Ufs.c` is the first code in this port that talks to a controller
-this board actually has on a bus this board actually shares, and it does three
-things: it brings the host controller's request list up, it sends one UIC
-command and reads its answer, and it submits one NOP OUT through the ring and
-reads the response UPIU. Nothing above that: no interrupt handler (every wait is
-a poll with a budget), no task management, no PRDT, no crypto engine.
+this board actually has on a bus this board actually shares, and it does four
+things: it turns the controller on the way `ufshcd_hba_execute_hce()` does, it
+brings the host controller's request list up, it sends one UIC command and reads
+its answer, and it submits one NOP OUT through the ring and reads the response
+UPIU. Nothing above that: no interrupt handler (every wait is a poll with a
+budget), no task management, no PRDT, no crypto engine.
 
 Six facts from `ufshcd.c` shape it, and each one is a way to write a driver that
 looks right and never completes:
@@ -1208,28 +1209,52 @@ looks right and never completes:
   transaction code `0x20` (`NOP_IN`); the module requires that plus
   `response = 0` and `status = 0`, and reports `BadResponse` otherwise.
 
-**HCE is not written here on purpose.** `REG_CONTROLLER_ENABLE` starts the
-controller's own clock and PHY accounting, and the driver's next step after
-enabling is `ufshcd_make_hba_operational()` — a sequence with a link-startup UIC
-command and an error path that resets the link. A module that flips HCE and walks
-away leaves a controller running with a PHY nobody turned on. `Init` instead
-checks the bits someone else set, programs the request-list base, enables
-run-stop and confirms `HCS.UTP_TRANSFER_REQ_LIST_READY`.
+**HCE is one function's business, and it is not `Init`.** The first version of
+this module refused to write `REG_CONTROLLER_ENABLE` at all on the theory that
+the controller's start-up belonged to whoever owned the PHY; the honest answer is
+narrower: *only* `Sdm845UfsStartController()` writes it, and everything else
+checks bits someone else set. The sequence is the driver's, from
+`ufshcd_hba_execute_hce()`: if HCE is already high the controller is first
+*stopped* (`ufshcd_hba_stop()` writes 0 and waits ten times of 1 µs for the bit
+to drop), then HCE is written, then `hba_enable_delay_us` — **1000 µs**, ±100 —
+is spent before the first read-back, because reading too early sees the bit the
+write just set rather than the end of the controller's own firmware start-up.
+After that the bit is read up to **fifty** times; on exhaustion the driver
+restarts the whole sequence up to three times, and this module reports `NotReady`
+and lets its caller do that.
 
-`python scripts/check-ufs-host.py` exits 0 with `ok: package/Sdm845Ufs.h's 54
-register, bit, opcode and geometry constants are ufshci.h's, the module derives
-the slot count as (CAP & 0x1f) + 1, never writes HCE, rings 1 << slot with a 0x11
-control byte and the 128/256 dword response and PRDT offsets, and the test pins
-the byte it writes`. Eighteen mutations under `work/tmp/ufs_host_negatives.py`
-exit 1: a register one word down, the completion bit named as the transfer's, a
-ready mask that forgets the task-manager list, a fatal mask that swallows the
-completion bit, a fatal mask without the device fatal, a UIC opcode the driver
-does not have, a UTRD field two bytes off, a UPIU request that is not 32 bytes, a
-slot count read without the plus one, a slot bound that lets the last slot
-through, an HCE write smuggled into init, a doorbell that never names the slot, a
-descriptor without the storage command type, a descriptor left marked
-successful, a test that stops pinning the control byte, the interrupt moved one
-line, the controller's own SMMU stream removed, and a source the board archive
+**Link startup is one unargumented UIC command plus two checks.** From
+`ufshcd_link_startup()`: send `UIC_CMD_DME_LINK_STARTUP` (0x16), and once that
+completes ask HCS whether the interconnect layer found a device — a missing
+device is `-ENXIO` there, no retry, and `Sdm845UfsNoDevice` here. On success the
+driver reads `REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER` (0x38) **once** to clear the
+phy-adapter-layer error the line reset inside link startup leaves behind; skipping
+that read leaves a stale error for the next UIC command to trip over. A UIC
+command that fails or times out is retried `DME_LINKSTARTUP_RETRIES` (3) times,
+and each retry starts with a fresh `ufshcd_hba_enable()` — one attempt plus three
+restarts, which is what the host test counts.
+
+`python scripts/check-ufs-host.py` exits 0 with `ok: package/Sdm845Ufs.h's 62
+register, bit, opcode, geometry and timing constants are the driver's, the module
+derives the slot count as (CAP & 0x1f) + 1, HCE is written only by
+Sdm845UfsStartController (1000 us settle, fifty reads, ten reads to stop), link
+startup is one unargumented UIC command retried 3 times with a fresh HCE and one
+UECPA read, and the NOP OUT rings 1 << slot with a 0x11 control byte and the
+128/256 dword response and PRDT offsets`. Twenty-seven mutations under
+`work/tmp/ufs_host_negatives.py` exit 1: a register one word down, the completion
+bit named as the transfer's, a ready mask that forgets the task-manager list, a
+fatal mask that swallows the completion bit, a fatal mask without the device
+fatal, a UIC opcode the driver does not have, a UTRD field two bytes off, a UPIU
+request that is not 32 bytes, a slot count read without the plus one, a slot bound
+that lets the last slot through, an HCE write smuggled into init, a settle delay a
+tenth of the driver's, a controller restart budget the driver does not use, the
+phy error register two words up, a link startup that sends an argument, a link
+startup that leaves UECPA uncleared, a retry loop that forgets the timeout, a
+retry that does not restart the controller, a link startup that forgets to report
+a missing device, a test that hard-codes the attempt count, a doorbell that never
+names the slot, a descriptor without the storage command type, a descriptor left
+marked successful, a test that stops pinning the control byte, the interrupt moved
+one line, the controller's own SMMU stream removed, and a source the board archive
 forgets.
 
 What the module still cannot do, on purpose or for want of a measurement: it

@@ -57,6 +57,7 @@
 #define SDM845_UFS_REG_INTERRUPT_ENABLE 0x24u
 #define SDM845_UFS_REG_CONTROLLER_STATUS 0x30u
 #define SDM845_UFS_REG_CONTROLLER_ENABLE 0x34u
+#define SDM845_UFS_REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER 0x38u
 #define SDM845_UFS_REG_UTRL_BASE_L 0x50u
 #define SDM845_UFS_REG_UTRL_BASE_H 0x54u
 #define SDM845_UFS_REG_UTRL_DOORBELL 0x58u
@@ -80,6 +81,21 @@
 
 /* HCE bits (REG_CONTROLLER_ENABLE). */
 #define SDM845_UFS_HCE_ENABLE 0x1u
+#define SDM845_UFS_HCE_DISABLE 0x0u
+
+/* The controller's own initialisation sequence, from ufshcd_hba_execute_hce():
+ * the driver writes HCE, waits hba_enable_delay_us (1000 us by default, the
+ * +-100 us of ufshcd_delay_us is why the constant is here at all), then reads
+ * HCE back up to 50 times at roughly 1 ms intervals, and restarts the whole
+ * thing up to 3 times before giving up.  On the way in it stops a controller
+ * that is already running and waits at most 10 times of 1 us for HCE to drop,
+ * from ufshcd_hba_stop().  These numbers are the driver's, not tuning knobs. */
+#define SDM845_UFS_HCE_SETTLE_US 1000u
+#define SDM845_UFS_HCE_TOLERANCE_US 100u
+#define SDM845_UFS_HCE_POLLS 50u
+#define SDM845_UFS_HCE_STOP_POLLS 10u
+#define SDM845_UFS_HCE_STOP_POLL_US 1u
+#define SDM845_UFS_LINK_STARTUP_RETRIES 3u
 
 /* IS bits (REG_INTERRUPT_STATUS).  A write of ones clears them. */
 #define SDM845_UFS_IS_UTP_TRANSFER_COMPLETE 0x1u
@@ -140,6 +156,7 @@ typedef enum {
     Sdm845UfsUicFailed,
     Sdm845UfsTransferFailed,
     Sdm845UfsBadResponse,
+    Sdm845UfsNoDevice, /* link startup completed but HCS says no device answered */
     Sdm845UfsStatusCount
 } Sdm845UfsStatus;
 
@@ -180,9 +197,21 @@ void Sdm845UfsDefaultConfig(Sdm845UfsConfig *config, Sdm845UfsIo io, uint32_t ba
                             uint32_t utrd_base, uint32_t ucd_base);
 
 /* Read CAP, check the three ready bits, program the transfer request list base
- * address and start the list.  Returns NotReady if someone else has not yet
- * enabled the controller (HCE and the clocks are not this module's work). */
+ * address and start the list.  Returns NotReady if HCE is not set yet: this
+ * function is the step after Sdm845UfsStartController(). */
 Sdm845UfsStatus Sdm845UfsInit(const Sdm845UfsConfig *config, Sdm845UfsResult *result);
+
+/* Turn the controller on the way ufshcd_hba_execute_hce() does: stop it if it
+ * is already running, write HCE, wait for the controller to raise the bit
+ * again.  Returns NotReady when the bit never came back; the driver restarts
+ * the sequence up to three times there, and so can the caller. */
+Sdm845UfsStatus Sdm845UfsStartController(const Sdm845UfsConfig *config, Sdm845UfsResult *result);
+
+/* UIC DME_LINK_STARTUP, then the two checks ufshcd_link_startup() makes: HCS
+ * must report a device, and UECPA is read once to clear the error a line reset
+ * leaves behind.  The driver retries the whole sequence (including a fresh
+ * HCE) DME_LINKSTARTUP_RETRIES times, which is what this function does. */
+Sdm845UfsStatus Sdm845UfsLinkStartup(const Sdm845UfsConfig *config, Sdm845UfsResult *result);
 
 /* One UIC command.  Returns UicFailed when the device answered with a non-zero
  * result code; the code itself is left in result->uic_result. */

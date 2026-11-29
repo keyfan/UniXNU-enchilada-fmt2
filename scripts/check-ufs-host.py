@@ -32,6 +32,7 @@ REGISTERS = {
     "SDM845_UFS_REG_INTERRUPT_ENABLE": 0x24,
     "SDM845_UFS_REG_CONTROLLER_STATUS": 0x30,
     "SDM845_UFS_REG_CONTROLLER_ENABLE": 0x34,
+    "SDM845_UFS_REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER": 0x38,
     "SDM845_UFS_REG_UTRL_BASE_L": 0x50,
     "SDM845_UFS_REG_UTRL_BASE_H": 0x54,
     "SDM845_UFS_REG_UTRL_DOORBELL": 0x58,
@@ -56,8 +57,20 @@ BITS = {
     "SDM845_UFS_HCS_UIC_COMMAND_READY": 0x8,
     "SDM845_UFS_HCS_READY_MASK": 0xE,
     "SDM845_UFS_HCE_ENABLE": 0x1,
+    "SDM845_UFS_HCE_DISABLE": 0x0,
     "SDM845_UFS_RUN_STOP_ENABLE": 0x1,
     "SDM845_UFS_UIC_RESULT_MASK": 0xFF,
+}
+
+# ufshcd_hba_execute_hce() / ufshcd_hba_stop() / ufshcd_link_startup(): the
+# driver's own wait and retry numbers.  These are not tuning knobs.
+TIMING = {
+    "SDM845_UFS_HCE_SETTLE_US": 1000,
+    "SDM845_UFS_HCE_TOLERANCE_US": 100,
+    "SDM845_UFS_HCE_POLLS": 50,
+    "SDM845_UFS_HCE_STOP_POLLS": 10,
+    "SDM845_UFS_HCE_STOP_POLL_US": 1,
+    "SDM845_UFS_LINK_STARTUP_RETRIES": 3,
 }
 
 # include/ufs/ufshci.h, the UIC opcodes.
@@ -172,7 +185,7 @@ def defines(text: str) -> dict[str, int]:
 
 def check_constants(values: dict[str, int], problems: list[str]) -> int:
     checked = 0
-    for table in (REGISTERS, BITS, UIC, GEOMETRY):
+    for table in (REGISTERS, BITS, UIC, GEOMETRY, TIMING):
         for name, expected in table.items():
             if name not in values:
                 problems.append(f"{name} is not defined as a plain integer")
@@ -215,9 +228,61 @@ def check_cap_rule(module: str, problems: list[str]) -> None:
         problems.append("Sdm845UfsInit does not refuse a slot past the controller's count")
 
 
-def check_no_hce(module: str, problems: list[str]) -> None:
-    if "SDM845_UFS_REG_CONTROLLER_ENABLE" in module:
-        problems.append("the module writes HCE; enabling the controller is the caller's step")
+def function_body(text: str, name: str) -> str:
+    """Return the body of the first definition of name(...) in text."""
+    match = re.search(rf"^[A-Za-z][\w \*]*\b{re.escape(name)}\(", text, re.M)
+    if match is None:
+        return ""
+    open_brace = text.find("{", match.end())
+    if open_brace < 0:
+        return ""
+    body = node_body(text, open_brace)
+    return body
+
+
+def check_hce(module: str, problems: list[str]) -> None:
+    """HCE is turned on in one place, and that place is Sdm845UfsStartController."""
+    start = function_body(module, "Sdm845UfsStartController")
+    if "SDM845_UFS_REG_CONTROLLER_ENABLE" not in start:
+        problems.append("Sdm845UfsStartController never writes the controller enable register")
+    for probe, why in (("SDM845_UFS_HCE_ENABLE", "the enable value"),
+                       ("SDM845_UFS_HCE_DISABLE", "stopping a controller that is already on"),
+                       ("SDM845_UFS_HCE_SETTLE_US", "the hba_enable_delay_us settle before the read"),
+                       ("SDM845_UFS_HCE_POLLS", "the fifty reads of the enable bit"),
+                       ("SDM845_UFS_HCE_STOP_POLLS", "the ten reads ufshcd_hba_stop waits")):
+        if probe not in start:
+            problems.append(f"Sdm845UfsStartController does not use {probe}: {why}")
+    for other in ("Sdm845UfsInit", "Sdm845UfsLinkStartup", "Sdm845UfsNopOut", "Sdm845UfsUicCommand"):
+        body = function_body(module, other)
+        if "SDM845_UFS_HCE_ENABLE" in body or "SDM845_UFS_REG_CONTROLLER_ENABLE" in body:
+            problems.append(f"{other} writes the controller enable register; only "
+                            f"Sdm845UfsStartController owns HCE")
+    if "SDM845_UFS_REG_CONTROLLER_ENABLE" in module.replace(start, ""):
+        problems.append("a literal read or write of the controller enable register happens outside "
+                        "Sdm845UfsStartController")
+
+
+def check_link_startup(module: str, test: str, problems: list[str]) -> None:
+    body = function_body(module, "Sdm845UfsLinkStartup")
+    if body == "":
+        problems.append("the module has no Sdm845UfsLinkStartup")
+        return
+    if "Sdm845UfsUicCommand(config, SDM845_UFS_UIC_LINK_STARTUP, 0u, 0u, 0u, result)" not in body:
+        problems.append("link startup is not one UIC command with no arguments")
+    if "SDM845_UFS_HCS_DEVICE_PRESENT" not in body or "Sdm845UfsNoDevice" not in body:
+        problems.append("link startup does not report the device the interconnect layer did not find")
+    if "SDM845_UFS_REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER" not in body:
+        problems.append("link startup does not read UECPA once, to clear the line reset's leftover error")
+    if "SDM845_UFS_LINK_STARTUP_RETRIES" not in body:
+        problems.append("link startup does not use the driver's DME_LINKSTARTUP_RETRIES budget")
+    if "Sdm845UfsStartController(config, result)" not in body:
+        problems.append("link startup never restarts the controller between attempts")
+    if "Sdm845UfsUicFailed" not in body or "Sdm845UfsTimeout" not in body:
+        problems.append("link startup retries only some of the failures the driver retries")
+    if "CHECK_EQ(Sdm845UfsLinkStartup(&config, &result), Sdm845UfsSuccess);" not in test:
+        problems.append("the test never runs a link startup to completion")
+    if "1u + SDM845_UFS_LINK_STARTUP_RETRIES" not in test:
+        problems.append("the test does not count the attempts a failing link startup makes")
 
 
 def check_polls(module: str, problems: list[str]) -> None:
@@ -292,9 +357,10 @@ def main() -> int:
     check_fatal_mask(values, problems)
     check_ready_mask(values, problems)
     check_cap_rule(module, problems)
-    check_no_hce(module, problems)
+    check_hce(module, problems)
     check_polls(module, problems)
     check_nop(module, test, problems)
+    check_link_startup(module, test, problems)
     check_tree(problems)
     check_build(problems)
 
@@ -302,10 +368,13 @@ def main() -> int:
         for problem in problems:
             print(f"FAIL: {problem}")
         return 1
-    print(f"ok: package/Sdm845Ufs.h's {checked} register, bit, opcode and geometry constants are "
-          f"ufshci.h's, the module derives the slot count as (CAP & 0x1f) + 1, never writes HCE, "
-          f"rings 1 << slot with a 0x11 control byte and the {UCD_RESPONSE_DWORD}/{UCD_PRDT_DWORD} "
-          f"dword response and PRDT offsets, and the test pins the byte it writes")
+    print(f"ok: package/Sdm845Ufs.h's {checked} register, bit, opcode, geometry and timing "
+          f"constants are the driver's, the module derives the slot count as (CAP & 0x1f) + 1, "
+          f"HCE is written only by Sdm845UfsStartController (1000 us settle, fifty reads, ten "
+          f"reads to stop), link startup is one unargumented UIC command retried "
+          f"{TIMING['SDM845_UFS_LINK_STARTUP_RETRIES']} times with a fresh HCE and one UECPA "
+          f"read, and the NOP OUT rings 1 << slot with a 0x11 control byte and the "
+          f"{UCD_RESPONSE_DWORD}/{UCD_PRDT_DWORD} dword response and PRDT offsets")
     return 0
 
 

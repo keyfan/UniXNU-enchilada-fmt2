@@ -62,9 +62,15 @@ typedef struct {
     uint32_t response_code;
     uint32_t response_status;
     uint32_t ocs;
+    uint32_t hce;
+    uint32_t link_failures;
+    uint32_t phy_error_reads;
     int uic_never_completes;
     int nop_never_completes;
     int fail_cap_read;
+    int hce_never_starts;
+    int hce_stuck_on;
+    int link_reports_no_device;
     uint32_t writes[LOG_MAX];
     uint32_t write_values[LOG_MAX];
     uint32_t write_count;
@@ -107,6 +113,13 @@ static int fake_read32(void *cookie, uint32_t address, uint32_t *value)
         return 0;
     case SDM845_UFS_REG_CONTROLLER_STATUS:
         *value = fake->hcs;
+        return 0;
+    case SDM845_UFS_REG_CONTROLLER_ENABLE:
+        *value = fake->hce;
+        return 0;
+    case SDM845_UFS_REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER:
+        fake->phy_error_reads++;
+        *value = 0u;
         return 0;
     case SDM845_UFS_REG_INTERRUPT_STATUS:
         *value = fake->is;
@@ -166,8 +179,33 @@ static int fake_write32(void *cookie, uint32_t address, uint32_t value)
         fake->uic_opcode = value;
         fake->uic_commands++;
         fake->hcs &= ~SDM845_UFS_HCS_UIC_COMMAND_READY;
+        if (value == SDM845_UFS_UIC_LINK_STARTUP) {
+            /* A link startup that the UniPro side refuses still completes the
+             * UIC command; the refusal arrives in the result byte. */
+            if (fake->link_failures > 0u) {
+                fake->link_failures--;
+                fake->uic_result = 0x0Au;
+                if (!fake->uic_never_completes) {
+                    complete_uic(fake);
+                }
+                return 0;
+            }
+            fake->uic_result = 0u;
+            if (fake->link_reports_no_device) {
+                fake->hcs &= ~SDM845_UFS_HCS_DEVICE_PRESENT;
+            } else {
+                fake->hcs |= SDM845_UFS_HCS_DEVICE_PRESENT;
+            }
+        }
         if (!fake->uic_never_completes) {
             complete_uic(fake);
+        }
+        return 0;
+    case SDM845_UFS_REG_CONTROLLER_ENABLE:
+        if ((value & SDM845_UFS_HCE_ENABLE) != 0u) {
+            fake->hce = fake->hce_never_starts ? 0u : SDM845_UFS_HCE_ENABLE;
+        } else if (!fake->hce_stuck_on) {
+            fake->hce = 0u;
         }
         return 0;
     case SDM845_UFS_REG_UIC_ARG_1:
@@ -282,6 +320,11 @@ static void case_geometry(Fake *fake)
     CHECK_EQ(SDM845_UFS_UIC_ARG_MIB_SEL(0x1571u, 4u), 0x15710004u);
     CHECK_EQ(SDM845_UFS_UIC_ARG_ATTR_TYPE(4u), 0x00040000u);
     CHECK_EQ(SDM845_UFS_UIC_RESULT_MASK, 0xFFu);
+    CHECK_EQ(SDM845_UFS_REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER, 0x38u);
+    CHECK_EQ(SDM845_UFS_UIC_LINK_STARTUP, 0x16u);
+    CHECK_EQ(SDM845_UFS_LINK_STARTUP_RETRIES, 3u);
+    CHECK_EQ(SDM845_UFS_HCE_POLLS, 50u);
+    CHECK_EQ(SDM845_UFS_HCE_STOP_POLLS, 10u);
 }
 
 static void case_init(Fake *fake)
@@ -361,6 +404,160 @@ static void case_init_capabilities(Fake *fake)
     printf("init on a slot the controller lacks\n");
     CHECK_EQ(Sdm845UfsInit(&config, &result), Sdm845UfsArgument);
     CHECK_EQ(fake->write_count, 0u);
+}
+
+static void case_start_controller(Fake *fake)
+{
+    Sdm845UfsConfig config;
+    Sdm845UfsResult result;
+
+    fake_reset(fake);
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("controller start\n");
+    CHECK_EQ(Sdm845UfsStartController(&config, &result), Sdm845UfsSuccess);
+    CHECK_EQ(fake->write_count, 1u);
+    CHECK_EQ(fake->writes[0], SDM845_UFS_REG_CONTROLLER_ENABLE);
+    CHECK_EQ(fake->write_values[0], SDM845_UFS_HCE_ENABLE);
+    CHECK_EQ(fake->hce, SDM845_UFS_HCE_ENABLE);
+    CHECK_EQ(result.writes, 1u);
+    CHECK_EQ(result.polls, 1u);
+    if (result.elapsed_us < SDM845_UFS_HCE_SETTLE_US) {
+        printf("  expected the hba settle delay, elapsed %u us\n", result.elapsed_us);
+        failures++;
+    }
+}
+
+static void case_start_restart(Fake *fake)
+{
+    Sdm845UfsConfig config;
+    Sdm845UfsResult result;
+
+    fake_reset(fake);
+    fake->hce = SDM845_UFS_HCE_ENABLE; /* someone left the controller running */
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("controller restart\n");
+    CHECK_EQ(Sdm845UfsStartController(&config, &result), Sdm845UfsSuccess);
+    CHECK_EQ(fake->write_count, 2u);
+    CHECK_EQ(fake->writes[0], SDM845_UFS_REG_CONTROLLER_ENABLE);
+    CHECK_EQ(fake->write_values[0], SDM845_UFS_HCE_DISABLE);
+    CHECK_EQ(fake->writes[1], SDM845_UFS_REG_CONTROLLER_ENABLE);
+    CHECK_EQ(fake->write_values[1], SDM845_UFS_HCE_ENABLE);
+    CHECK_EQ(result.writes, 2u);
+}
+
+static void case_start_stuck(Fake *fake)
+{
+    Sdm845UfsConfig config;
+    Sdm845UfsResult result;
+
+    fake_reset(fake);
+    fake->hce = SDM845_UFS_HCE_ENABLE;
+    fake->hce_stuck_on = 1;
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("controller that will not stop\n");
+    CHECK_EQ(Sdm845UfsStartController(&config, &result), Sdm845UfsNotReady);
+    CHECK_EQ(fake->write_count, 1u);
+    CHECK_EQ(fake->write_values[0], SDM845_UFS_HCE_DISABLE);
+    CHECK_EQ(result.polls, SDM845_UFS_HCE_STOP_POLLS);
+}
+
+static void case_start_never_ready(Fake *fake)
+{
+    Sdm845UfsConfig config;
+    Sdm845UfsResult result;
+
+    fake_reset(fake);
+    fake->hce_never_starts = 1;
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("controller that never raises HCE\n");
+    CHECK_EQ(Sdm845UfsStartController(&config, &result), Sdm845UfsNotReady);
+    CHECK_EQ(fake->write_count, 1u);
+    CHECK_EQ(fake->write_values[0], SDM845_UFS_HCE_ENABLE);
+    CHECK_EQ(result.polls, SDM845_UFS_HCE_POLLS);
+}
+
+static void case_link_startup(Fake *fake)
+{
+    Sdm845UfsConfig config;
+    Sdm845UfsResult result;
+
+    fake_reset(fake);
+    fake->hcs = SDM845_UFS_HCS_READY_MASK;
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("link startup\n");
+    CHECK_EQ(Sdm845UfsLinkStartup(&config, &result), Sdm845UfsSuccess);
+    CHECK_EQ(fake->uic_commands, 1u);
+    CHECK_EQ(fake->uic_opcode, SDM845_UFS_UIC_LINK_STARTUP);
+    CHECK_EQ(fake->uic_arg1, 0u);
+    CHECK_EQ(fake->uic_arg2, 0u);
+    CHECK_EQ(fake->uic_arg3, 0u);
+    CHECK_EQ(result.uic_result, 0u);
+    CHECK_EQ(result.hcs & SDM845_UFS_HCS_DEVICE_PRESENT, SDM845_UFS_HCS_DEVICE_PRESENT);
+    /* UECPA is read once, after the link came up, to clear the line reset's
+     * leftover error code. */
+    CHECK_EQ(fake->phy_error_reads, 1u);
+    /* ARG1, ARG2, ARG3, the UIC command itself, and the interrupt status
+     * write that clears the completion bit. */
+    CHECK_EQ(fake->write_count, 5u);
+}
+
+static void case_link_retries(Fake *fake)
+{
+    Sdm845UfsConfig config;
+    Sdm845UfsResult result;
+
+    fake_reset(fake);
+    fake->link_failures = 2u;
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("link startup that needs the driver's retries\n");
+    CHECK_EQ(Sdm845UfsLinkStartup(&config, &result), Sdm845UfsSuccess);
+    /* Three UIC attempts (each five writes: ARG1, ARG2, ARG3, UICCMD and the
+     * interrupt status clear) plus the controller restarts the driver runs
+     * between attempts: the first restart starts a controller that was never
+     * on (one write), the second has to stop it first (two writes). */
+    CHECK_EQ(fake->uic_commands, 3u);
+    CHECK_EQ(fake->write_count, 18u);
+    CHECK_EQ(result.uic_result, 0u);
+    CHECK_EQ(fake->phy_error_reads, 1u);
+}
+
+static void case_link_exhausted(Fake *fake)
+{
+    Sdm845UfsConfig config;
+    Sdm845UfsResult result;
+
+    fake_reset(fake);
+    fake->link_failures = 99u;
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("link startup that never comes up\n");
+    CHECK_EQ(Sdm845UfsLinkStartup(&config, &result), Sdm845UfsUicFailed);
+    /* One attempt plus DME_LINKSTARTUP_RETRIES of them. */
+    CHECK_EQ(fake->uic_commands, 1u + SDM845_UFS_LINK_STARTUP_RETRIES);
+    CHECK_EQ(result.uic_result, 0x0Au);
+    CHECK_EQ(fake->phy_error_reads, 0u);
+}
+
+static void case_link_no_device(Fake *fake)
+{
+    Sdm845UfsConfig config;
+    Sdm845UfsResult result;
+
+    fake_reset(fake);
+    fake->link_reports_no_device = 1;
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("link startup without a device\n");
+    CHECK_EQ(Sdm845UfsLinkStartup(&config, &result), Sdm845UfsNoDevice);
+    CHECK_EQ(fake->uic_commands, 1u);
+    CHECK_EQ(fake->phy_error_reads, 0u);
+    CHECK_EQ(result.hcs & SDM845_UFS_HCS_DEVICE_PRESENT, 0u);
 }
 
 static void case_uic_get(Fake *fake)
@@ -590,7 +787,8 @@ static void case_names(Fake *fake)
     CHECK_EQ(strcmp(Sdm845UfsStatusName(Sdm845UfsBadResponse), "bad-response"), 0);
     CHECK_EQ(strcmp(Sdm845UfsStatusName(Sdm845UfsTimeout), "timeout"), 0);
     CHECK_EQ(strcmp(Sdm845UfsStatusName(Sdm845UfsArgument), "argument"), 0);
-    CHECK_EQ(Sdm845UfsStatusCount, 7);
+    CHECK_EQ(strcmp(Sdm845UfsStatusName(Sdm845UfsNoDevice), "no-device"), 0);
+    CHECK_EQ(Sdm845UfsStatusCount, 8);
 }
 
 int main(void)
@@ -603,6 +801,14 @@ int main(void)
     case_init_not_ready(&fake);
     case_init_no_device(&fake);
     case_init_capabilities(&fake);
+    case_start_controller(&fake);
+    case_start_restart(&fake);
+    case_start_stuck(&fake);
+    case_start_never_ready(&fake);
+    case_link_startup(&fake);
+    case_link_retries(&fake);
+    case_link_exhausted(&fake);
+    case_link_no_device(&fake);
     case_uic_get(&fake);
     case_uic_failure(&fake);
     case_uic_write(&fake);
