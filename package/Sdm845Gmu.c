@@ -108,9 +108,12 @@ static Sdm845GmuStatus validate(Sdm845GmuDevice *d, const Sdm845GmuConfig *c)
                 overlap((uintptr_t)m->iova, m->bytes, (uintptr_t)mem[j]->iova, mem[j]->bytes)) return Sdm845GmuArgument;
     }
     /* a6xx_gmu_init for the a650: the icache region at 0x4000 (16 MiB - 16 KiB), the dummy page at 0x60000000; the log
-     * (16 KiB, its size goes into PWR_COL_CP_MSG) and the HFI queues (16 KiB) anywhere. */
-    if (c->icache.iova != ICACHE_IOVA || c->icache.bytes < 0x10000 || c->dummy.iova != DUMMY_IOVA || c->log.bytes != 0x4000 ||
-        c->hfi.bytes != 0x4000) return Sdm845GmuArgument;
+     * (16 KiB, its size goes into PWR_COL_CP_MSG) and the HFI queues (16 KiB) anywhere. The a630 allocates neither the
+     * icache nor the dummy page (a6xx_gmu.c:1640 allocates only a debug region), so a legacy image is held to the log
+     * and the queues alone. */
+    if (c->log.bytes != 0x4000 || c->hfi.bytes != 0x4000) return Sdm845GmuArgument;
+    if (!c->legacy && (c->icache.iova != ICACHE_IOVA || c->icache.bytes < 0x10000 || c->dummy.iova != DUMMY_IOVA))
+        return Sdm845GmuArgument;
     return Sdm845GmuSuccess;
 }
 /* Where a planned block goes: 1 ITCM, 2 the icache region, 3 DTCM, 4 the dummy region. */
@@ -132,11 +135,18 @@ Sdm845GmuStatus Sdm845GmuLoadAndStartHfi(Sdm845GmuDevice *d, const Sdm845GmuConf
     *r = (Sdm845GmuResult){0}; r->resources_must_retain = 1;
     Sdm845GmuStatus status = validate(d, c);
     if (status != Sdm845GmuSuccess) return status;
-    const AdrenoFirmwareRegion regions[] = {{ITCM_BASE, TCM_BYTES, 1}, {ICACHE_IOVA, c->icache.bytes, 2},
-                                            {DTCM_BASE, TCM_BYTES, 3}, {DUMMY_IOVA, c->dummy.bytes, 4}};
     AdrenoFirmwareBlock blocks[48]; size_t count = 0;
-    if (AdrenoFirmwarePlanGmu(c->firmware, c->firmware_bytes, regions, 4, blocks, 48, &count) != AdrenoFirmwareSuccess)
-        return Sdm845GmuFirmware;
+    if (c->legacy) {
+        /* a6xx_gmu_fw_load's legacy branch: the file is the contents themselves and must fit the 32768 bytes from
+         * GMU_CM3_ITCM_START through the end of DTCM. It is refused above 0x8000 (upstream -EINVAL) and no block walk
+         * happens -- the real a630 image starts with Thumb code (0x00043f80), not with a block header. */
+        if (c->firmware_bytes > 0x8000) return Sdm845GmuFirmware;
+    } else {
+        const AdrenoFirmwareRegion regions[] = {{ITCM_BASE, TCM_BYTES, 1}, {ICACHE_IOVA, c->icache.bytes, 2},
+                                                {DTCM_BASE, TCM_BYTES, 3}, {DUMMY_IOVA, c->dummy.bytes, 4}};
+        if (AdrenoFirmwarePlanGmu(c->firmware, c->firmware_bytes, regions, 4, blocks, 48, &count) != AdrenoFirmwareSuccess)
+            return Sdm845GmuFirmware;
+    }
     r->blocks = (uint32_t)count;
     /* Phase 1, read only: the GMU held in reset, the RSC sequencer idle, no stale HFI readiness. */
     r->phase = 1;
@@ -192,8 +202,9 @@ Sdm845GmuStatus Sdm845GmuLoadAndStartHfi(Sdm845GmuDevice *d, const Sdm845GmuConf
     status = poll(d, Sdm845GmuRscc, RSCC_SEQ_BUSY_DRV0, ~0u, 0, c->poll_budget, 1, &value, r);
     if (status != Sdm845GmuSuccess) goto failed;
     if (core_write(d, GMU_RSCC_CONTROL_REQ, 0, r)) {status = Sdm845GmuIoError; goto failed;}
-    /* Phase 4, a6xx_gmu_fw_load: zero the GMU's memory (the GMU is still in reset), set up the HFI queues, copy every block,
-     * then read every word back before the GMU is released. */
+    /* Phase 4, a6xx_gmu_fw_load: zero the GMU's memory (the GMU is still in reset), set up the HFI queues, copy the
+     * image, then read every word back before the GMU is released. The a630 writes the file straight into its TCMs
+     * through the register window; the a650 splits it into blocks across the icache, both TCMs and the dummy page. */
     r->phase = 4;
     {
         const Sdm845GmuMemory *zero[3] = {&c->icache, &c->dummy, &c->log};
@@ -203,23 +214,35 @@ Sdm845GmuStatus Sdm845GmuLoadAndStartHfi(Sdm845GmuDevice *d, const Sdm845GmuConf
     if (AdrenoHfiInitializeStopped(&d->hfi, c->hfi.cpu, c->hfi.bytes, c->hfi.iova, d, notify) != AdrenoHfiSuccess) {
         status = Sdm845GmuArgument; goto failed;
     }
-    for (size_t i = 0; i < count; ++i) {
-        const AdrenoFirmwareBlock *b = blocks + i;
-        volatile uint32_t *memory = block_memory(c, b);
-        for (size_t at = 0; at < b->bytes; at += 4) {
-            const uint32_t word = le32(c->firmware + b->payload_offset + at);
-            if (memory) memory[at / 4] = word;
-            else if (core_write(d, block_register(b) + (uint32_t)(at / 4), word, r)) {status = Sdm845GmuIoError; goto failed;}
+    if (c->legacy) {
+        /* a6xx_gmu_fw_load, legacy: gmu_write_bulk(GMU_CM3_ITCM_START, fw_image->data, fw_image->size). The window
+         * continues into DTCM (0x1c00 is 4096 dwords further on), which is why one 32768-byte file covers both. */
+        for (size_t at = 0; at < c->firmware_bytes; at += 4)
+            if (core_write(d, GMU_CM3_ITCM_START + (uint32_t)(at / 4), le32(c->firmware + at), r)) {status = Sdm845GmuIoError; goto failed;}
+        if (d->io.barrier(d->io.cookie)) {status = Sdm845GmuIoError; goto failed;}
+        for (size_t at = 0; at < c->firmware_bytes; at += 4) {
+            if (core_read(d, GMU_CM3_ITCM_START + (uint32_t)(at / 4), &value, r)) {status = Sdm845GmuIoError; goto failed;}
+            if (value != le32(c->firmware + at)) {status = Sdm845GmuStateMismatch; goto failed;}
         }
-    }
-    if (d->io.barrier(d->io.cookie)) {status = Sdm845GmuIoError; goto failed;}
-    for (size_t i = 0; i < count; ++i) {
-        const AdrenoFirmwareBlock *b = blocks + i;
-        volatile uint32_t *memory = block_memory(c, b);
-        for (size_t at = 0; at < b->bytes; at += 4) {
-            if (memory) value = memory[at / 4];
-            else if (core_read(d, block_register(b) + (uint32_t)(at / 4), &value, r)) {status = Sdm845GmuIoError; goto failed;}
-            if (value != le32(c->firmware + b->payload_offset + at)) {status = Sdm845GmuStateMismatch; goto failed;}
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            const AdrenoFirmwareBlock *b = blocks + i;
+            volatile uint32_t *memory = block_memory(c, b);
+            for (size_t at = 0; at < b->bytes; at += 4) {
+                const uint32_t word = le32(c->firmware + b->payload_offset + at);
+                if (memory) memory[at / 4] = word;
+                else if (core_write(d, block_register(b) + (uint32_t)(at / 4), word, r)) {status = Sdm845GmuIoError; goto failed;}
+            }
+        }
+        if (d->io.barrier(d->io.cookie)) {status = Sdm845GmuIoError; goto failed;}
+        for (size_t i = 0; i < count; ++i) {
+            const AdrenoFirmwareBlock *b = blocks + i;
+            volatile uint32_t *memory = block_memory(c, b);
+            for (size_t at = 0; at < b->bytes; at += 4) {
+                if (memory) value = memory[at / 4];
+                else if (core_read(d, block_register(b) + (uint32_t)(at / 4), &value, r)) {status = Sdm845GmuIoError; goto failed;}
+                if (value != le32(c->firmware + b->payload_offset + at)) {status = Sdm845GmuStateMismatch; goto failed;}
+            }
         }
     }
     /* Phase 5: the boot registers and a6xx_gmu_power_config (idle level ACTIVE: no IFPC, no SPTP collapse), each read back. */

@@ -60,6 +60,10 @@ Sdm845GmuBoardConfigStatus Sdm845GmuBoardConfigInit(const Sdm845GmuBoardSpan *ic
 
     *out = (Sdm845GmuConfig){0};
     out->chip_id = SDM845_GMU_CHIP_ID;
+    /* SDM845's GMU is an a630, which a6xx_gmu.c marks legacy ("HFI v1, has sptprac"): its image is copied whole into
+     * the TCMs instead of being walked as blocks, and it needs no icache and no dummy page. That is a property of the
+     * chip this board carries, so the board states it here rather than leaving it to a caller to guess. */
+    out->legacy = 1;
     out->firmware = firmware;
     out->firmware_bytes = firmware_bytes;
     out->poll_budget = poll_budget;

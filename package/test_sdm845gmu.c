@@ -21,6 +21,7 @@
  * test_sdm845gmu_hfi.c supplies it because AdrenoHfi.c needs little-endian AArch64; the queue header it writes is the
  * one AdrenoHfi.c writes. */
 #include "Sdm845Gmu.h"
+#include "Sdm845GmuFirmware.h"
 #include "AdrenoFirmware.h"
 #include "test_sdm845gmu_hfi.h"
 #include <assert.h>
@@ -362,6 +363,62 @@ static void expect_legacy_version(void)
     assert(fake.core[GMU_CM3_FW_INIT_RESULT] == 0xbabefaceu);
 }
 
+/* The image the board actually ships (firmware/a630_gmu.bin, 32768 bytes), loaded the way its chip loads it. The
+ * a630 is legacy (a6xx_gmu.c:1640), so the file is copied word by word into GMU_CM3_ITCM_START: no record header is
+ * walked, and the copy runs on into DTCM because the file covers both TCMs. */
+static Sdm845GmuConfig legacy_config(void)
+{
+    Sdm845GmuConfig config;
+    memset(&config, 0, sizeof config);
+    config.chip_id = SDM845_GMU_CHIP_ID;
+    config.legacy = 1;
+    config.firmware = Sdm845GmuFirmwareImage;
+    config.firmware_bytes = Sdm845GmuFirmwareImageSize;
+    /* The a630 has neither an icache nor a dummy page, so their geometry is not the a650's: one small page at an
+     * address the a650 would refuse, and one page high up. The loader must not read through either of them. */
+    config.icache = (Sdm845GmuMemory){(volatile uint32_t *)icache, 0x1000, 0x00008000u};
+    config.dummy = (Sdm845GmuMemory){(volatile uint32_t *)dummy, sizeof dummy, 0x70000000u};
+    config.log = (Sdm845GmuMemory){(volatile uint32_t *)log_memory, sizeof log_memory, LOG_IOVA};
+    config.hfi = (Sdm845GmuMemory){(volatile uint32_t *)hfi_memory, sizeof hfi_memory, HFI_IOVA};
+    config.poll_budget = 64;
+    return config;
+}
+
+/* The first word of the real file is 0x00043f80, an initial stack pointer, where a block header would have to put an
+ * address inside one of the four regions -- and the walk of that "header" asks for 36767434797 bytes. This pins the
+ * bulk copy, the ready value the DTCM word selects, and the untouched words past the end of the file. */
+static void expect_legacy_image(void)
+{
+    reset_fake();
+    Sdm845GmuDevice device = new_device();
+    Sdm845GmuConfig config = legacy_config();
+    Sdm845GmuResult result;
+    assert(Sdm845GmuLoadAndStartHfi(&device, &config, &result) == Sdm845GmuSuccess);
+    assert(result.phase == 8 && result.blocks == 0);
+    assert(fake.core[CM3_ITCM_START] == 0x00043f80u && fake.core[CM3_ITCM_START + 1] == 0x00000009u);
+    assert(fake.core[CM3_ITCM_START + 8191] == 0u);
+    /* Words after the file, still inside the 0x30000-byte core window, are not written by the copy. */
+    assert(fake.core[CM3_ITCM_START + 8192] == 0u);
+    /* Image word 2046 lands on the DTCM version word and is zero, which is what selects the legacy ready value. */
+    assert(fake.core[CM3_DTCM_START + 0xff8] == 0u && result.firmware_version == 0u);
+    assert(result.firmware_init_result == 0xbabefaceu && result.hfi_status == 1);
+    assert(fake.legacy_ready == 1 && fake.modern_ready == 0);
+    assert(result.firmware_ready_observed && result.hfi_ready_observed);
+    /* An image over 0x8000 is refused before anything is written (upstream: "GMU firmware is bigger than ..."). */
+    config.firmware_bytes = 0x8004;
+    Sdm845GmuDevice second = new_device();
+    assert(Sdm845GmuLoadAndStartHfi(&second, &config, &result) == Sdm845GmuFirmware);
+    /* The real image through the whole cold start: the HFI startup messages are the chip's own (4, 3, 14, 10). */
+    reset_fake();
+    Sdm845GmuDevice third = new_device();
+    config.firmware_bytes = Sdm845GmuFirmwareImageSize;
+    AdrenoHfiStartupConfig startup = new_startup();
+    Sdm845GmuStartupResult startup_result;
+    assert(Sdm845GmuColdStart(&third, &config, &startup, &startup_limits, &startup_result) == Sdm845GmuSuccess);
+    assert(startup_result.load.blocks == 0 && startup_result.load.phase == 8);
+    assert(TestHfiIds[0] == 4 && TestHfiIds[1] == 3 && TestHfiIds[2] == 14 && TestHfiIds[3] == 10);
+}
+
 static void expect_refusal(unsigned setup_kind)
 {
     reset_fake();
@@ -647,6 +704,7 @@ int main(void)
 {
     expect_success();
     expect_legacy_version();
+    expect_legacy_image();
     expect_refusal(0); expect_refusal(1); expect_refusal(2);
     expect_cm3_fault();
     expect_timeout();
@@ -660,6 +718,7 @@ int main(void)
     expect_cold_start_argument();
     expect_set_freq();
     expect_power_gx(0); expect_power_gx(1); expect_power_gx(2);
-    puts("sdm845-gmu: load-and-start phases 1-8, the 4/3/14/10 cold start, and the frequency and GX votes passed");
+    puts("sdm845-gmu: load-and-start phases 1-8, the a630 bulk copy of the real image, the 4/3/14/10 cold start, and the "
+         "frequency and GX votes passed");
     return 0;
 }

@@ -50,6 +50,8 @@ static void expect_success(void) {
     CHECK(config.firmware == image);
     CHECK(config.firmware_bytes == sizeof image);
     CHECK(config.poll_budget == 64);
+    /* SDM845 carries an a630 GMU, which a6xx_gmu.c marks legacy: the board states it so no caller has to guess. */
+    CHECK(config.legacy == 1);
     CHECK(config.icache.cpu == s.icache.cpu && config.icache.bytes == 0x20000 &&
           config.icache.iova == SDM845_GMU_BOARD_ICACHE_IOVA);
     CHECK(config.dummy.cpu == s.dummy.cpu && config.dummy.bytes == 0x4000 &&

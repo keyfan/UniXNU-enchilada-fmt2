@@ -15,11 +15,16 @@ This check closes both:
   3. the derived constants in the generated header (bytes, FNV-1a, SHA-256 string) match the blob,
   4. the host test still pins the same image: the SHA-256 literal, the size and the first sixteen
      bytes in package/test_sdm845gmufirmware.c agree with the blob, so the test cannot be relaxed to
-     whatever the generator currently emits.
+     whatever the generator currently emits,
+  5. the image and the loader still agree on how the image is loaded: the a630 is legacy
+     (a6xx_gmu.c:1640), so the file is copied whole into GMU_CM3_ITCM_START and never walked as a
+     stream of {addr, size, type, value} records. A file that starts with Thumb code and a loader that
+     tries to read a record header only fail together on the device, so both ends are pinned here.
 """
 import hashlib
 import pathlib
 import re
+import struct
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -29,10 +34,17 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BLOB = ROOT / 'firmware' / 'a630_gmu.bin'
 OUT_DIR = ROOT / 'build' / 'enchilada-gmu'
 TEST = ROOT / 'package' / 'test_sdm845gmufirmware.c'
+LOADER = ROOT / 'package' / 'Sdm845Gmu.c'
+BOARD = ROOT / 'package' / 'Sdm845GmuBoardConfig.c'
+LOADER_TEST = ROOT / 'package' / 'test_sdm845gmu.c'
 GENERATOR = ROOT / 'scripts' / 'gen-gmu-firmware.py'
 
 BYTES = 32768
 SHA256 = 'b07f90299ff2ae33948fcfd6ed67f53fbd287b5bf85ff2d43db11d4d32c1621f'
+# The legacy branch refuses anything above this: the 32768 bytes from GMU_CM3_ITCM_START run through DTCM.
+LEGACY_LIMIT = 0x8000
+# The real file's first two words: an initial stack pointer and a reset entry, not a record header.
+FIRST_WORDS = (0x00043F80, 0x00000009)
 
 failures = []
 
@@ -128,6 +140,35 @@ def check_test_pins(blob_bytes):
         fail(f'{TEST.name}: kFirst16 is {bytes(pinned).hex()}, the blob starts {blob_bytes[:16].hex()}')
 
 
+def check_loader_path(blob_bytes):
+    """The image's form and the code that loads it have to be the same story."""
+    words = struct.unpack('<2I', blob_bytes[:8])
+    if words != FIRST_WORDS:
+        fail(f'{BLOB.name}: starts {words[0]:#010x} {words[1]:#010x}, the a630 image starts '
+             f'{FIRST_WORDS[0]:#010x} {FIRST_WORDS[1]:#010x} - a record header there would mean this is not the '
+             f'bulk-copy image the loader expects')
+    if BYTES > LEGACY_LIMIT:
+        fail(f'the image is {BYTES} bytes, the legacy copy holds at most {LEGACY_LIMIT}')
+
+    loader = LOADER.read_bytes().decode('utf-8')
+    for needle, label in (
+            ('GMU_CM3_ITCM_START + (uint32_t)(at / 4)', 'bulk copy into GMU_CM3_ITCM_START'),
+            ('c->firmware_bytes > 0x8000', 'size refusal at 0x8000'),
+            ('if (!c->legacy &&', 'a650 geometry gate that a legacy image skips')):
+        if needle not in loader:
+            fail(f'{LOADER.name}: no {label}')
+
+    board = BOARD.read_bytes().decode('utf-8')
+    if 'out->legacy = 1;' not in board:
+        fail(f'{BOARD.name}: does not declare the a630 image legacy')
+
+    test = LOADER_TEST.read_bytes().decode('utf-8')
+    if f'{FIRST_WORDS[0]:#010x}u' not in test:
+        fail(f'{LOADER_TEST.name}: does not pin the first word of the real image ({FIRST_WORDS[0]:#010x})')
+    if 'result.blocks == 0' not in test:
+        fail(f'{LOADER_TEST.name}: does not assert the legacy load plans no blocks')
+
+
 def main():
     generator = load_generator()
     if not BLOB.exists():
@@ -139,11 +180,13 @@ def main():
         return 1
     check_generated(generator, blob_bytes)
     check_test_pins(blob_bytes)
+    check_loader_path(blob_bytes)
     if failures:
         print(f'check-gmu-firmware: {len(failures)} failure(s)')
         return 1
     print(f'ok: {BLOB.name} is {BYTES} bytes with sha256 {SHA256[:16]}..., the generated C parses back '
-          f'to the same bytes and the host test pins the same image')
+          f'to the same bytes, the host test pins the same image, and the loader copies it whole into ITCM '
+          f'because the a630 is legacy')
     return 0
 
 

@@ -94,6 +94,13 @@ generated object also defines the driver's two weak names --
 `NativeAdrenoService.cpp` looks for them by address and not by header;
 `scripts/check-driver-symbols.py` holds the two sides together.
 
+The image is loaded the way an a630 loads one: `a6xx_gmu.c:1640` marks the
+family legacy, and the legacy branch copies the whole file into
+`GMU_CM3_ITCM_START` word by word (the 32 KiB runs on into DTCM) instead of
+walking block records. `Sdm845GmuConfig.legacy` is set by
+`Sdm845GmuBoardConfigInit`, the archive's loader honours it, and a legacy image
+needs neither of the a650's icache and dummy windows.
+
 `component:Adreno650` (entry 25, `scripts/build-adreno650.py`) is the other
 half: the driver's own objects, the three kits (ArmSmmu4K, AdrenoPM4 and the
 four `kits/AdrenoFirmware` files) and no alioth board package, probe, firmware

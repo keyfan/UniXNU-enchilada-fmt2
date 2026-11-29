@@ -652,6 +652,55 @@ which is safe because the driver computes `sqe_bytes` from it and guards the cop
 `native_adreno_*` global to be classified as supplied or absent, and holds the two sides to the same
 types and definitions, so a rename on either side fails a check instead of failing on the phone.
 
+## The a630 legacy load path
+
+The loader that arrived in round 4 was ported from the SM8550 `ShengGmu` kit, and it walks the image
+as a stream of `{addr, size, type, value}` records planned across four regions. Round 15 measured the
+file the board actually carries and found it is not that kind of image at all.
+
+Its first two words are `0x00043f80` and `0x00000009`, and a block walk of them reads a record whose
+address is `0x00043f80` — outside every region the planner knows — whose size is nine bytes, and whose
+next header it computes wants 36,767,434,797 bytes out of the 32,752 that remain. The payload is Thumb
+code: word 3 (`0xe000ed08`) is the `SCB->VTOR` literal of an exception table. So the delivered loader
+would have refused this image at plan time, and no cold start could ever have run.
+
+Upstream says why, in `drivers/gpu/drm/msm/adreno/a6xx_gmu.c` (Linux v6.6, fetched from
+`kernel.googlesource.com`):
+
+- `a6xx_gmu.c:1640` — `else if (adreno_is_a630_family(adreno_gpu)) { /* HFI v1, has sptprac */ gmu->legacy = true;`
+  and the same branch allocates only a debug region: an a630 has **no icache and no dummy page**, so the
+  `0x4000` and `0x60000000` windows the board's ABI asked for were an a650 requirement.
+- `a6xx_gmu.c:704` — the legacy branch of `a6xx_gmu_fw_load` refuses the image above `0x8000` bytes
+  (`"GMU firmware is bigger than the available region"`) and then
+  `gmu_write_bulk(gmu, REG_A6XX_GMU_CM3_ITCM_START, (u32*) fw_image->data, fw_image->size)`. No record
+  walk, no icache, no planner: the file *is* the TCM contents. It runs past ITCM (`GMU_CM3_ITCM_START`
+  is `0x0c00`, 4096 dwords; `GMU_CM3_DTCM_START` is `0x1c00`) and the 32 KiB file ends at `0x2bff`,
+  which is why one file covers both memories — and why the version word `a6xx_gmu_start` reads at
+  `DTCM + 0xff8` is the file's own word 2046 (here zero, so the release waits for `0xbabeface`).
+
+The board now states this rather than leaving it to a caller: `Sdm845GmuConfig.legacy` is set to 1 by
+`Sdm845GmuBoardConfigInit` (the chip id it already pins is the a630's), validation holds a legacy image
+to the log and HFI windows only, and `Sdm845GmuLoadAndStartHfi` copies the file word by word into
+`GMU_CM3_ITCM_START` and reads every word back instead of planning blocks (`blocks` stays 0). The block
+path remains for the a650 family, which is what it was written for.
+
+`package/test_sdm845gmu.c` now feeds the real 32 KiB `Sdm845GmuFirmwareImage` through the real loader:
+it pins the first two words and the last one, that the copy stops at the end of the file, that the DTCM
+version word is the file's own zero, that the release posts `0xbabeface`, that `HFI_CTRL_STATUS & 1`
+sets, and that the full cold start still sends the chip's messages 4, 3, 14 and 10. The legacy config
+deliberately uses an icache and a dummy window that are *not* the a650's, so the check that a legacy
+image ignores their geometry is a real one. Five mutations of the loader and the test's pins are
+caught by `work/tmp/legacy_loader_negatives.py`, and `scripts/check-gmu-firmware.py` now also holds
+the file's form and the loader's path together: it fails if the image stops looking like the bulk-copy
+image (first words), if the copy leaves `GMU_CM3_ITCM_START`, if the `0x8000` refusal goes, if the
+board stops declaring the image legacy, or if the test stops pinning the first word or `blocks == 0`.
+
+Two legacy differences are still open and are the next step, not a defect in this one: upstream uses
+`GMU_OOB_GPU_SET` bits 16/24 rather than 30/31 for a legacy GMU (`a6xx_gmu.c:307`), and between the
+reset release and the HFI start it calls `a6xx_gmu_gfx_rail_on` and, when the idle level is below SPTP,
+`a6xx_sptprac_enable` (`a6xx_gmu.c:818-829`); the board's `Sdm845GmuPowerGx` currently uses the newer
+bits and no rail step.
+
 ## The attach join
 
 `package/Sdm845GpuProbe.c` wants four prepared register adapters, a services pair, a carved arena, the

@@ -50,6 +50,12 @@ typedef struct {
     const uint8_t *firmware; size_t firmware_bytes;   /* a630_gmu.bin */
     Sdm845GmuMemory icache, dummy, log, hfi;            /* a6xx_gmu_init: icache at 0x4000, dummy page at 0x60000000 */
     unsigned poll_budget;                              /* polls of 100 us, each poll also stopped at 10 ms */
+    /* How the image is loaded. a6xx_gmu.c marks the a630 family legacy ("HFI v1, has sptprac") and then copies the
+     * file to GMU_CM3_ITCM_START word by word instead of walking its block records: the a630 image is not a block
+     * stream, it is the ITCM and DTCM contents themselves (32768 bytes, so it runs from 0x0c00 to 0x2bff and covers
+     * both). Nonzero selects that path; the a630 allocates no icache and no dummy page, so their geometry is not
+     * checked. The board sets it (it knows its chip id); the block path stays for the a650 family. */
+    unsigned legacy;
 } Sdm845GmuConfig;
 typedef struct {
     Sdm845GmuIo io; Sdm845GmuServices services; AdrenoHfi hfi;

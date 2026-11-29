@@ -92,8 +92,9 @@ jobs:
           clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware \
             package/Sdm845GmuPlatform.c package/test_sdm845gmupplatform.c \
             -o build/host/test_sdm845gmupplatform
-          clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware \
-            package/Sdm845Gmu.c package/test_sdm845gmu.c package/test_sdm845gmu_hfi.c \
+          clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware -I build/enchilada-gmu \
+            package/Sdm845Gmu.c build/enchilada-gmu/Sdm845GmuFirmware.c package/test_sdm845gmu.c \
+            package/test_sdm845gmu_hfi.c \
             kits/AdrenoFirmware/AdrenoFirmware.c kits/AdrenoFirmware/AdrenoHfiStartup.c \
             kits/AdrenoFirmware/AdrenoHfiVotes.c -o build/host/test_sdm845gmu
           clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware \

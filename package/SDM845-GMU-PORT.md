@@ -178,6 +178,18 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       through nothing. `scripts/check-gpu-windows.py` holds the header's six minima, the derived RSCC
       slice and the PDC's second `reg` entry against `dts/sdm845.dtsi`, so the numbers cannot drift from
       the tree a caller gets them from. Host-tested by `package/test_sdm845gpuattach.c`.
+- [x] The legacy image path — the a630 is a legacy GMU (`a6xx_gmu.c:1640`, "HFI v1, has sptprac"), so its
+      32 KiB image is not a `{addr, size, type, value}` block stream: word 0 is `0x00043f80` (Thumb code, an
+      initial stack pointer) and a block walk of it asks for 36,767,434,797 bytes. `Sdm845GmuConfig.legacy`
+      is set by `Sdm845GmuBoardConfigInit`; the loader then copies the file word by word into
+      `GMU_CM3_ITCM_START` (it runs on into DTCM, which is why one file covers both memories), reads every
+      word back, plans no blocks, and needs neither of the a650's icache and dummy windows.
+      `scripts/check-gmu-firmware.py` holds the file's form and the loader's path together; the real image
+      is driven through `package/test_sdm845gmu.c`.
+- [ ] The two remaining legacy differences, both recorded in `MIGRATION.md`: `GMU_OOB_GPU_SET` uses bits
+      16/24 on a legacy GMU (`a6xx_gmu.c:307`) where `Sdm845GmuPowerGx` uses 30/31, and upstream calls
+      `a6xx_gmu_gfx_rail_on` and, below the SPTP idle level, `a6xx_sptprac_enable` between the reset release
+      and the HFI start (`a6xx_gmu.c:818-829`).
 - [ ] Build the tree and the payload on Linux CI (the local Windows host has no dtc, no XNU build
       records and no Linux toolchain; `unixnu tree` itself now runs here through the junction fallback).
 
