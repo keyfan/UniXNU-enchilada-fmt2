@@ -253,8 +253,32 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: twenty-nine checks, `all-checks True`, and a fifteen-step
+Measured on this host: thirty checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
+
+### Publish readiness is its own state
+
+`scripts/check-publishing.py` answers a different question from the other
+checkers: not "is the tree right" but "would `unixnu fetch` work on the day the
+three draft repositories become public".  In draft mode it prints the value each
+placeholder has to become — today `REQUIRED_SOC_COMMIT` next to
+`43dcd40103f95fbdcaa4be252f5447c1652b5a55`, the SoC checkout's `HEAD` — and
+exits 0; with `--published` it refuses the placeholders, a pin that is not 40
+lowercase hex digits, a pin that contradicts the checkout it came from, a
+`feeds.toml` URL that is neither a placeholder nor `https://host/owner/name`, a
+local draft that is gone, a placeholder with no fallback, a `REQUIRED_` token the
+substitution does not know, a catalog entry whose `revision` is not the device
+`HEAD` or whose `repository` is not `owner/name`, and a device repository with no
+`origin`.  Eleven mutations under `work/tmp/publishing_negatives.py` fail it, and
+`PUBLISHING.md` is the order the edits have to happen in — the SoC push, then one
+commit substituted into two files, then the device push, then the catalog entry,
+then the flag.
+
+The reason this is a check and not a paragraph: the two failures it prevents are
+both silent.  A stale catalog `revision` installs the *previous* commit, and a
+`local` fallback next to a real pin wins on the one machine that has the draft —
+so the build that reproduces on the author's disk is not the build anybody else
+gets.
 
 ## Measured: the live device tree
 
