@@ -28,6 +28,8 @@
 #define UCD_SLOTS 4u
 #define UTRD_WORDS (SDM845_UFS_UTRD_SIZE / 4u * UTRD_SLOTS)
 #define UCD_WORDS (SDM845_UFS_UCD_SIZE / 4u * UCD_SLOTS)
+#define DATA_BASE 0x1F000000u
+#define DATA_BYTES 65536u
 #define LOG_MAX 64u
 
 static int failures;
@@ -47,6 +49,7 @@ typedef struct {
     uint32_t regs[REG_WORDS];
     uint32_t utrd[UTRD_WORDS];
     uint32_t ucd[UCD_WORDS];
+    uint8_t data[DATA_BYTES];
     uint32_t cap;
     uint32_t hcs;
     uint32_t is;
@@ -62,6 +65,7 @@ typedef struct {
     uint32_t response_code;
     uint32_t response_status;
     uint32_t ocs;
+    uint32_t residual;
     uint32_t hce;
     uint32_t link_failures;
     uint32_t phy_error_reads;
@@ -145,6 +149,78 @@ static void complete_uic(Fake *fake)
     fake->hcs |= SDM845_UFS_HCS_UIC_COMMAND_READY;
 }
 
+static uint32_t le16_at(const uint8_t *bytes, uint32_t offset)
+{
+    return ((uint32_t)bytes[offset]) | ((uint32_t)bytes[offset + 1u] << 8);
+}
+
+static uint32_t le32_at(const uint8_t *bytes, uint32_t offset)
+{
+    return ((uint32_t)bytes[offset]) | ((uint32_t)bytes[offset + 1u] << 8) |
+           ((uint32_t)bytes[offset + 2u] << 16) | ((uint32_t)bytes[offset + 3u] << 24);
+}
+
+static uint64_t le64_at(const uint8_t *bytes, uint32_t offset)
+{
+    return (uint64_t)le32_at(bytes, offset) | ((uint64_t)le32_at(bytes, offset + 4u) << 32);
+}
+
+static uint32_t be32_at(const uint8_t *bytes, uint32_t offset)
+{
+    return ((uint32_t)bytes[offset] << 24) | ((uint32_t)bytes[offset + 1u] << 16) |
+           ((uint32_t)bytes[offset + 2u] << 8) | ((uint32_t)bytes[offset + 3u]);
+}
+
+static uint32_t be16_at(const uint8_t *bytes, uint32_t offset)
+{
+    return ((uint32_t)bytes[offset] << 8) | ((uint32_t)bytes[offset + 1u]);
+}
+
+/* The bytes a device would return for this LBA: sector number xor the offset,
+ * which is enough to tell one transfer from another in an assertion. */
+static uint8_t data_byte_for(uint32_t lba, uint32_t sector, uint32_t offset)
+{
+    return (uint8_t)((lba + sector) & 0xFFu) ^ (uint8_t)(offset & 0xFFu);
+}
+
+static void fill_read_data(Fake *fake, uint32_t slot, const uint8_t *utrd)
+{
+    const uint8_t *ucd = (const uint8_t *)&fake->ucd[slot * (SDM845_UFS_UCD_SIZE / 4u)];
+    const uint8_t *prdt = ucd + SDM845_UFS_UCD_PRDT_OFFSET;
+    uint8_t *response =
+        (uint8_t *)&fake->ucd[(slot * (SDM845_UFS_UCD_SIZE / 4u)) +
+                              (SDM845_UFS_UCD_RESPONSE_OFFSET / 4u)];
+    uint32_t residual = fake->residual;
+    uint32_t bytes = 0;
+    uint64_t address = 0;
+    uint32_t lba = 0;
+    uint32_t offset = 0;
+    uint32_t sector = 0;
+
+    (void)utrd;
+    address = le64_at(prdt, SDM845_UFS_PRDT_ADDR);
+    bytes = le32_at(prdt, SDM845_UFS_PRDT_SIZE) + 1u;
+    lba = be32_at(ucd, SDM845_UFS_UPIU_CDB_OFFSET + SDM845_UFS_CDB_READ10_LBA);
+
+    for (offset = 0; offset < bytes; offset++) {
+        sector = offset / SDM845_UFS_SECTOR_SIZE;
+        if (address + offset < DATA_BASE || address + offset >= DATA_BASE + DATA_BYTES) {
+            break;
+        }
+        fake->data[(uint32_t)(address + offset - DATA_BASE)] = data_byte_for(lba, sector, offset);
+    }
+    /* Residual transfer count, big endian, right after the response header. */
+    response[SDM845_UFS_RESPONSE_RESIDUAL_OFFSET + 0u] = (uint8_t)((residual >> 24) & 0xFFu);
+    response[SDM845_UFS_RESPONSE_RESIDUAL_OFFSET + 1u] = (uint8_t)((residual >> 16) & 0xFFu);
+    response[SDM845_UFS_RESPONSE_RESIDUAL_OFFSET + 2u] = (uint8_t)((residual >> 8) & 0xFFu);
+    response[SDM845_UFS_RESPONSE_RESIDUAL_OFFSET + 3u] = (uint8_t)(residual & 0xFFu);
+    /* A data transfer is answered with RESPONSE, not with the NOP's NOP_IN; the
+     * test can still ask for a reject by setting the transaction itself. */
+    if (fake->response_transaction == SDM845_UFS_UPIU_TRANSACTION_NOP_IN) {
+        response[0] = SDM845_UFS_UPIU_TRANSACTION_RESPONSE;
+    }
+}
+
 static void complete_nop(Fake *fake, uint32_t doorbell)
 {
     uint32_t slot = 0u;
@@ -163,6 +239,10 @@ static void complete_nop(Fake *fake, uint32_t doorbell)
         response[6] = (uint8_t)fake->response_code;
         response[7] = (uint8_t)fake->response_status;
         fake->is |= SDM845_UFS_IS_UTP_TRANSFER_COMPLETE;
+        if (((((const uint8_t *)utrd)[SDM845_UFS_UTRD_CONTROL] >> 1) & 0x3u) ==
+            SDM845_UFS_DIR_DEVICE_TO_HOST) {
+            fill_read_data(fake, slot, (const uint8_t *)utrd);
+        }
     }
 }
 
@@ -247,7 +327,7 @@ static int fake_write_bytes(void *cookie, uint32_t address, const uint8_t *bytes
         memcpy((uint8_t *)fake->ucd + (address - UCD_BASE), bytes, length);
         return 0;
     }
-    return -1;
+    return -1; /* the data window is the controller's to write, not the host's */
 }
 
 static int fake_read_bytes(void *cookie, uint32_t address, uint8_t *bytes, uint32_t length)
@@ -262,6 +342,10 @@ static int fake_read_bytes(void *cookie, uint32_t address, uint8_t *bytes, uint3
     }
     if (address >= UCD_BASE && address + length <= UCD_BASE + UCD_WORDS * 4u) {
         memcpy(bytes, (uint8_t *)fake->ucd + (address - UCD_BASE), length);
+        return 0;
+    }
+    if (address >= DATA_BASE && address + length <= DATA_BASE + DATA_BYTES) {
+        memcpy(bytes, fake->data + (address - DATA_BASE), length);
         return 0;
     }
     return -1;
@@ -776,6 +860,166 @@ static void case_refusals(Fake *fake)
     CHECK_EQ(fake->write_count, 0u);
 }
 
+static void case_read_geometry(Fake *fake)
+{
+    (void)fake;
+    printf("read geometry\n");
+    CHECK_EQ(SDM845_UFS_UPIU_TRANSACTION_COMMAND, 0x01u);
+    CHECK_EQ(SDM845_UFS_UPIU_TRANSACTION_RESPONSE, 0x21u);
+    CHECK_EQ(SDM845_UFS_UPIU_FLAGS_READ, 0x40u);
+    CHECK_EQ(SDM845_UFS_UPIU_CMD_SET_TYPE_SCSI, 0x0u);
+    CHECK_EQ(SDM845_UFS_UPIU_CMD_LENGTH, 12u);
+    CHECK_EQ(SDM845_UFS_UPIU_CDB_OFFSET, 16u);
+    CHECK_EQ(SDM845_UFS_CDB_READ10, 0x28u);
+    CHECK_EQ(SDM845_UFS_CDB_READ10_LBA, 2u);
+    CHECK_EQ(SDM845_UFS_CDB_READ10_LENGTH, 7u);
+    CHECK_EQ(SDM845_UFS_SECTOR_SIZE, 512u);
+    CHECK_EQ(SDM845_UFS_MAX_READ_SECTORS, 128u);
+    CHECK_EQ(SDM845_UFS_PRDT_ENTRY_SIZE, 16u);
+    CHECK_EQ(SDM845_UFS_PRDT_ADDR, 0u);
+    CHECK_EQ(SDM845_UFS_PRDT_SIZE, 12u);
+    CHECK_EQ(SDM845_UFS_PRDT_OFFSET_DWORDS, 256u);
+    CHECK_EQ(SDM845_UFS_RESPONSE_OFFSET_DWORDS, 128u);
+    CHECK_EQ(SDM845_UFS_RESPONSE_LENGTH_DWORDS, 128u);
+    CHECK_EQ(SDM845_UFS_RESPONSE_RESIDUAL_OFFSET, 12u);
+    CHECK_EQ(SDM845_UFS_UTRD_CONTROL_READ, 0x14u);
+    CHECK_EQ(SDM845_UFS_UTRD_CONTROL_READ,
+             (SDM845_UFS_DIR_DEVICE_TO_HOST << 1) | (SDM845_UFS_CMD_TYPE_UFS << 4));
+}
+
+static void case_read_transfer(Fake *fake)
+{
+    Sdm845UfsConfig config;
+    Sdm845UfsResult result;
+    uint8_t utrd[SDM845_UFS_UTRD_SIZE];
+    uint8_t upiu[SDM845_UFS_UPIU_REQUEST_SIZE];
+    uint8_t prdt[SDM845_UFS_PRDT_ENTRY_SIZE];
+    uint32_t index;
+    uint32_t mismatch = 0u;
+
+    fake_reset(fake);
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("read eight sectors\n");
+    CHECK_EQ(Sdm845UfsRead(&config, 0x1234u, 8u, DATA_BASE, &result), Sdm845UfsSuccess);
+    CHECK_EQ(result.ocs, SDM845_UFS_OCS_SUCCESS);
+    CHECK_EQ(result.transaction, SDM845_UFS_UPIU_TRANSACTION_RESPONSE);
+    CHECK_EQ(result.residual, 0u);
+    CHECK_EQ(result.lba, 0x1234u);
+    CHECK_EQ(result.sectors, 8u);
+    CHECK_EQ(result.writes, 2u); /* doorbell and the interrupt clear */
+    CHECK_EQ(result.polls, 1u);
+
+    memcpy(upiu, fake->ucd, SDM845_UFS_UPIU_REQUEST_SIZE);
+    CHECK_EQ(upiu[0], SDM845_UFS_UPIU_TRANSACTION_COMMAND);
+    CHECK_EQ(upiu[1], SDM845_UFS_UPIU_FLAGS_READ);
+    CHECK_EQ(upiu[2], 0u);
+    CHECK_EQ(upiu[3], 0u);
+    CHECK_EQ(upiu[4], 0u);
+    CHECK_EQ(upiu[10], 0u);
+    CHECK_EQ(upiu[11], 0u);
+    CHECK_EQ(be32_at(upiu, SDM845_UFS_UPIU_CMD_LENGTH), 8u * SDM845_UFS_SECTOR_SIZE);
+    CHECK_EQ(upiu[SDM845_UFS_UPIU_CDB_OFFSET], SDM845_UFS_CDB_READ10);
+    CHECK_EQ(be32_at(upiu, SDM845_UFS_UPIU_CDB_OFFSET + SDM845_UFS_CDB_READ10_LBA), 0x1234u);
+    CHECK_EQ(be16_at(upiu, SDM845_UFS_UPIU_CDB_OFFSET + SDM845_UFS_CDB_READ10_LENGTH), 8u);
+    CHECK_EQ(upiu[17], 0u);
+    CHECK_EQ(upiu[25], 0u);
+
+    memcpy(prdt, (const uint8_t *)fake->ucd + SDM845_UFS_UCD_PRDT_OFFSET,
+           SDM845_UFS_PRDT_ENTRY_SIZE);
+    CHECK_EQ(le64_at(prdt, SDM845_UFS_PRDT_ADDR), (uint64_t)DATA_BASE);
+    CHECK_EQ(le32_at(prdt, SDM845_UFS_PRDT_RESERVED), 0u);
+    CHECK_EQ(le32_at(prdt, SDM845_UFS_PRDT_SIZE), 8u * SDM845_UFS_SECTOR_SIZE - 1u);
+
+    memcpy(utrd, fake->utrd, SDM845_UFS_UTRD_SIZE);
+    CHECK_EQ(utrd[SDM845_UFS_UTRD_CONTROL], SDM845_UFS_UTRD_CONTROL_READ);
+    CHECK_EQ(utrd[SDM845_UFS_UTRD_OCS], SDM845_UFS_OCS_SUCCESS);
+    CHECK_EQ(le64_at(utrd, SDM845_UFS_UTRD_DESC_BASE), (uint64_t)UCD_BASE);
+    CHECK_EQ(le16_at(utrd, SDM845_UFS_UTRD_RESPONSE_LENGTH),
+             (uint32_t)SDM845_UFS_RESPONSE_LENGTH_DWORDS);
+    CHECK_EQ(le16_at(utrd, SDM845_UFS_UTRD_RESPONSE_OFFSET),
+             (uint32_t)SDM845_UFS_RESPONSE_OFFSET_DWORDS);
+    CHECK_EQ(le16_at(utrd, SDM845_UFS_UTRD_PRDT_LENGTH), (uint32_t)SDM845_UFS_PRDT_ENTRIES_ONE);
+    CHECK_EQ(le16_at(utrd, SDM845_UFS_UTRD_PRDT_OFFSET),
+             (uint32_t)SDM845_UFS_PRDT_OFFSET_DWORDS);
+
+    for (index = 0; index < 8u * SDM845_UFS_SECTOR_SIZE; index++) {
+        if (fake->data[index] != data_byte_for(0x1234u, index / SDM845_UFS_SECTOR_SIZE, index)) {
+            mismatch++;
+        }
+    }
+    CHECK_EQ(mismatch, 0u);
+    CHECK_EQ(fake->is, 0u);
+}
+
+static void case_read_short_and_failures(Fake *fake)
+{
+    Sdm845UfsConfig config;
+    Sdm845UfsResult result;
+
+    fake_reset(fake);
+    fake->residual = 2u * SDM845_UFS_SECTOR_SIZE;
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("read answered short\n");
+    CHECK_EQ(Sdm845UfsRead(&config, 0u, 8u, DATA_BASE, &result), Sdm845UfsShortTransfer);
+    CHECK_EQ(result.residual, 2u * SDM845_UFS_SECTOR_SIZE);
+
+    fake_reset(fake);
+    fake->ocs = 0x05u;
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("read with a failed status\n");
+    CHECK_EQ(Sdm845UfsRead(&config, 0u, 8u, DATA_BASE, &result), Sdm845UfsTransferFailed);
+    CHECK_EQ(result.ocs, 0x05u);
+
+    fake_reset(fake);
+    fake->response_transaction = 0x3Fu;
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("read answered with a reject\n");
+    CHECK_EQ(Sdm845UfsRead(&config, 0u, 8u, DATA_BASE, &result), Sdm845UfsBadResponse);
+    CHECK_EQ(result.transaction, 0x3Fu);
+
+    fake_reset(fake);
+    fake->response_status = 0x02u; /* CHECK CONDITION */
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("read answered with a check condition\n");
+    CHECK_EQ(Sdm845UfsRead(&config, 0u, 8u, DATA_BASE, &result), Sdm845UfsBadResponse);
+
+    fake_reset(fake);
+    fake->nop_never_completes = 1;
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    config.poll_budget = 2u;
+    printf("read that is never answered\n");
+    CHECK_EQ(Sdm845UfsRead(&config, 0u, 8u, DATA_BASE, &result), Sdm845UfsTimeout);
+    CHECK_EQ(result.polls, 2u);
+}
+
+static void case_read_refusals(Fake *fake)
+{
+    Sdm845UfsConfig config;
+    Sdm845UfsResult result;
+
+    fake_reset(fake);
+    memset(&result, 0, sizeof(result));
+    config = make_config(fake);
+    printf("read refusals\n");
+    CHECK_EQ(Sdm845UfsRead(&config, 0u, 0u, DATA_BASE, &result), Sdm845UfsArgument);
+    CHECK_EQ(Sdm845UfsRead(&config, 0u, SDM845_UFS_MAX_READ_SECTORS + 1u, DATA_BASE, &result),
+             Sdm845UfsArgument);
+    CHECK_EQ(Sdm845UfsRead(&config, 0u, 1u, 0u, &result), Sdm845UfsArgument);
+    CHECK_EQ(Sdm845UfsRead(&config, 0u, 1u, DATA_BASE + 2u, &result), Sdm845UfsArgument);
+    CHECK_EQ(Sdm845UfsRead(&config, 0u, 1u, DATA_BASE, NULL), Sdm845UfsArgument);
+    config = make_config(fake);
+    config.io.write_bytes = NULL;
+    CHECK_EQ(Sdm845UfsRead(&config, 0u, 1u, DATA_BASE, &result), Sdm845UfsArgument);
+    CHECK_EQ(fake->write_count, 0u);
+    CHECK_EQ(fake->doorbell, 0u);
+}
+
 static void case_names(Fake *fake)
 {
     (void)fake;
@@ -788,7 +1032,8 @@ static void case_names(Fake *fake)
     CHECK_EQ(strcmp(Sdm845UfsStatusName(Sdm845UfsTimeout), "timeout"), 0);
     CHECK_EQ(strcmp(Sdm845UfsStatusName(Sdm845UfsArgument), "argument"), 0);
     CHECK_EQ(strcmp(Sdm845UfsStatusName(Sdm845UfsNoDevice), "no-device"), 0);
-    CHECK_EQ(Sdm845UfsStatusCount, 8);
+    CHECK_EQ(strcmp(Sdm845UfsStatusName(Sdm845UfsShortTransfer), "short-transfer"), 0);
+    CHECK_EQ(Sdm845UfsStatusCount, 9);
 }
 
 int main(void)
@@ -815,6 +1060,10 @@ int main(void)
     case_nop_out(&fake);
     case_nop_slot(&fake);
     case_nop_failures(&fake);
+    case_read_geometry(&fake);
+    case_read_transfer(&fake);
+    case_read_short_and_failures(&fake);
+    case_read_refusals(&fake);
     case_refusals(&fake);
     case_names(&fake);
 
@@ -822,7 +1071,7 @@ int main(void)
         printf("sdm845-ufs: %d failure(s)\n", failures);
         return 1;
     }
-    printf("sdm845-ufs: the doorbell sequence, the UIC handshake, the NOP OUT and every refusal "
-           "path around them passed\n");
+    printf("sdm845-ufs: the doorbell sequence, the UIC handshake, the NOP OUT, one READ(10) with "
+           "a zero-based PRDT and every refusal path around them passed\n");
     return 0;
 }

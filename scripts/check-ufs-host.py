@@ -102,6 +102,33 @@ GEOMETRY = {
     "SDM845_UFS_UTRD_OCS": 8,
     "SDM845_UFS_UPIU_TRANSACTION_NOP_OUT": 0x00,
     "SDM845_UFS_UPIU_TRANSACTION_NOP_IN": 0x20,
+    "SDM845_UFS_UPIU_TRANSACTION_COMMAND": 0x01,
+    "SDM845_UFS_UPIU_TRANSACTION_RESPONSE": 0x21,
+    "SDM845_UFS_UPIU_TRANSACTION_REJECT": 0x3F,
+    "SDM845_UFS_UPIU_FLAGS_NONE": 0x00,
+    "SDM845_UFS_UPIU_FLAGS_READ": 0x40,
+    "SDM845_UFS_UPIU_CMD_SET_TYPE_SCSI": 0x0,
+    "SDM845_UFS_UPIU_CMD_LENGTH": 12,
+    "SDM845_UFS_UPIU_CDB_OFFSET": 16,
+    "SDM845_UFS_UPIU_CDB_SIZE": 16,
+    "SDM845_UFS_CDB_READ10": 0x28,
+    "SDM845_UFS_CDB_READ10_LBA": 2,
+    "SDM845_UFS_CDB_READ10_LENGTH": 7,
+    "SDM845_UFS_SECTOR_SIZE": 512,
+    "SDM845_UFS_MAX_READ_SECTORS": 128,
+    "SDM845_UFS_RESPONSE_RESIDUAL_OFFSET": 12,
+    "SDM845_UFS_PRDT_ENTRY_SIZE": 16,
+    "SDM845_UFS_PRDT_ADDR": 0,
+    "SDM845_UFS_PRDT_RESERVED": 8,
+    "SDM845_UFS_PRDT_SIZE": 12,
+    "SDM845_UFS_PRDT_DATA_BYTE_COUNT_MAX": 262144,
+    "SDM845_UFS_PRDT_ENTRIES_ONE": 1,
+    "SDM845_UFS_PRDT_OFFSET_DWORDS": 256,
+    "SDM845_UFS_RESPONSE_OFFSET_DWORDS": 128,
+    "SDM845_UFS_RESPONSE_LENGTH_DWORDS": 128,
+    "SDM845_UFS_DIR_NONE": 0x0,
+    "SDM845_UFS_DIR_DEVICE_TO_HOST": 0x2,
+    "SDM845_UFS_UTRD_CONTROL_READ": 0x14,
     "SDM845_UFS_CMD_TYPE_SCSI": 0x0,
     "SDM845_UFS_CMD_TYPE_UFS": 0x1,
     "SDM845_UFS_OCS_SUCCESS": 0x0,
@@ -149,12 +176,19 @@ def macro_bodies(text: str) -> dict[str, str]:
 
 
 def evaluate(body: str, bodies: dict[str, str], depth: int = 0) -> int | None:
-    """Evaluate a macro body made of integer literals, known macros and ORs."""
+    """Evaluate a macro body made of integer literals, known macros, ORs and shifts."""
     if depth > 8:
         return None
     body = body.strip()
     while body.startswith("(") and body.endswith(")"):
         body = body[1:-1].strip()
+    shift = re.fullmatch(r"(.+?)\s*(>>|<<)\s*(\d+)", body)
+    if shift is not None and "|" not in shift.group(1):
+        left = evaluate(shift.group(1), bodies, depth + 1)
+        if left is None:
+            return None
+        amount = int(shift.group(3), 0)
+        return left >> amount if shift.group(2) == ">>" else left << amount
     total = 0
     for term in body.split("|"):
         term = term.strip().strip("()").strip()
@@ -294,20 +328,62 @@ def check_polls(module: str, problems: list[str]) -> None:
 
 
 def check_nop(module: str, test: str, problems: list[str]) -> None:
-    if "1u << config->slot" not in module:
-        problems.append("Sdm845UfsNopOut does not ring the slot's doorbell bit")
-    if "0x1u | ((SDM845_UFS_CMD_TYPE_UFS & 0xFu) << 4)" not in module:
+    body = function_body(module, "Sdm845UfsNopOut")
+    if body == "":
+        problems.append("the module has no Sdm845UfsNopOut")
+        return
+    ring = function_body(module, "ring_and_wait")
+    if "1u << config->slot" not in ring:
+        problems.append("the ring helper does not ring the slot's doorbell bit")
+    if "ring_and_wait(config, result)" not in body:
+        problems.append("Sdm845UfsNopOut does not submit through the shared ring helper")
+    read = function_body(module, "Sdm845UfsRead")
+    if "ring_and_wait(config, result)" not in read:
+        problems.append("Sdm845UfsRead does not submit through the shared ring helper")
+    if "0x1u | ((SDM845_UFS_CMD_TYPE_UFS & 0xFu) << 4)" not in body:
         problems.append("the request descriptor's control byte is not the UFS storage command type")
     for probe, where in (("SDM845_UFS_UCD_RESPONSE_OFFSET >> 2", "the response UPIU dword offset"),
                          ("SDM845_UFS_UCD_PRDT_OFFSET >> 2", "the PRDT dword offset")):
-        if probe not in module:
+        if probe not in body:
             problems.append(f"the request descriptor does not carry {where}")
-    if "SDM845_UFS_UTRD_DESC_BASE" not in module:
+    if "SDM845_UFS_UTRD_DESC_BASE" not in body:
         problems.append("the request descriptor has no command descriptor address")
-    if "utrd[SDM845_UFS_UTRD_OCS] = SDM845_UFS_OCS_INVALID_COMMAND_STATUS" not in module:
+    if "utrd[SDM845_UFS_UTRD_OCS] = SDM845_UFS_OCS_INVALID_COMMAND_STATUS" not in body:
         problems.append("the request descriptor is not marked invalid before the doorbell")
     if "CHECK_EQ(utrd[SDM845_UFS_UTRD_CONTROL], 0x11u)" not in test:
         problems.append("the test does not pin the control byte the module writes")
+
+
+def check_read(module: str, test: str, problems: list[str]) -> None:
+    body = function_body(module, "Sdm845UfsRead")
+    if body == "":
+        problems.append("the module has no Sdm845UfsRead")
+        return
+    if "SDM845_UFS_PRDT_SIZE, bytes - 1u" not in body:
+        problems.append("the PRDT's data byte count is not zero based, as the spec and "
+                        "ufshcd_sgl_to_prdt() define it")
+    elif "SDM845_UFS_PRDT_SIZE, bytes)" in body:
+        problems.append("the PRDT's data byte count is not zero based, as the spec and "
+                        "ufshcd_sgl_to_prdt() define it")
+    if "(uint16_t)SDM845_UFS_PRDT_ENTRIES_ONE" not in body:
+        problems.append("the request descriptor does not count PRDT entries")
+    if "SDM845_UFS_UTRD_CONTROL_READ" not in body:
+        problems.append("the read's control byte does not say device to host")
+    for refusal in ("sectors == 0u", "SDM845_UFS_MAX_READ_SECTORS", "(data_address & 0x3u)"):
+        if refusal not in body:
+            problems.append(f"the read does not refuse {refusal}")
+    if "response[SDM845_UFS_RESPONSE_RESIDUAL_OFFSET] << 24" not in body:
+        problems.append("the read never reads the residual transfer count")
+    if "Sdm845UfsShortTransfer" not in body:
+        problems.append("the read treats a short transfer as a success")
+    if "Sdm845UfsReadUpiu(" not in body:
+        problems.append("the read does not build its UPIU with Sdm845UfsReadUpiu")
+    if "le32_at(prdt, SDM845_UFS_PRDT_SIZE), 8u * SDM845_UFS_SECTOR_SIZE - 1u" not in test:
+        problems.append("the test does not pin the zero-based PRDT byte count")
+    if "utrd[SDM845_UFS_UTRD_CONTROL], SDM845_UFS_UTRD_CONTROL_READ" not in test:
+        problems.append("the test does not pin the read's control byte")
+    if "CHECK_EQ(upiu[SDM845_UFS_UPIU_CDB_OFFSET], SDM845_UFS_CDB_READ10);" not in test:
+        problems.append("the test does not pin the READ(10) opcode it put in the CDB")
 
 
 def node_body(text: str, start: int) -> str:
@@ -360,6 +436,7 @@ def main() -> int:
     check_hce(module, problems)
     check_polls(module, problems)
     check_nop(module, test, problems)
+    check_read(module, test, problems)
     check_link_startup(module, test, problems)
     check_tree(problems)
     check_build(problems)
@@ -374,7 +451,9 @@ def main() -> int:
           f"reads to stop), link startup is one unargumented UIC command retried "
           f"{TIMING['SDM845_UFS_LINK_STARTUP_RETRIES']} times with a fresh HCE and one UECPA "
           f"read, and the NOP OUT rings 1 << slot with a 0x11 control byte and the "
-          f"{UCD_RESPONSE_DWORD}/{UCD_PRDT_DWORD} dword response and PRDT offsets")
+          f"{UCD_RESPONSE_DWORD}/{UCD_PRDT_DWORD} dword response and PRDT offsets, while one "
+          f"READ(10) rings with a 0x14 control byte, a big-endian UPIU and a PRDT whose byte "
+          f"count is the transfer length minus one")
     return 0
 
 

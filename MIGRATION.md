@@ -1284,13 +1284,41 @@ command that fails or times out is retried `DME_LINKSTARTUP_RETRIES` (3) times,
 and each retry starts with a fresh `ufshcd_hba_enable()` — one attempt plus three
 restarts, which is what the host test counts.
 
-`python scripts/check-ufs-host.py` exits 0 with `ok: package/Sdm845Ufs.h's 62
+**One READ(10), and the reason it is worth five hundred lines of test.** A NOP OUT
+proves that a slot, a descriptor and a response header can be written and read
+back; it says nothing about the transfer path, because no bytes move. The read is
+the first request that makes the controller touch memory this payload owns, and
+the two mistakes it can make are silent ones:
+
+- **The PRDT's data byte count is zero based.** `ufshcd_sgl_to_prdt()` writes
+  `cpu_to_le32(len - 1)`, and the spec's comment on the field is "a value of '3'
+  indicates 4 bytes". A driver that writes `len` transfers one byte too many on
+  every descriptor, and the last byte of each transfer lands one past the buffer
+  it was given. The host test therefore pins
+  `le32_at(prdt, SDM845_UFS_PRDT_SIZE) == 8 * SDM845_UFS_SECTOR_SIZE - 1`.
+- **The PRDT length counts entries, the UPIU length counts bytes.**
+  `prd_table_length` is `cpu_to_le16(sg_entries)`; a driver that copies the dword
+  count from the descriptor-offset convention transfers four times the descriptors
+  it built.
+
+The UPIU's own numbers are **big endian** while the descriptor's are little endian,
+which is why the module has `put16_be`/`put32_be` next to `put16`/`put32` and the
+test reads the same bytes back with `be32_at` and `le32_at` respectively. The read
+also carries the CDB, not just the length: `0x28` at `UPIU_CDB_OFFSET`, the LBA
+big-endian at `+2`, the sector count big-endian at `+7`. And the response reports a
+*residual*: a short transfer is a real answer, not an error, so the module returns
+`Sdm845UfsShortTransfer` with `result->residual` set rather than the driver's
+warning-and-continue.
+
+`python scripts/check-ufs-host.py` exits 0 with `ok: package/Sdm845Ufs.h's 89
 register, bit, opcode, geometry and timing constants are the driver's, the module
 derives the slot count as (CAP & 0x1f) + 1, HCE is written only by
 Sdm845UfsStartController (1000 us settle, fifty reads, ten reads to stop), link
 startup is one unargumented UIC command retried 3 times with a fresh HCE and one
 UECPA read, and the NOP OUT rings 1 << slot with a 0x11 control byte and the
-128/256 dword response and PRDT offsets`. Twenty-seven mutations under
+128/256 dword response and PRDT offsets, while one READ(10) rings with a 0x14
+control byte, a big-endian UPIU and a PRDT whose byte count is the transfer length
+minus one`. Thirty-nine mutations under
 `work/tmp/ufs_host_negatives.py` exit 1: a register one word down, the completion
 bit named as the transfer's, a ready mask that forgets the task-manager list, a
 fatal mask that swallows the completion bit, a fatal mask without the device
@@ -1303,13 +1331,19 @@ startup that leaves UECPA uncleared, a retry loop that forgets the timeout, a
 retry that does not restart the controller, a link startup that forgets to report
 a missing device, a test that hard-codes the attempt count, a doorbell that never
 names the slot, a descriptor without the storage command type, a descriptor left
-marked successful, a test that stops pinning the control byte, the interrupt moved
-one line, the controller's own SMMU stream removed, and a source the board archive
-forgets.
+marked successful, a test that stops pinning the control byte, a PRDT byte count
+that counts rather than excludes, a CDB whose opcode is masked, a request
+descriptor that counts dwords instead of entries, a read whose control byte says
+host to device, a read that accepts a zero-sector transfer, a read with no sector
+ceiling, a read that never checks the address alignment, a read that ignores the
+residual, a read that calls a short transfer a success, a read that builds its
+UPIU with the NOP builder, the test that stops pinning the PRDT byte count, the
+test that stops pinning the read's control byte, the interrupt moved one line, the
+controller's own SMMU stream removed, and a source the board archive forgets.
 
 What the module still cannot do, on purpose or for want of a measurement: it
-uses one slot, submits no data, has no interrupt handler (so it always pays the
-poll budget), checks only the response header and not the sense data, and cannot
+uses one slot, keeps one PRDT entry, has no interrupt handler (so it always pays
+the poll budget), checks only the response header and not the sense data, and cannot
 find a LUN because the device tree has no LUN table — the storage layout is a
 firmware fact, like the RPMh resource address.
 

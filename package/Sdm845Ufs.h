@@ -19,9 +19,12 @@
  *       completion bit, then read back the overall command status and the
  *       response UPIU.
  *
- *   The first request is a NOP OUT, because it needs no LUN, no capability
- *   query and no data segment: if the controller and the link are alive, the
- *   device answers NOP_IN, and if either is not, the status word says which.
+ *   The first requests are a NOP OUT and one READ(10) block transfer, because
+ *   between them they need no LUN discovery and no capability query: if the
+ *   controller and the link are alive, the device answers NOP_IN, and if either
+ *   is not, the status word says which.  The read adds the two things a NOP
+ *   does not exercise: a command UPIU with a big-endian length, a CDB and a
+ *   PRDT entry, and a response whose residual transfer count has to be zero.
  *
  * MEASURED ON THE DEVICE
  *
@@ -39,12 +42,12 @@
  *   - No task management, no MCQ, no crypto stream: the controller's task
  *     request list, the MCQ queues and the ICE keys are left to their own
  *     rounds.
- *   - HCE (REG_CONTROLLER_ENABLE) is NOT written here.  Enabling the host
- *     controller also starts the reference clock's accounting inside the PHY
- *     and the controller will not come back from a UIC error until the link is
- *     reset; that sequencing belongs to whoever owns the clocks, which is
- *     Sdm845Gcc plus the UFS PHY's two gates, not this module.  Init checks the
- *     bits someone else has to have set.
+ *   - HCE (REG_CONTROLLER_ENABLE) is written by exactly one function,
+ *     Sdm845UfsStartController(), and by nothing else in the file: enabling the
+ *     host controller also starts the reference clock's accounting inside the
+ *     PHY and the controller will not come back from a UIC error until the link
+ *     is reset, so the sequencing has one owner instead of five.  Init is the
+ *     step after it and checks the bits it has to have set.
  */
 #ifndef SDM845_UFS_H
 #define SDM845_UFS_H
@@ -121,7 +124,28 @@
 
 /* UPIU transaction codes, from ufs.h's enums. */
 #define SDM845_UFS_UPIU_TRANSACTION_NOP_OUT 0x00u
+#define SDM845_UFS_UPIU_TRANSACTION_COMMAND 0x01u
 #define SDM845_UFS_UPIU_TRANSACTION_NOP_IN 0x20u
+#define SDM845_UFS_UPIU_TRANSACTION_RESPONSE 0x21u
+#define SDM845_UFS_UPIU_TRANSACTION_REJECT 0x3Fu
+
+/* Request flags and command set types, from ufs.h. */
+#define SDM845_UFS_UPIU_FLAGS_NONE 0x00u
+#define SDM845_UFS_UPIU_FLAGS_READ 0x40u
+#define SDM845_UFS_UPIU_CMD_SET_TYPE_SCSI 0x0u
+/* The command UPIU carries a 32-bit big-endian length then the 16-byte CDB. */
+#define SDM845_UFS_UPIU_CMD_LENGTH 12u
+#define SDM845_UFS_UPIU_CDB_OFFSET 16u
+#define SDM845_UFS_UPIU_CDB_SIZE 16u
+/* SCSI READ(10): opcode 0x28, LBA at B-2..5, transfer length in sectors at B-7..8. */
+#define SDM845_UFS_CDB_READ10 0x28u
+#define SDM845_UFS_CDB_READ10_LBA 2u
+#define SDM845_UFS_CDB_READ10_LENGTH 7u
+#define SDM845_UFS_SECTOR_SIZE 512u
+#define SDM845_UFS_MAX_READ_SECTORS 128u /* 64 KiB, a quarter of PRDT_DATA_BYTE_COUNT_MAX */
+
+/* Response UPIU: the status block starts after the 12-byte header. */
+#define SDM845_UFS_RESPONSE_RESIDUAL_OFFSET 12u /* be32, sectors' worth of bytes left */
 
 /* Descriptor geometry, from ufshci.h / ufs.h. */
 #define SDM845_UFS_UPIU_HEADER_SIZE 12u
@@ -131,6 +155,17 @@
 #define SDM845_UFS_UCD_RESPONSE_OFFSET 512u
 #define SDM845_UFS_UCD_PRDT_OFFSET 1024u
 #define SDM845_UFS_UCD_SIZE 2048u
+/* Offsets inside one PRDT entry (struct ufshcd_sg_entry): u64 then two dwords. */
+#define SDM845_UFS_PRDT_ENTRY_SIZE 16u
+#define SDM845_UFS_PRDT_ADDR 0u /* u64, little endian */
+#define SDM845_UFS_PRDT_RESERVED 8u
+#define SDM845_UFS_PRDT_SIZE 12u /* u32, little endian, zero based */
+#define SDM845_UFS_PRDT_DATA_BYTE_COUNT_MAX 262144u /* 256 KiB, the spec's ceiling */
+/* The UTRD stores the PRDT's length in entries and its offset in dwords. */
+#define SDM845_UFS_PRDT_ENTRIES_ONE 1u
+#define SDM845_UFS_PRDT_OFFSET_DWORDS (SDM845_UFS_UCD_PRDT_OFFSET >> 2)
+#define SDM845_UFS_RESPONSE_OFFSET_DWORDS (SDM845_UFS_UCD_RESPONSE_OFFSET >> 2)
+#define SDM845_UFS_RESPONSE_LENGTH_DWORDS 128u /* ALIGNED_UPIU_SIZE >> 2 */
 /* Offsets inside a UTRD (struct utp_transfer_req_desc). */
 #define SDM845_UFS_UTRD_CCI 0u
 #define SDM845_UFS_UTRD_EHS_LENGTH 1u
@@ -144,6 +179,12 @@
 /* Command types (bits 4..7 of the UTRD control byte). */
 #define SDM845_UFS_CMD_TYPE_SCSI 0x0u
 #define SDM845_UFS_CMD_TYPE_UFS 0x1u
+/* Data direction (bits 1..2 of the same byte, ufshci.h's enum utp_data_direction). */
+#define SDM845_UFS_DIR_NONE 0x0u
+#define SDM845_UFS_DIR_DEVICE_TO_HOST 0x2u
+/* interrupt:1 | direction:2 | reserved:1 | type:4 -- the driver's DMA_FROM_DEVICE
+ * command with interrupts left to the caller's poll. */
+#define SDM845_UFS_UTRD_CONTROL_READ 0x14u
 /* OCS values (ufshci.h enum utp_ocs). */
 #define SDM845_UFS_OCS_SUCCESS 0x0u
 #define SDM845_UFS_OCS_INVALID_COMMAND_STATUS 0x0Fu
@@ -156,6 +197,7 @@ typedef enum {
     Sdm845UfsUicFailed,
     Sdm845UfsTransferFailed,
     Sdm845UfsBadResponse,
+    Sdm845UfsShortTransfer, /* OCS and the response code were clean, residual was not */
     Sdm845UfsNoDevice, /* link startup completed but HCS says no device answered */
     Sdm845UfsStatusCount
 } Sdm845UfsStatus;
@@ -190,6 +232,9 @@ typedef struct {
     uint32_t uic_result; /* argument 2's low byte after a UIC command */
     uint32_t ocs;       /* the UTRD's overall command status */
     uint32_t transaction; /* the response UPIU's transaction code */
+    uint32_t lba;       /* the LBA the last read asked for */
+    uint32_t sectors;   /* the sector count the last read asked for */
+    uint32_t residual;  /* the response UPIU's residual transfer count, in bytes */
 } Sdm845UfsResult;
 
 /* Fill a default configuration for the board's controller window. */
@@ -231,6 +276,21 @@ Sdm845UfsStatus Sdm845UfsUicWrite(const Sdm845UfsConfig *config, uint32_t attrib
 
 /* Compose one NOP OUT, submit it on the module's slot, and read the answer. */
 Sdm845UfsStatus Sdm845UfsNopOut(const Sdm845UfsConfig *config, Sdm845UfsResult *result);
+
+/* Read sectors into descriptor memory: one COMMAND UPIU carrying READ(10), one
+ * PRDT entry, the same slot and doorbell as the NOP.  data_address is the
+ * buffer the controller writes into (u64 for the descriptor's two dwords); the
+ * PRDT's data byte count is zero based, which is why a 512-byte transfer stores
+ * 511.  The response must be RESPONSE with code 0 and status 0, and the residual
+ * count must be zero: the driver only warns on a short transfer, this one
+ * reports it. */
+Sdm845UfsStatus Sdm845UfsRead(const Sdm845UfsConfig *config, uint32_t lba, uint32_t sectors,
+                              uint64_t data_address, Sdm845UfsResult *result);
+
+/* Fill a 32-byte request UPIU with a COMMAND carrying READ(10) for this LBA and
+ * sector count.  Exposed for the same reason as Sdm845UfsNopUpiu. */
+void Sdm845UfsReadUpiu(uint8_t upiu[SDM845_UFS_UPIU_REQUEST_SIZE], uint32_t task_tag,
+                       uint32_t lba, uint32_t sectors);
 
 /* Fill a 32-byte request UPIU with a NOP OUT carrying this task tag.  Exposed
  * because the test pins its bytes and a later submit path will reuse it. */

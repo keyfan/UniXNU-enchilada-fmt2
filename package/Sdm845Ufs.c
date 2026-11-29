@@ -377,6 +377,21 @@ Sdm845UfsStatus Sdm845UfsUicWrite(const Sdm845UfsConfig *config, uint32_t attrib
                                SDM845_UFS_UIC_ARG_ATTR_TYPE(attr_set), value, result);
 }
 
+/* The UPIU's own fields are big endian, unlike the descriptor's. */
+static void put16_be(uint8_t *bytes, uint32_t offset, uint16_t value)
+{
+    bytes[offset] = (uint8_t)((value >> 8) & 0xFFu);
+    bytes[offset + 1u] = (uint8_t)(value & 0xFFu);
+}
+
+static void put32_be(uint8_t *bytes, uint32_t offset, uint32_t value)
+{
+    bytes[offset] = (uint8_t)((value >> 24) & 0xFFu);
+    bytes[offset + 1u] = (uint8_t)((value >> 16) & 0xFFu);
+    bytes[offset + 2u] = (uint8_t)((value >> 8) & 0xFFu);
+    bytes[offset + 3u] = (uint8_t)(value & 0xFFu);
+}
+
 void Sdm845UfsNopUpiu(uint8_t upiu[SDM845_UFS_UPIU_REQUEST_SIZE], uint32_t task_tag)
 {
     uint32_t index;
@@ -386,6 +401,30 @@ void Sdm845UfsNopUpiu(uint8_t upiu[SDM845_UFS_UPIU_REQUEST_SIZE], uint32_t task_
     }
     upiu[0] = SDM845_UFS_UPIU_TRANSACTION_NOP_OUT;
     upiu[3] = (uint8_t)(task_tag & 0xFFu);
+}
+
+void Sdm845UfsReadUpiu(uint8_t upiu[SDM845_UFS_UPIU_REQUEST_SIZE], uint32_t task_tag,
+                       uint32_t lba, uint32_t sectors)
+{
+    uint32_t index;
+    uint32_t bytes = sectors * SDM845_UFS_SECTOR_SIZE;
+
+    /* ufshcd_prepare_utp_scsi_cmd_upiu() zeroes the header, sets LUN 0, task tag,
+     * command set type SCSI, and puts the transfer length in the command slot as
+     * a big-endian dword.  data_segment_length stays zero for a command UPIU. */
+    for (index = 0; index < SDM845_UFS_UPIU_REQUEST_SIZE; index++) {
+        upiu[index] = 0u;
+    }
+    upiu[0] = SDM845_UFS_UPIU_TRANSACTION_COMMAND;
+    upiu[1] = SDM845_UFS_UPIU_FLAGS_READ;
+    upiu[2] = 0u; /* LUN: the boot LUN is discovered, not assumed */
+    upiu[3] = (uint8_t)(task_tag & 0xFFu);
+    upiu[4] = SDM845_UFS_UPIU_CMD_SET_TYPE_SCSI;
+    put32_be(upiu, SDM845_UFS_UPIU_CMD_LENGTH, bytes);
+    upiu[SDM845_UFS_UPIU_CDB_OFFSET] = SDM845_UFS_CDB_READ10;
+    put32_be(upiu, SDM845_UFS_UPIU_CDB_OFFSET + SDM845_UFS_CDB_READ10_LBA, lba);
+    put16_be(upiu, SDM845_UFS_UPIU_CDB_OFFSET + SDM845_UFS_CDB_READ10_LENGTH,
+             (uint16_t)(sectors & 0xFFFFu));
 }
 
 /* Little-endian field writers, because the descriptor memory is a byte window. */
@@ -409,6 +448,32 @@ static void put64(uint8_t *bytes, uint32_t offset, uint32_t low, uint32_t high)
     put32(bytes, offset + 4u, high);
 }
 
+/* The doorbell half of a transfer: ring this slot, wait for the completion bit,
+ * refuse to read a status word a fatal bit poisoned, then clear it.  Shared by
+ * the NOP and the read so the two paths cannot drift apart. */
+static Sdm845UfsStatus ring_and_wait(const Sdm845UfsConfig *config, Sdm845UfsResult *result)
+{
+    uint32_t interrupt = 0;
+    Sdm845UfsStatus status;
+
+    status = io_write(config, SDM845_UFS_REG_UTRL_DOORBELL, 1u << config->slot, result);
+    if (status != Sdm845UfsSuccess) {
+        return status;
+    }
+    status = poll_register(config, SDM845_UFS_REG_INTERRUPT_STATUS,
+                           SDM845_UFS_IS_UTP_TRANSFER_COMPLETE | SDM845_UFS_IS_FATAL_MASK,
+                           SDM845_UFS_IS_UTP_TRANSFER_COMPLETE, Sdm845UfsTimeout, result, &interrupt);
+    if (status != Sdm845UfsSuccess) {
+        return status;
+    }
+    if ((interrupt & SDM845_UFS_IS_FATAL_MASK) != 0u) {
+        (void)io_write(config, SDM845_UFS_REG_INTERRUPT_STATUS, interrupt, result);
+        return Sdm845UfsTransferFailed;
+    }
+    return io_write(config, SDM845_UFS_REG_INTERRUPT_STATUS, SDM845_UFS_IS_UTP_TRANSFER_COMPLETE,
+                    result);
+}
+
 Sdm845UfsStatus Sdm845UfsNopOut(const Sdm845UfsConfig *config, Sdm845UfsResult *result)
 {
     uint8_t upiu[SDM845_UFS_UPIU_REQUEST_SIZE];
@@ -416,7 +481,6 @@ Sdm845UfsStatus Sdm845UfsNopOut(const Sdm845UfsConfig *config, Sdm845UfsResult *
     uint8_t response[SDM845_UFS_UPIU_HEADER_SIZE];
     uint32_t ucd = 0;
     uint32_t utrd_address = 0;
-    uint32_t interrupt = 0;
     uint32_t index;
     Sdm845UfsStatus status;
 
@@ -458,23 +522,7 @@ Sdm845UfsStatus Sdm845UfsNopOut(const Sdm845UfsConfig *config, Sdm845UfsResult *
     if (config->io.write_bytes(config->io.cookie, utrd_address, utrd, SDM845_UFS_UTRD_SIZE) != 0) {
         return Sdm845UfsArgument;
     }
-    status = io_write(config, SDM845_UFS_REG_UTRL_DOORBELL, 1u << config->slot, result);
-    if (status != Sdm845UfsSuccess) {
-        return status;
-    }
-
-    status = poll_register(config, SDM845_UFS_REG_INTERRUPT_STATUS,
-                           SDM845_UFS_IS_UTP_TRANSFER_COMPLETE | SDM845_UFS_IS_FATAL_MASK,
-                           SDM845_UFS_IS_UTP_TRANSFER_COMPLETE, Sdm845UfsTimeout, result, &interrupt);
-    if (status != Sdm845UfsSuccess) {
-        return status;
-    }
-    if ((interrupt & SDM845_UFS_IS_FATAL_MASK) != 0u) {
-        (void)io_write(config, SDM845_UFS_REG_INTERRUPT_STATUS, interrupt, result);
-        return Sdm845UfsTransferFailed;
-    }
-    status = io_write(config, SDM845_UFS_REG_INTERRUPT_STATUS, SDM845_UFS_IS_UTP_TRANSFER_COMPLETE,
-                      result);
+    status = ring_and_wait(config, result);
     if (status != Sdm845UfsSuccess) {
         return status;
     }
@@ -499,6 +547,116 @@ Sdm845UfsStatus Sdm845UfsNopOut(const Sdm845UfsConfig *config, Sdm845UfsResult *
     return Sdm845UfsSuccess;
 }
 
+Sdm845UfsStatus Sdm845UfsRead(const Sdm845UfsConfig *config, uint32_t lba, uint32_t sectors,
+                              uint64_t data_address, Sdm845UfsResult *result)
+{
+    uint8_t upiu[SDM845_UFS_UPIU_REQUEST_SIZE];
+    uint8_t utrd[SDM845_UFS_UTRD_SIZE];
+    uint8_t prdt[SDM845_UFS_PRDT_ENTRY_SIZE];
+    uint8_t response[SDM845_UFS_UPIU_HEADER_SIZE + 4u];
+    uint32_t ucd = 0;
+    uint32_t utrd_address = 0;
+    uint32_t index;
+    uint32_t bytes = 0;
+    Sdm845UfsStatus status;
+
+    if (result == NULL || !config_usable(config)) {
+        return Sdm845UfsArgument;
+    }
+    result->ocs = SDM845_UFS_OCS_INVALID_COMMAND_STATUS;
+    result->transaction = 0u;
+    result->residual = 0u;
+    result->lba = lba;
+    result->sectors = sectors;
+
+    if (sectors == 0u || sectors > SDM845_UFS_MAX_READ_SECTORS) {
+        return Sdm845UfsArgument;
+    }
+    if (data_address == 0u || (data_address & 0x3u) != 0u) {
+        return Sdm845UfsArgument; /* the PRDT counts in dwords: a byte-granular base is illegal */
+    }
+    bytes = sectors * SDM845_UFS_SECTOR_SIZE;
+    if (bytes > SDM845_UFS_PRDT_DATA_BYTE_COUNT_MAX) {
+        return Sdm845UfsArgument;
+    }
+
+    ucd = config->ucd_base + config->slot * SDM845_UFS_UCD_SIZE;
+    utrd_address = config->utrd_base + config->slot * SDM845_UFS_UTRD_SIZE;
+
+    Sdm845UfsReadUpiu(upiu, config->slot, lba, sectors);
+    if (config->io.write_bytes(config->io.cookie, ucd + SDM845_UFS_UCD_COMMAND_OFFSET, upiu,
+                               SDM845_UFS_UPIU_REQUEST_SIZE) != 0) {
+        return Sdm845UfsArgument;
+    }
+    for (index = 0; index < SDM845_UFS_UPIU_REQUEST_SIZE; index++) {
+        upiu[index] = 0u;
+    }
+    if (config->io.write_bytes(config->io.cookie, ucd + SDM845_UFS_UCD_RESPONSE_OFFSET, upiu,
+                               SDM845_UFS_UPIU_REQUEST_SIZE) != 0) {
+        return Sdm845UfsArgument;
+    }
+
+    /* One PRDT entry: u64 address, a reserved dword, then the data byte count,
+     * which the spec defines as a zero-based value -- 512 bytes store 511. */
+    for (index = 0; index < SDM845_UFS_PRDT_ENTRY_SIZE; index++) {
+        prdt[index] = 0u;
+    }
+    put64(prdt, SDM845_UFS_PRDT_ADDR, (uint32_t)(data_address & 0xFFFFFFFFu),
+          (uint32_t)(data_address >> 32));
+    put32(prdt, SDM845_UFS_PRDT_SIZE, bytes - 1u);
+    if (config->io.write_bytes(config->io.cookie, ucd + SDM845_UFS_UCD_PRDT_OFFSET, prdt,
+                               SDM845_UFS_PRDT_ENTRY_SIZE) != 0) {
+        return Sdm845UfsArgument;
+    }
+
+    for (index = 0; index < SDM845_UFS_UTRD_SIZE; index++) {
+        utrd[index] = 0u;
+    }
+    /* interrupt = 0 (this module polls), data direction = device to host,
+     * command type = UFS storage. */
+    utrd[SDM845_UFS_UTRD_CONTROL] = (uint8_t)SDM845_UFS_UTRD_CONTROL_READ;
+    utrd[SDM845_UFS_UTRD_OCS] = SDM845_UFS_OCS_INVALID_COMMAND_STATUS;
+    put64(utrd, SDM845_UFS_UTRD_DESC_BASE, ucd, 0u);
+    put16(utrd, SDM845_UFS_UTRD_RESPONSE_LENGTH, (uint16_t)SDM845_UFS_RESPONSE_LENGTH_DWORDS);
+    put16(utrd, SDM845_UFS_UTRD_RESPONSE_OFFSET, (uint16_t)SDM845_UFS_RESPONSE_OFFSET_DWORDS);
+    put16(utrd, SDM845_UFS_UTRD_PRDT_LENGTH, (uint16_t)SDM845_UFS_PRDT_ENTRIES_ONE);
+    put16(utrd, SDM845_UFS_UTRD_PRDT_OFFSET, (uint16_t)SDM845_UFS_PRDT_OFFSET_DWORDS);
+
+    if (config->io.write_bytes(config->io.cookie, utrd_address, utrd, SDM845_UFS_UTRD_SIZE) != 0) {
+        return Sdm845UfsArgument;
+    }
+    status = ring_and_wait(config, result);
+    if (status != Sdm845UfsSuccess) {
+        return status;
+    }
+
+    if (config->io.read_bytes(config->io.cookie, utrd_address, utrd, SDM845_UFS_UTRD_SIZE) != 0) {
+        return Sdm845UfsArgument;
+    }
+    result->ocs = utrd[SDM845_UFS_UTRD_OCS] & 0x0Fu;
+    if (result->ocs != SDM845_UFS_OCS_SUCCESS) {
+        return Sdm845UfsTransferFailed;
+    }
+
+    if (config->io.read_bytes(config->io.cookie, ucd + SDM845_UFS_UCD_RESPONSE_OFFSET, response,
+                               SDM845_UFS_UPIU_HEADER_SIZE + 4u) != 0) {
+        return Sdm845UfsArgument;
+    }
+    result->transaction = response[0];
+    result->residual = ((uint32_t)response[SDM845_UFS_RESPONSE_RESIDUAL_OFFSET] << 24) |
+                       ((uint32_t)response[SDM845_UFS_RESPONSE_RESIDUAL_OFFSET + 1u] << 16) |
+                       ((uint32_t)response[SDM845_UFS_RESPONSE_RESIDUAL_OFFSET + 2u] << 8) |
+                       (uint32_t)response[SDM845_UFS_RESPONSE_RESIDUAL_OFFSET + 3u];
+    if (response[0] != SDM845_UFS_UPIU_TRANSACTION_RESPONSE || response[6] != 0u ||
+        response[7] != 0u) {
+        return Sdm845UfsBadResponse;
+    }
+    if (result->residual != 0u) {
+        return Sdm845UfsShortTransfer;
+    }
+    return Sdm845UfsSuccess;
+}
+
 const char *Sdm845UfsStatusName(Sdm845UfsStatus status)
 {
     switch (status) {
@@ -516,6 +674,8 @@ const char *Sdm845UfsStatusName(Sdm845UfsStatus status)
         return "transfer-failed";
     case Sdm845UfsBadResponse:
         return "bad-response";
+    case Sdm845UfsShortTransfer:
+        return "short-transfer";
     case Sdm845UfsNoDevice:
         return "no-device";
     case Sdm845UfsStatusCount:
