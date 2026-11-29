@@ -50,6 +50,34 @@ jobs:
         with:
           python-version: "3.12"
 
+      # The five board GPU modules are plain C: compile them with the runner's clang and run the
+      # host tests before the network steps, so a source regression fails here and not after a fetch.
+      - name: Build and run the board GPU host tests
+        working-directory: device
+        run: |
+          mkdir -p build/host
+          clang -std=c11 -Wall -Wextra -Werror -I package \
+            package/Sdm845Gcc.c package/test_sdm845gcc.c -o build/host/test_sdm845gcc
+          clang -std=c11 -Wall -Wextra -Werror -I package \
+            package/Sdm845Gpucc.c package/test_sdm845gpucc.c -o build/host/test_sdm845gpucc
+          clang -std=c11 -Wall -Wextra -Werror -I package \
+            package/Sdm845GmuSmmu.c package/test_sdm845gmusmmu.c -o build/host/test_sdm845gmusmmu
+          clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware \
+            package/Sdm845Gmu.c package/test_sdm845gmu.c package/test_sdm845gmu_hfi.c \
+            kits/AdrenoFirmware/AdrenoFirmware.c kits/AdrenoFirmware/AdrenoHfiStartup.c \
+            kits/AdrenoFirmware/AdrenoHfiVotes.c -o build/host/test_sdm845gmu
+          clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware \
+            package/Sdm845GpuBringUp.c package/Sdm845Gcc.c package/Sdm845Gpucc.c \
+            package/Sdm845GmuSmmu.c package/Sdm845Gmu.c package/test_sdm845gpubringup.c \
+            package/test_sdm845gmu_hfi.c kits/AdrenoFirmware/AdrenoFirmware.c \
+            kits/AdrenoFirmware/AdrenoHfiStartup.c kits/AdrenoFirmware/AdrenoHfiVotes.c \
+            -o build/host/test_sdm845gpubringup
+          for test in test_sdm845gcc test_sdm845gpucc test_sdm845gmusmmu test_sdm845gmu \
+                      test_sdm845gpubringup; do
+            echo "== $test"
+            ./build/host/$test
+          done
+
       - name: Resolve feeds, components and patches
         working-directory: device
         run: |

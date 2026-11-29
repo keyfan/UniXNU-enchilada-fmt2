@@ -143,8 +143,12 @@ The assembler hard-links every module into the tree with `os.symlink`, and this
 Windows account has no `SeCreateSymbolicLinkPrivilege`. WSL is not installed on
 this host, so `tree`/`build` can only be exercised on the Linux CI runner. The
 workflow in `.github/workflows/format2.yml` does exactly that (status →
-defconfig → fetch → tree → porting-record check); it needs the fork and the SoC
-layer published under the two repository names it names.
+defconfig → fetch → tree → porting-record check), and before the network steps it
+compiles the five board GPU modules with the runner's clang and runs their host
+tests (`test_sdm845gcc`, `test_sdm845gpucc`, `test_sdm845gmusmmu`,
+`test_sdm845gmu`, `test_sdm845gpubringup`), so a source regression fails before a
+fetch can mask it. The workflow needs the fork and the SoC layer published under
+the two repository names it names.
 
 ## Why this order
 
