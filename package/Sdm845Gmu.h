@@ -12,8 +12,10 @@
  *   - the RSC sequencer microcode is the a630 image (0xa7a506a0 ... 0x0020e8a8) instead of the a650 image;
  *   - the caller passes the SDM845 windows: GMU core 0x0506a000+0x30000 (RSCC at +0x23000), PDC 0x0b280000+0x10000.
  * No clock, power, SMMU or GX action happens here: the caller has CX on, the GMU clocks running and the GMU's own
- * SMMU context mapping the four memory regions. Host-tested upstream by A650GmuTests.c; the SDM845 build is not
- * host-tested yet -- see SDM845-GMU-PORT.md for the checklist. */
+ * SMMU context mapping the four memory regions. Host-tested by package/test_sdm845gmu.c (phases 1-8, ten refusal, fault,
+ * timeout and mismatch controls; the HFI transport is a documented host double in package/test_sdm845gmu_hfi.c because
+ * AdrenoHfi.c needs little-endian AArch64); the upstream A650GmuTests.c covers the pipa port. See SDM845-GMU-PORT.md for
+ * the bring-up checklist. */
 #ifndef SDM845_GMU_H
 #define SDM845_GMU_H
 #include "AdrenoHfiStartup.h"
@@ -45,8 +47,8 @@ typedef struct {
 typedef struct {volatile uint32_t *cpu; size_t bytes; uint64_t iova;} Sdm845GmuMemory;
 typedef struct {
     uint32_t chip_id;
-    const uint8_t *firmware; size_t firmware_bytes;   /* a650_gmu.bin */
-    Sdm845GmuMemory icache, dummy, log, hfi;            /* a6xx_gmu_init for the a650: 0x4000, 0x60000000, then any */
+    const uint8_t *firmware; size_t firmware_bytes;   /* a630_gmu.bin */
+    Sdm845GmuMemory icache, dummy, log, hfi;            /* a6xx_gmu_init: icache at 0x4000, dummy page at 0x60000000 */
     unsigned poll_budget;                              /* polls of 100 us, each poll also stopped at 10 ms */
 } Sdm845GmuConfig;
 typedef struct {
@@ -83,7 +85,7 @@ Sdm845GmuStatus Sdm845GmuColdStart(Sdm845GmuDevice *, const Sdm845GmuConfig *, c
  * a6xx_hfi_set_freq sends GX_BW_PERF_VOTE {ack_type 1 (blocking), perf_index, bandwidth 0}; hw_init's
  * a6xx_gmu_set_oob(GMU_OOB_GPU_SET) sets HOST2GMU bit 30 and waits for GMU2HOST bit 31 (100 us apart, 10 ms), then clears it.
  * GX is on when SPTPRAC_PWR_CLK_STATUS shows neither GX_HM_GDSC_POWER_OFF (bit 6) nor GX_HM_CLK_OFF (bit 7)
- * (a6xx_gmu_gx_is_on). perf_index 1..7 picks the GPU level of Sdm845GmuBuildStartup's table (305 to 670 MHz). */
+ * (a6xx_gmu_gx_is_on). perf_index 1..7 picks the GPU level of Sdm845GmuBuildStartup's table (257 to 710 MHz). */
 typedef struct {
     uint32_t vote_status, vote_error, oob_polls, oob_info, gx_before, gx_after;
     uint32_t gx_on;
@@ -91,12 +93,13 @@ typedef struct {
 /* Nonzero: the bandwidth table gets a top DDR level and GX power votes it (Sdm845Gmu.c). Set before Sdm845GmuBuildStartup. */
 extern unsigned Sdm845GmuDdrVote;
 Sdm845GmuStatus Sdm845GmuPowerGx(Sdm845GmuDevice *, unsigned perf_index, Sdm845GmuGxResult *);
-/* A frequency change with GX already up: the DCVS registers and GMU_OOB_DCVS_SET, as Linux's legacy a6xx path does. */
+/* A frequency change with GX already up: sends only HFI_H2F_MSG_GX_BW_PERF_VOTE {ack_type 1 (blocking), perf_index,
+ * bandwidth}, as Linux's a6xx_hfi_set_freq does; the OOB handshake is PowerGx's (GMU_OOB_GPU_SET). */
 Sdm845GmuStatus Sdm845GmuSetFreq(Sdm845GmuDevice *, unsigned perf_index, Sdm845GmuGxResult *);
-/* The HFI tables for pipa: the GPU levels of the DTS gpu-opp-table_v2 (305 to 670 MHz, RPMh levels 64 to 320) and the GMU's
- * 200 MHz at MIN_SVS (48), each with an off entry, voted from the command DB's gfx/mx and cx/mx level lists (16-bit words);
- * the bandwidth table is a650_build_bw_table's single "off" level, with the BCM addresses from the command DB instead of
- * Linux's constants (they agree for MC0, SH0 and ACV; CN0 is 0x50074 on this tablet, where Linux writes 0x500a4). */
+/* The HFI tables for enchilada: the GPU levels of sdm845.dtsi's gpu_opp_table (257 to 710 MHz, RPMh levels 64 to 416) and
+ * the GMU's 200 MHz at MIN_SVS (48), each with an off entry, voted from the command DB's gfx/mx and cx/mx level lists
+ * (16-bit words); the bandwidth table is a650_build_bw_table's off level, with the BCM addresses from the command DB
+ * instead of Linux's constants (they agree for MC0, SH0 and ACV), plus the top DDR level when Sdm845GmuDdrVote is set. */
 AdrenoHfiStartupStatus Sdm845GmuBuildStartup(const uint8_t *gfx, size_t gfx_bytes, const uint8_t *mx, size_t mx_bytes,
     const uint8_t *cx, size_t cx_bytes, uint32_t mc0, uint32_t sh0, uint32_t acv, uint32_t cn0, AdrenoHfiStartupConfig *out);
 #ifdef __cplusplus

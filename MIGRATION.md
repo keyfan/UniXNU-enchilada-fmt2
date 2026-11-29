@@ -59,7 +59,7 @@ images until this path resolves and builds.
    programs `gmu_clk_src` to 200 MHz (CFG `0x0602` off `GPLL0_OUT_MAIN_DIV`, the
    rate Linux's `a6xx_gmu_resume` picks; the 220 MHz / `hub_clk_src` figures in
    the earlier draft of this list were SM8550 ShengGmu numbers). What remains is
-   a host test for `Sdm845Gmu.c` and the first device boot.
+   the first device boot (and the Linux CI tree build).
 5. **Host.** `unixnu` and the packaging path need macOS or glibc Linux.
    Windows can only run `scripts/porting-record.py check`; the build must be
    verified on the Linux CI runner.
@@ -169,9 +169,27 @@ boot registers, `GMU_RPMH_CTRL |= 0x00000f11`, the DTCM version gate, the
 It compiles clean against the vendored `kits/AdrenoFirmware` headers
 (`clang -fsyntax-only -std=c11`) and already carries the GPU and GMU OPP tables.
 `package/SDM845-GMU-PORT.md` records every difference; of the items it listed,
-the GPUCC clock tree (`Sdm845Gpucc.c`) and the GMU SMMU context
-(`Sdm845GmuSmmu.c`) are now implemented and host-tested, leaving a host test in
-the style of the kit's `test_gmu.c` and the first device boot.
+the GPUCC clock tree (`Sdm845Gpucc.c`), the GMU SMMU context
+(`Sdm845GmuSmmu.c`) and the `Sdm845Gmu.c` host test are now implemented and
+verified on this host, leaving the first device boot and the Linux CI tree build.
+
+## GMU load-and-start host test
+
+`package/test_sdm845gmu.c` drives `Sdm845GmuLoadAndStartHfi` through phases 1-8
+against a fake GMU core, RSCC and PDC register file, with the real
+`AdrenoFirmware` planner over a synthetic three-record image: the held-in-reset /
+RSC-idle / stale-HFI refusals, the a630 RSC microcode, the PDC start and enable,
+the firmware copy through the GMU's ITCM/DTCM registers and the CPU's icache and
+dummy pages with every word read back, the twelve boot registers and the RPMh
+vote, the DTCM version gate in both directions, the `SYSRESET` pulse, and the
+`HFI_CTRL_INIT` ready poll. Ten controls cover a CM3 fault on `HFI_CTRL_INIT`
+(the round-332 observation), a firmware-ready timeout, a copy mismatch, an
+injected write failure, the three phase-1 refusals and the argument checks; every
+failure must poison the device and leave the GMU verified in reset.
+`package/test_sdm845gmu_hfi.c` is a documented host double for the HFI transport
+because `AdrenoHfi.c` only compiles for little-endian AArch64; the full cold
+start and its seven startup messages remain the kit's `test_hfi.c` and
+`test_startup.c`. Both tests build with LLVM-MinGW clang 23.1.4 and pass.
 
 ## GPUCC bring-up
 

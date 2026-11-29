@@ -54,7 +54,9 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
 
 ## Still missing before a device boot
 
-- [ ] SDM845 OPP tables (GPU and GMU) in `Sdm845GmuBuildStartup`.
+- [x] SDM845 OPP tables (GPU and GMU) in `Sdm845GmuBuildStartup` (257…710 MHz, RPMh levels 64…416;
+      the GMU row is 200 MHz / 48). The host test does not build the tables; the kit's `test_startup.c`
+      is the authority for the wire format.
 - [x] The GPUCC clock tree — `Sdm845Gpucc.c` programs `gmu_clk_src` to 200 MHz through the upstream
       shared-RCG sequence and can bring PLL1 up for the 500 MHz row; both paths are host-tested.
       The one assumption it cannot verify from GPUCC is that GPLL0 (and `gpll0_out_even`) is running;
@@ -65,7 +67,18 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       regions still come from the caller. Format-1 findings that carry over: `S2CR0.TYPE` must be 0
       (translation), `CBAR` type 1 (S1 translate / S2 bypass), `CB_SCTLR.M` set, `TCR.EAE` optional;
       any configuration that lets the CM3 read the table through a *bypass* dies.
-- [ ] A host test in the style of `kits/AdrenoFirmware/test_gmu.c` for `Sdm845Gmu.c`.
+- [x] The `Sdm845Gmu.c` host test — `package/test_sdm845gmu.c` drives `Sdm845GmuLoadAndStartHfi` through
+      phases 1-8 against a fake GMU/RSCC/PDC register file: the held-in-reset/MSC-idle/stale-HFI checks,
+      the a630 RSC microcode, the PDC start and enable, the firmware copy and its read-back, the twelve
+      boot registers and the RPMh vote, both firmware-version gates, the HFI ready poll, and ten
+      controls (three refusals, a CM3 fault on `HFI_CTRL_INIT`, a firmware timeout, a copy mismatch,
+      an injected write failure, and the argument checks). The transport is a documented host double
+      in `package/test_sdm845gmu_hfi.c` because `AdrenoHfi.c` is little-endian AArch64 only; the full
+      cold start and its seven HFI messages stay with the kit's `test_hfi.c` and `test_startup.c`.
+      Build and run:
+      `clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware package/test_sdm845gmu.c
+      package/Sdm845Gmu.c package/test_sdm845gmu_hfi.c kits/AdrenoFirmware/AdrenoFirmware.c
+      kits/AdrenoFirmware/AdrenoHfiStartup.c kits/AdrenoFirmware/AdrenoHfiVotes.c -o test_sdm845gmu`.
 - [ ] Build the tree on Linux CI (`unixnu tree` cannot run on this Windows host — `os.symlink`).
 
 ## Why this file exists
