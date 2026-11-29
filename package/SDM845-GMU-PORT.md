@@ -204,6 +204,12 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       4/3/14/10 messages and no CM3/AO fault; then the first `PowerGx`, which is the only caller of the
       legacy 16/24 pair. `work/tmp/gpupath_negatives.py` breaks each stage in turn and requires the
       composition to fail on the expected check.
+- [x] The display join, in one call
+      `Sdm845DisplayBringUp` walks DISPCC, the PHY/PLL pair, the pins and the on list in the only
+      workable order and reports the stage that stopped; `Sdm845DisplayShutDown` is its mirror and
+      leaves the display clocks alone on purpose.  `package/test_sdm845displaybringup.c` pins the
+      chain end to end against four fakes, checks the first-touch order, the six refusals and each
+      stage's stop.
 - [ ] Build the tree and the payload on Linux CI (the local Windows host has no dtc, no XNU build
       records and no Linux toolchain; `unixnu tree` itself now runs here through the junction fallback).
 

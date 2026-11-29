@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Build the board GPU and display objects (SDM845 GCC votes, GPUCC, DISPCC, the panel power sequence, the DSI link, the DSI command transport, the GMU firmware image, GMU SMMU, GMU, the board spans, the window binder, the window adapters, the order, the board entry) into one archive.
+"""Build the board GPU and display objects (SDM845 GCC votes, GPUCC, DISPCC, the panel power sequence, the DSI link, the DSI command transport, the display order, the GMU firmware image, GMU SMMU, GMU, the board spans, the window binder, the window adapters, the order, the board entry) into one archive.
 
-The fifteen board sources are plain C and call the pinned kits/AdrenoFirmware HFI transport. Those kit
+The sixteen board sources are plain C and call the pinned kits/AdrenoFirmware HFI transport. Those kit
 objects are deliberately NOT compiled here: component:Adreno650 (scripts/build-adreno650.py) already
 compiles AdrenoFirmware.c, AdrenoHfi.c, AdrenoHfiStartup.c and AdrenoHfiVotes.c into
 build/adreno740/libAdreno740.a, and both archives are force-loaded into the kernel, so a second copy
@@ -41,6 +41,7 @@ SOURCES = [
     (ROOT / 'package/Sdm845PanelPower.c', OUT / 'Sdm845PanelPower.o'),
     (ROOT / 'package/Sdm845DsiLink.c', OUT / 'Sdm845DsiLink.o'),
     (ROOT / 'package/Sdm845DsiPanel.c', OUT / 'Sdm845DsiPanel.o'),
+    (ROOT / 'package/Sdm845DisplayBringUp.c', OUT / 'Sdm845DisplayBringUp.o'),
     (OUT / 'Sdm845GmuFirmware.c', OUT / 'Sdm845GmuFirmware.o'),
     (ROOT / 'package/Sdm845Gmu.c', OUT / 'Sdm845Gmu.o'),
     (ROOT / 'package/Sdm845GmuSmmu.c', OUT / 'Sdm845GmuSmmu.o'),

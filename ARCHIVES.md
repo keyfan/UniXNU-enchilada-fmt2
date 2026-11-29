@@ -51,7 +51,8 @@ and must be adapted to the format 2 tree layout; "drop" means the step is gone.
    turns the panel on (the single `vddio` rail at 1.85 V, VCI 26, POC 25, reset
    6), and `package/Sdm845DsiPanel.c` sends the panel its 11-command on list and
    2-command off list out of command-mode DMA. The four board modules are
-   host-tested; what a boot still needs is the framebuffer path — the MDP pipes
+   host-tested, individually and again under the one display call
+   (`package/Sdm845DisplayBringUp.c`); what a boot still needs is the framebuffer path — the MDP pipes
    and the DSI host driver around this transport — which is the port row 20
    (`build-enchilada-msm-dsi.py`) and not board code.
 
@@ -88,10 +89,10 @@ when the component is selected, and refuses a `-force_load` token that lost its
 `package/Sdm845PanelPower.c`, `package/Sdm845Gmu.c`,
 `package/Sdm845GmuSmmu.c`, `package/Sdm845GmuBoardConfig.c`,
 `package/Sdm845GmuPlatform.c`, `package/Sdm845GpuWindows.c`,
-`package/Sdm845GpuBringUp.c`, `package/Sdm845GpuProbe.c` and
-`package/Sdm845GpuAttach.c` are board code, not components: they need an archive
+`package/Sdm845GpuBringUp.c`, `package/Sdm845GpuProbe.c`,
+`package/Sdm845GpuAttach.c` and `package/Sdm845DisplayBringUp.c` are board code, not components: they need an archive
 entry of their own, `build-enchilada-gmu.py`, which compiles exactly those
-fourteen handwritten sources plus the generated `Sdm845GmuFirmware.c` — fifteen
+fifteen handwritten sources plus the generated `Sdm845GmuFirmware.c` — sixteen
 objects in all — into
 `build/enchilada-gmu/libEnchiladaGmu.a`. The firmware object is generated from
 `firmware/a630_gmu.bin` at the start of every build, because the cold start copies

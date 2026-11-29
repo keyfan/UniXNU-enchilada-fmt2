@@ -147,6 +147,20 @@ The counts are not decoration: 10 ms after sleep-out, 40 ms after display-off an
 A panel fed the right pixels and no settle time stays black, which is indistinguishable from a dead
 link.
 
+`Sdm845DisplayBringUp.c` / `Sdm845DisplayBringUp.h` are the display side's one entry, the analogue of
+`Sdm845GpuProbe` on the GPU side: they take the eight things a display bring-up needs (the DISPCC I/O
+pair, the DSI PHY I/O, the mode, the panel's I/O and its configuration, the controller I/O, a DMA
+buffer with an address, the on and off byte lists, and a scratch list for the parsed commands), walk
+the four stages in the only order that works, and report which one failed.
+
+The order is not a preference. The PHY step has to run before the PLL step because
+`dsi_10nm_set_usecase` writes `CMN_CLK_CFG1` as a whole register and clears the global-clock bit on
+the way; the panel is only released from reset once its bit clock is running; and the on list is only
+sent once the panel is out of reset. Powering down is the mirror image - the off list first, then the
+pins, then the link - and the display clocks are deliberately left alone on the way down: turning the
+pixel clock off under a lit panel and then bringing it back is a problem this module does not claim to
+solve, so the shutdown says so instead of inventing an order.
+
 `GpuPowerBoard.h` is the Sheng board's power/clock policy header and documents the two hard
 constraints:
 
@@ -245,13 +259,21 @@ Host tests (they build and run on any host, no device needed):
   and no CM3 or AO fault is raised. The cold start deliberately leaves the GX domain off — upstream's
   `a6xx_gmu_fw_start` only votes the boot slumber — so the test then drives the first `PowerGx` and
   watches the headswitch bits come down through the legacy 16/24 pair.
+- `test_sdm845displaybringup.c`: the display composition against four fakes and a first-touch order log
+  - the whole chain runs in one call (`completed == 0xf`, the MDP row at 200 MHz, the pixel clock
+  174,359,040 Hz, the panel at 19 ms with the rail at 1.85 V, two commands with a 10 ms settle, two
+  DMA triggers), the order holds (clocks, then PHY, then pins, then controller), the shutdown walks
+  back out in the mirror order with the 200 ms off settle, six refusals leave the write count at zero,
+  and each of the four stages can stop the walk: a stuck GPLL0 gate, a PHY whose reference generator
+  never reports, a rail that refuses, and a truncated on list.
 
-Build entries: `scripts/build-enchilada-gmu.py` archives these fifteen sources for the kernel link, and
+Build entries: `scripts/build-enchilada-gmu.py` archives these sixteen sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is
 `Sdm845GccEnableGpu` → `Sdm845GpuccBringUp` → `Sdm845GmuSmmu` → `Sdm845GmuColdStart`: the GPLL0 gates
 feed the RCG the GPUCC step programs, and the GMU is only touched once both are live. The display side
-is independent of that order: `Sdm845DispccEnableDisplay`, then `Sdm845DsiLinkEnable`, then
-`Sdm845PanelPowerOn`, then `Sdm845DsiPanelSendCommands` with the on list — the panel needs a live link
+is independent of that order, and `Sdm845DisplayBringUp` is its one call: `Sdm845DispccEnableDisplay`,
+then `Sdm845DsiLinkEnable`, then
+`Sdm845PanelPowerOn`, then the on list — the panel needs a live link
 clock before its reset pulse releases it, and it needs its rail up and its reset released before the
 first DCS write. Powering down is the mirror image: the off list first, then `Sdm845PanelPowerOff`, then
 `Sdm845DsiLinkDisable`.

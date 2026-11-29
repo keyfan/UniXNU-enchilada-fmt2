@@ -177,7 +177,7 @@ the kernel toolchain are not on this host. The workflow in
 `.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
 tree → porting-record check); before that it compares `scripts/package.sh`
 against the upstream template (it must stay byte-identical), before the network
-steps it compiles the sixteen board GPU and display modules with the runner's clang
+steps it compiles the seventeen board GPU and display modules with the runner's clang
 and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gmufirmware`, `test_sdm845gpucc`, `test_sdm845dispcc`,
 `test_sdm845panelpower`, `test_sdm845dsilink`, `test_sdm845dsipanel`,
@@ -908,6 +908,28 @@ queues), any real register or timing, or the driver-side C++ integration. Those 
 a boot. A separate mutation script (`work/tmp/gpupath_negatives.py`) breaks each stage in turn — the
 GPUCC row, the HFI init write, the S2CR index, the GCC gate, the board's legacy flag — and requires the
 composition to fail on the expected line, then restores every file.
+
+## The display composition
+
+The display side had four modules and four host tests, and nothing that ran them together: the
+order lived in prose in `package/README.md` and in the header comments, which is the place a
+kext would have to restate it and the place a mistake would be least visible.
+`Sdm845DisplayBringUp` closes that the same way `Sdm845GpuProbe` closed the GPU side - one
+function, one plan, a stage enum and a completed mask - and
+`package/test_sdm845displaybringup.c` drives it against four fakes with a first-touch order log.
+
+Three things the test pins are worth keeping in mind.  The PHY is touched before the PLL, and the
+reason is in the module that forces it: `dsi_10nm_set_usecase` writes `CMN_CLK_CFG1` whole and
+clears the global-clock bit, so a PLL configured first would have its output switched back off by
+the PHY step.  The panel's 19 ms reset sequence runs only after the link's bit clock is live,
+which is what the order log proves rather than assumes.  And the clock stage's own failure mode is
+reachable: a stuck GPLL0 gate stops the walk inside DISPCC with nothing later touched, which is
+the behaviour a board wants when a rail comes up slowly.
+
+The shutdown is deliberately incomplete: it sends the off list, brings the pins down and
+disables the link, and leaves the display clocks running.  Powering a display clock down under a
+lit panel and then re-enabling it is a sequencing problem this port does not have hardware time
+to settle, so the module says so in a comment instead of guessing.
 
 ## GPUCC bring-up
 
