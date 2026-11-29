@@ -29,7 +29,8 @@ and dumped with work/tmp/fdt_nodes.py):
     /soc/qcom,kgsl-3d0@5000000       interrupts = 0x0 0x12c 0x0
     /soc/qcom,mdss_mdp@ae00000       interrupts = 0x0 0x53 0x0
     /soc/qcom,mdss_dsi_ctrl0@ae94000 interrupts = 0x4 0x0   (parent: mdss_mdp)
-    /soc/qcom,ufshc                  interrupts = 0x0 0x6d 0x0
+    /soc/qcom,ufshc                  interrupts = 0x0 0x109 0x0   (SPI 265)
+    /soc/mailbox@af20000             interrupts = 0x0 0x81 0x0    (SPI 129)
     /soc/qcom,kgsl-iommu             ten lines, 0xe5/0xe7/0x16c..0x173
     apps SMMU                        sixty-five lines, the first 0x41
     /soc/.../synaptics-rmi-ts@20     interrupts = 0x7d 0x2008 (parent: tlmm)
@@ -66,7 +67,10 @@ MEASURED = {
     "gmu": ("intc", (304, 305)),
     "gpu": ("intc", (300,)),
     "mdss": ("intc", (83,)),
-    "ufshc": ("intc", (109,)),
+    # The FDT writes 0x109: that is 265, not 109. 109 is the apps SMMU's
+    # fourteenth context bank, which the shape below passes through.
+    "ufshc": ("intc", (265,)),
+    "disp_rsc": ("intc", (129,)),
     "adreno_smmu": ("intc", (229, 231, 364, 365, 366, 367, 368, 369, 370, 371)),
     "dsi0": ("mdss", (4,)),
 }
@@ -356,8 +360,8 @@ def main(argv=None):
         print(f"ok: {consumers} interrupt consumers pass whole specifiers to their controllers "
               f"({widths} cells), {sum(controllers.values())} controllers declare the count, "
               f"and {measured} measured line(s) match the device's own FDT "
-              f"(gmu 304/305, gpu 300, mdss 83, ufshc 109, adreno_smmu 10 lines, dsi0 -> mdss 4, "
-              f"touch 125 -> tlmm)")
+              f"(gmu 304/305, gpu 300, mdss 83, ufshc 265, disp_rsc 129, "
+              f"adreno_smmu 10 lines, dsi0 -> mdss 4, touch 125 -> tlmm)")
     return 0
 
 

@@ -54,10 +54,12 @@ images until this path resolves and builds.
    `scripts/check-clock-cells.py` holds each number to the binding header it came
    from — see "Clock and power-domain cells". The RSC node is at the board's own
    address (`0x179e0000`, not upstream's `0x179c0000`), measured from the device's
-   mailbox node — see "The RSC is at 0x179e0000, not 0x179c0000". Still missing:
-   the RPMh/PDC driver (the provider is described, nothing programs it), the UFS
-   PHY's two gates are spelled but nothing votes them yet, and the SoC-owned XNU
-   patches.
+   mailbox node — see "The RSC is at 0x179e0000, not 0x179c0000" — and the display
+   subsystem has a second TCS mailbox of its own at `0xaf20000` (SPI 129) — see
+   "The display path has its own RSC". Still missing:
+   the RPMh/PDC driver (the providers are described, nothing programs them), the
+   UFS PHY's two gates are spelled but nothing votes them yet, and the SoC-owned
+   XNU patches.
 2. **Board DTS.** Must be authored from the format 1 ADT facts
    (`enchilada-facts/`, `scripts/make-enchilada-adt.py`) and the live device
    tree. The GPU wiring arrives from the SoC dtsi; the board file now also
@@ -240,7 +242,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: twenty-three checks, `all-checks True`, and a fifteen-step
+Measured on this host: twenty-four checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -480,17 +482,18 @@ takes 2 (`gpio`, `flags`) -- so the same two numbers mean a different number of
 interrupts depending on who reads them.
 
 The measurement came from the device's own FDT again, and `python
-scripts/check-interrupts.py --soc ../UniXNU-sdm845-common` now prints `ok: 9
+scripts/check-interrupts.py --soc ../UniXNU-sdm845-common` now prints `ok: 10
 interrupt consumers pass whole specifiers to their controllers (intc 3, mdss 1,
-tlmm 2 cells), 3 controllers declare the count, and 8 measured line(s) match the
-device's own FDT (gmu 304/305, gpu 300, mdss 83, ufshc 109, adreno_smmu 10 lines,
-dsi0 -> mdss 4, touch 125 -> tlmm)`.  What it pins, all of it read out of
-`/soc/qcom,gmu` (304 `kgsl_hfi_irq`, 305 `kgsl_gmu_irq`), `/soc/qcom,kgsl-3d0@5000000`
-(300), `/soc/qcom,mdss_mdp@ae00000` (83), `/soc/qcom,ufshc` (109),
+tlmm 2 cells), 3 controllers declare the count, and 9 measured line(s) match the
+device's own FDT (gmu 304/305, gpu 300, mdss 83, ufshc 265, disp_rsc 129,
+adreno_smmu 10 lines, dsi0 -> mdss 4, touch 125 -> tlmm)`.  What it pins, all of
+it read out of `/soc/qcom,gmu` (304 `kgsl_hfi_irq`, 305 `kgsl_gmu_irq`),
+`/soc/qcom,kgsl-3d0@5000000` (300), `/soc/qcom,mdss_mdp@ae00000` (83),
+`/soc/qcom,ufshc` (265), `/soc/mailbox@af20000` (129, the display RSC),
 `/soc/qcom,kgsl-iommu` (ten lines: 229, 231, 364-371), the apps SMMU (65 lines
 starting at 65, the first one global) and the touch node (125, off the GPIO bank).
 
-The checker found two things the tree had wrong, both inherited from the vendor
+The checker found three things the tree had wrong, all inherited from the vendor
 overlay that describes the same hardware:
 
 `dsi0` passed **two** cells to a **one**-cell controller.  The vendor DTS itself
@@ -507,6 +510,18 @@ The TLMM bank was not described as an interrupt controller at all: the SoC node 
 interrupt parent is normal on this SoC; the vendor FDT's `/soc/pinctrl@03400000`
 declares both properties, and the two lines were simply missing here.
 
+The UFS controller was on **the wrong line**: the FDT writes `interrupts = <0x0
+0x109 0x0>` under `/soc/ufshc@1d84000`, and `0x109` is hex -- SPI **265**, which is
+what upstream `sdm845.dtsi` spells as `<GIC_SPI 265 IRQ_TYPE_LEVEL_HIGH>`.  This tree
+had been carrying the decimal reading of the same digits, 109, which is a line the
+apps SMMU already reports: its 65-number list is 65, then 96..118, then 181..192,
+then 315..343, so the fourteenth context bank sits exactly on 109.  Two devices
+claiming one SPI would have the UFS controller and an SMMU context bank sharing a
+handler; nothing checked it until the display RSC work made the same digit-reading
+mistake in the checker itself.  `ufshc` now says `<0x0 265 0x4>` with a `[PORT]`
+comment quoting the vendor's `0x109` and noting that the vendor's trigger 0 becomes
+the level-high 4 the upstream binding asks for.
+
 The checker resolves each specifier the way the kernel would: the node's own
 `interrupt-parent` if it has one, otherwise the nearest ancestor that declares one,
 otherwise the GIC (which is the root's `interrupt-parent` in the reference tree).
@@ -514,13 +529,14 @@ It then splits the specifiers by the parent's cell count and applies the GIC's o
 rules to the numbers (`type` 0 or 1, SPI in 32..1020, PPI in 0..15, `flags` one of
 0/1/4/8), requires `interrupt-names` to have one entry per specifier, and requires
 every controller it knows to declare `interrupt-controller` plus its cell count.
-Fifteen mutations under `work/tmp/interrupt_negatives.py` exit 1 and restore the
+Sixteen mutations under `work/tmp/interrupt_negatives.py` exit 1 and restore the
 file byte for byte: the DSI controller back to two cells, its `interrupt-parent`
-removed, each of the six SPI numbers moved by one (GMU, GPU, mdss, UFS, Adreno
-SMMU's first line, apps SMMU's global line), the TLMM losing `#interrupt-cells`,
-the TLMM losing `interrupt-controller`, a PPI index outside 0..15, a specifier
-losing its flags cell, an `interrupt-names` list shorter than its specifier count,
-the touch controller moved to the GIC, and the touch GPIO number moved.
+removed, each of the seven SPI numbers moved by one (GMU, GPU, mdss, UFS, the
+display RSC, Adreno SMMU's first line, apps SMMU's global line), the TLMM losing
+`#interrupt-cells`, the TLMM losing `interrupt-controller`, a PPI index outside
+0..15, a specifier losing its flags cell, an `interrupt-names` list shorter than
+its specifier count, the touch controller moved to the GIC, and the touch GPIO
+number moved.
 
 ## PM8998 rails
 
@@ -561,10 +577,18 @@ container its mailbox client.  Three omissions are recorded in the tree's
 comment: upstream's `vdd-*-supply` parent properties (their SMPS parents have no
 node here, and a phandle to nothing does not compile), `regulator-initial-mode`
 as the raw `RPMH_REGULATOR_MODE_HPM` (4) since there is no `dt-bindings` on
-either include path, and the PMI8998 `lab`/`ibb` rails, because the panel's
-active supply table (`dsi_panel_pwr_supply_no_labibb_2`) asks for `vddio`
-alone.  The DSI PLL's `gdsc-supply` remains the DISPCC MDSS GDSC the SoC node
-already declares; it is a power domain, not a rail.
+either include path, and the PMI8998 `lab`/`ibb` rails.  The last of those is now a
+measured omission rather than an assumption: the bias regulators are not RPMh
+resources at all, they are SPMI register windows --
+`/soc/qcom,spmi@c440000/qcom,pmi8998@3/qpnp-labibb-regulator`
+(`compatible = "qcom,qpnp-labibb-regulator"`) with `qcom,ibb@dc00`
+(`reg = <0xdc00 0x100>`, `regulator-name = "ibb_reg"`, 4600000-6000000 µV) and the
+matching `lab` node, and the vendor tree ships that block with `status = "disabled"`
+because its own panel supply table (`dsi_panel_pwr_supply_no_labibb_2`) never lists
+a bias rail.  The one bias rail RPMh does own -- `/soc/rpmh-regulator-bobb1`,
+`regulator-name = "pmi8998_bob"`, 3312000-3600000 µV -- is consumed by nothing this
+board describes.  The DSI PLL's `gdsc-supply` remains the DISPCC MDSS GDSC the SoC
+node already declares; it is a power domain, not a rail.
 
 `python scripts/check-regulators.py --soc ../UniXNU-sdm845-common` exits 0 and
 prints `ok: 4 PM8998 rails hang off the RSC at 0x179e0000 (TCS 0x179e0d00) in
@@ -602,6 +626,50 @@ the GMU's own RSCC window at `0x506a000+0x23000`, not to RPMh.  The corrected
 base is what the RPMh clock, power-domain and regulator providers this tree now
 describes are addressed by, which is why it belongs to the same change as the
 rails.
+
+### The display path has its own RSC
+
+The display subsystem does not vote through the apps RSC.  It has a second TCS
+driver block of its own, and the FDT describes it as such:
+`/soc/mailbox@af20000` carries `compatible = "qcom,tcs-drv"`,
+`label = "display_rsc"`, `reg = <0x0 0xaf20000 0x0 0x100>, <0x0 0xaf21c00 0x0
+0x3000>` (the same 0x100-byte mailbox plus a TCS block 0x1c00 above it),
+`interrupts = <0x0 0x81 0x0>` (SPI 129), `#mbox-cells = <1>`, `qcom,drv-id = <0>`
+and `qcom,tcs-config = <0 1 1 1 2 0 3 1>`.  The `qcom,sde_rscc@af20000` node next
+to it is the display controller's client end (`compatible = "qcom,sde-rsc"`,
+`mboxes = <&disp_rsc 0>`, `vdd-supply = <&mdss_core_gdsc>`); it also declares two
+vendor QoS windows, `0xaf20000+0x1c44` and `0xaf30000+0x3fd4`, which the vendor
+driver reads through `qcom,sde-rsc-version` and which are **not** described here --
+they are the register block behind the mailbox, and nothing in this tree reads
+them.  The SoC dtsi now has the mailbox node (`disp_rsc: mailbox@af20000`) with a
+`[PORT]` comment recording all of the above, including why the QoS windows are
+left out.
+
+`python scripts/check-display-rsc.py --soc ../UniXNU-sdm845-common` exits 0 and
+prints `ok: the display RSC mailbox at 0xaf20000 (TCS 0xaf21c00+0x3000, SPI 129,
+tcs-config <0 1 1 1 2 0 3 1>) is described once, its two windows overlap no other
+node, 0 mbox consumer(s), 81 SPI number(s) distinct in the two trees, no vendor
+QoS property described`.  It pins the label, the compatible, both windows to the
+byte, the interrupt, the cell count, the driver id and the TCS layout; it requires
+the node's two windows not to overlap each other or any other node's, no two nodes
+to claim the same SPI, any `mboxes` consumer to pass exactly one cell, and the
+vendor-only markers (`qcom,sde-rsc`, `qcom,sde-rsc-version`,
+`qcom,sde-dram-channels`, `qcom,msm-bus,`) to stay out of the shared layer.
+Fourteen mutations under `work/tmp/display_rsc_negatives.py` exit 1 and restore
+the file byte for byte: the mailbox moved to DISPCC's base, the TCS block slid
+onto the mailbox window (its own two windows overlapping), the TCS block shrunk to
+a page, the mailbox taking two cells, the driver id moved, a TCS layout starting
+at 2, the SPI changed to one the display controller already reports (83), the
+node naming the apps RSC's compatible, the label changed to `apps_rsc`, a second
+node carrying the label, the node deleted, a vendor QoS property appearing in the
+shared layer, and the display controller taking two mailbox cells from a
+one-cell provider.
+
+Nothing votes through the display RSC yet either: it is described so that the
+display transport has a name, not because a package module writes to it.  The
+distinction matters for the same reason as above -- RPMh and the display RSC are
+two different mailboxes with two different interrupt lines, and a vote sent to the
+wrong one is a silent no-op.
 
 ## IOMMU cells
 
