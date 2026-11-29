@@ -7,6 +7,11 @@ name: format 2
 # `local = "../UniXNU-sdm845-common"` and board.toml uses
 # `[package] unixnu = "../UniXNU-fmt2"`.  Adjust the two `repository:` values
 # below once the fork and the SoC layer are published.
+#
+# Every check in scripts/ is run through `scripts/run-checks.py`, never spelled out
+# here: the local harness and this workflow used to keep two hand-written lists and
+# they had already drifted.  `python scripts/run-checks.py --verify-workflow` fails if
+# a checker line ever comes back into this file.
 
 on:
   push:
@@ -151,75 +156,23 @@ jobs:
           done
 
       # The SoC layer owns the GPU/GMU OPP rows and the shared nodes the board tree references; the board
-      # owns the startup table and the `/` level. The two live in different repositories and no host has
-      # dtc, so these cross-checks run before the network steps. The clock check exists because there is no
-      # dt-bindings on the include path either, so every parent clock, power domain and reset is a raw
-      # number whose only written-down meaning is the clock-names string next to it.
-      - name: Check the SoC contracts (OPP rows, phandles, clock cells and tree structure)
+      # owns the startup table and the `/` level.  The two live in different repositories, no host has dtc,
+      # and there is no dt-bindings on the include path either, so every parent clock, power domain and
+      # reset in this tree is a raw number whose only written-down meaning is the name string beside it.
+      # The link inputs, the command blobs, the firmware blob and the driver's weak globals are all written
+      # down twice as well; `scripts/run-checks.py` holds the list of those checks, and the second half of
+      # the run (`--stage post`) waits for `unixnu defconfig` because it reads the assembled .config.
+      # The check list lives in scripts/run-checks.py, not here: this fails if a checker ever comes
+      # back into the YAML, or if the stages drift out of the order the .config needs.
+      - name: Check the workflow delegates its checks
         working-directory: device
         run: |
-          python scripts/check-opp-tables.py --soc ../UniXNU-sdm845-common
-          python scripts/check-dts-phandles.py --soc ../UniXNU-sdm845-common
-          python scripts/check-clock-cells.py --soc ../UniXNU-sdm845-common
-          python scripts/check-dts-structure.py
+          python scripts/run-checks.py --verify-workflow
 
-      # The reserved-memory map is what the payload allocator trusts: a carve-out outside DRAM, an
-      # overlap or a moved GPU firmware window does not fail until the kernel boots, so check it here.
-      - name: Check the board memory map
+      - name: Check the trees, the blobs and the contracts
         working-directory: device
         run: |
-          python scripts/check-board-memory.py
-
-      # Every link input the defconfig names must have a producer in this repository. The baseline script
-      # appends CONFIG_XNU_EXTRA_LD_ARCHIVES without checking that the files exist, so a stale path copied
-      # from another tree fails the link here rather than at the end of a long kernel build.
-      - name: Check every link input has a producer
-        working-directory: device
-        run: |
-          python scripts/check-archives-linked.py
-
-      # The panel's on and off command blobs live twice: in the board device tree and, copied by hand, in
-      # the host test that byte-checks the DMA packing. A retimed panel in the device tree would keep the
-      # test green against stale bytes, so the two copies are compared here.
-      - name: Check the DSI command blobs against the device tree
-        working-directory: device
-        run: |
-          python scripts/check-dsi-command-blobs.py
-
-      # The cold start copies the GMU image and reads every word back, so the bytes have to be right and no
-      # diff shows when they are not: this re-hashes the blob and parses the generated C back into bytes.
-      - name: Check the GMU firmware image
-        working-directory: device
-        run: |
-          python scripts/check-gmu-firmware.py
-
-      # The attach header names six windows and derives a seventh (RSCC inside the GMU core window); the
-      # device tree is where a caller gets those numbers. A stale comment is a register write in the wrong
-      # block, so the header's minima and the tree's reg values are held together here.
-      - name: Check the GPU windows against the device tree
-        working-directory: device
-        run: |
-          python scripts/check-gpu-windows.py --soc ../UniXNU-sdm845-common
-
-      # The driver finds the firmware through weak globals, not a header: a rename on either side links and
-      # then silently reports "no embedded GMU firmware". This holds the driver's declarations and the
-      # generated definitions to the same set, including the ones that are absent on purpose.
-      - name: Check the driver's weak globals against the firmware
-        working-directory: device
-        run: |
-          python scripts/check-driver-symbols.py
-
-      # The kit refuses to compile anywhere but little-endian AArch64, and every host test
-      # links a double instead, so this step is the only place the real transport is built.
-      - name: Check the HFI transport builds for the kernel and keeps its wire facts
-        working-directory: device
-        run: |
-          python scripts/check-hfi-wire.py --clang "$(command -v clang)"
-
-      - name: Resolve feeds, components and patches
-        working-directory: device
-        run: |
-          python ../UniXNU-fmt2/unixnu status -D "$PWD"
+          python scripts/run-checks.py --soc ../UniXNU-sdm845-common --stage pre
 
       - name: Select the defconfig
         working-directory: device
@@ -228,12 +181,12 @@ jobs:
 
       # `unixnu kernel` reads the assembled .config, not configs/enchilada_defconfig, and the baseline
       # script appends CONFIG_XNU_EXTRA_LD_ARCHIVES to the link line without checking that the files
-      # exist. So a .config older than the repository would link archives nothing builds, silently.
-      # This step runs right after the file is written, where "absent" is a failure too.
+      # exist.  So a .config older than the repository would link archives nothing builds, silently.
+      # This runs right after the file is written, where "absent" is a failure too.
       - name: Check the selected configuration
         working-directory: device
         run: |
-          python scripts/check-selected-config.py --soc ../UniXNU-sdm845-common --require-config
+          python scripts/run-checks.py --soc ../UniXNU-sdm845-common --require-config --stage post
 
       - name: Fetch modules (writes unixnu.lock)
         working-directory: device
@@ -245,10 +198,12 @@ jobs:
         run: |
           python ../UniXNU-fmt2/unixnu tree -D "$PWD"
 
-      - name: Validate the porting record
+      # The local stage is what the developer harness runs: the porting record, which is the structured
+      # description of everything measured, and `unixnu status`, which reports what the tree resolved.
+      - name: Validate the porting record and the resolved feed set
         working-directory: device
         run: |
-          python ../UniXNU-fmt2/scripts/porting-record.py check --device "$PWD"
+          python scripts/run-checks.py --soc ../UniXNU-sdm845-common --framework ../UniXNU-fmt2 --stage local
 
       - name: Upload the lock file
         uses: actions/upload-artifact@v4
