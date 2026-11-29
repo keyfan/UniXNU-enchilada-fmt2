@@ -47,6 +47,7 @@ WORKFLOW = ROOT / ".github" / "workflows" / "format2.yml"
 
 # label, script, extra arguments, stages it belongs to, needs the SoC path
 CHECKS = [
+    ("manifests", "check-manifests.py", [], ("pre",), True),
     ("dts-structure", "check-dts-structure.py", [], ("pre",), False),
     ("opp-check", "check-opp-tables.py", [], ("pre",), True),
     ("phandle-check", "check-dts-phandles.py", [], ("pre",), True),

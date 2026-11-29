@@ -186,8 +186,10 @@ and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gpuwindows`, `test_sdm845gpubringup`, `test_sdm845gpuprobe`);
 the firmware test compiles the array the generator derives from
 `firmware/a630_gmu.bin` first, which is why the generator runs at the top of that
+step.
+
 Those checks are not listed here any more. `scripts/run-checks.py` holds the
-table and the workflow calls it twice: `--stage pre` for the fourteen checks that
+table and the workflow calls it twice: `--stage pre` for the sixteen checks that
 need only this repository and the SoC layer (trees and contracts, the memory map,
 the link inputs, the command blobs, the firmware image, the driver's weak globals
 and the HFI wire facts), so a source regression fails before a fetch can mask it,
@@ -231,7 +233,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: seventeen checks, `all-checks True`, and a fifteen-step
+Measured on this host: nineteen checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -536,6 +538,65 @@ Five negative controls under
 `work/tmp` (a stale force-load, a switch with no component, a switch with no
 recipe, a switch on with the component missing, and the duplicated kit source)
 all exit 1 with the specific message and the file restored byte-for-byte.
+
+## The manifests
+
+Three files describe one build: `board.toml` in this repository, `feeds.toml`
+next to it, and `soc.toml` in the SoC layer. `unixnu tree` was the only thing
+that read them together, and it only fails on some of the ways they can
+disagree, so a wrong id, a lost component or an unreplaced placeholder could
+survive until a build — or until a boot.
+
+Two of those hazards were real here:
+
+* the SoC layer pinned `REQUIRED_SOC_REVISION` while `feeds.toml` pinned
+  `REQUIRED_SOC_COMMIT` for the same module. Two tokens for one commit means a
+  publish-time substitution fixes one and leaves the other dead, and nothing
+  said they had to agree. `soc.toml` now carries `feeds.toml`'s token, and the
+  check fails when the two ever differ again.
+* `scripts/unixnu/profiles.py` merges the profile files with a plain overlay —
+  `arch/profile.toml`, then `<soc>/soc.toml`, then the OS profile, then
+  `board.toml`. Lists are *replaced*, not combined, so the board's
+  `[components] include` discards the SoC layer's list whole. The board
+  therefore has to repeat every component `soc.toml` names, and nobody was
+  comparing the two copies. `soc.toml` says so in a comment now, and
+  `scripts/check-manifests.py` fails when the board drops one of them.
+
+What the check holds down, in the order the files appear:
+
+* `board.toml`: `schema_version = 2`, the four `[board]` keys the tool reads,
+  `[board] name` usable as a directory name, `[components] include` non-empty
+  with no repeats, every `component:` archive entry selected, and every archive
+  recipe a `.py` name (arguments such as `build-corecrypto-14.py --namespace`
+  are allowed);
+* the SoC manifest: `schema_version = 2`, `soc.name` equal to `[board]
+  soc_source`, every component it lists repeated by the board, and its
+  `source_revision` equal to the pin `feeds.toml` gives the `soc` module;
+* `feeds.toml`: one source per kind, `git` and `commit` present, and every
+  placeholder pin backed by a `local` draft that exists — the draft is what
+  makes the tree resolvable on this host while the repositories are
+  unpublished;
+* the catalog (skipped with a note until `unixnu tree` has built one): every
+  selected id defined, no duplicate ids, a `kind` this check knows, and a
+  `repository`/`revision` pair on each;
+* the recipes: every `[kernel] archives` builder exists in this repository's
+  `scripts/`, the framework's, or the assembled tree's — and, once the tree
+  exists, it is in the tree, because that copy is the one the kernel build
+  resolves by name;
+* `[board] os_profile`: a profile directory the framework ships, with an
+  `[os] arch` of `arm64` or `arm64e`.
+
+Measured on this host: `ok: board.toml selects 11 components (all 11 of them
+defined in a catalog of 29); 8 archives whose recipes resolve in the scripts
+directories and reach the tree; os_profile ipados-17.7.11-21H461 (arm64);
+UniXNU-sdm845-common lists 2 components the board repeats and pins the same
+revision token as feeds.toml; 1 feed source(s), each holding a local draft
+behind its placeholder pin`. Nine mutations under
+`work/tmp/manifest_negatives.py` are each caught: the original token mismatch,
+the board dropping `ArmDTPlatform`, an archive building `component:Adreno649`,
+an id the catalog lacks (`Adreno999`), `RamBlock` listed twice, a recipe renamed
+to `build-mockfs-missing.py`, a `local` draft that is gone, `soc_source =
+"sdm855"` and `os_profile = "ipados-99.0"`.
 
 ## The selected configuration
 

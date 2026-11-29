@@ -66,6 +66,14 @@ remaining 17 are tracked here rather than silently added, because an archive
 entry that names a missing script fails the tree assembly rather than the
 resolution step.
 
+Which scripts a name resolves to is worth stating: the kernel build looks a
+builder up by name in the assembled tree's `scripts` directory, and `unixnu
+tree` copies this repository's own scripts there, so an entry is only real when
+the same file reaches the tree. `scripts/check-manifests.py` fails on a name no
+scripts directory of the three has, and on a name that is not in the tree once
+the tree exists — the `board.toml` half of the same rule `check-archives-linked.py`
+applies to the link.
+
 `board.toml` only decides what gets BUILT. What reaches the kernel link comes
 from `configs/enchilada_defconfig`, and the two are not interchangeable: the
 baseline script appends `CONFIG_XNU_EXTRA_LD_ARCHIVES` verbatim and
