@@ -150,3 +150,21 @@ The format 2 path replaces the hand-rolled probe blocks with the upstream
 is board code (`package/`) rather than a probe key. That is exactly where the
 missing RSCC/PDC/RPMh steps live, so finishing the migration is what unblocks
 the GPU stage — not another probe round.
+
+## GPU cold start: Sdm845Gmu.c
+
+`package/Sdm845Gmu.c` / `Sdm845Gmu.h` port the pipa `A650Gmu` cold-start sequence
+to SDM845. It is a line-for-line derivation: chip id `0x06030001`, the a630 RSC
+sequencer microcode (`0xa7a506a0 0xa1e6a6e7 0xa2e081e1 0xe9a982e2 0x0020e8a8`),
+and the SDM845 windows (GMU core `0x0506a000+0x30000` with RSCC at `+0x23000`,
+PDC `0x0b280000+0x10000`). The sequence itself is unchanged: the 19-entry
+RSCC/PDC setup, `a6xx_rpmh_stop`, the RSC wake-up (`GMU_RSCC_CONTROL_REQ = 1<<1`
+-> ACK bit 1 -> `RSCC_SEQ_BUSY_DRV0 == 0`), firmware into ITCM/DTCM/icache, the
+boot registers, `GMU_RPMH_CTRL |= 0x00000f11`, the DTCM version gate, the
+`SYSRESET` pulse and `HFI_CTRL_INIT`.
+
+It compiles clean against the vendored `kits/AdrenoFirmware` headers
+(`clang -fsyntax-only -std=c11`). `package/SDM845-GMU-PORT.md` records every
+difference and the remaining work: SDM845 GPU/GMU OPP tables, the GPUCC clock
+tree (PLL1/RCG, not just branch enables), the GMU SMMU context, and a host test
+in the style of the kit's `test_gmu.c`.

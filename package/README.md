@@ -2,10 +2,16 @@
 
 Board-level GPU power and GMU cold-start code.
 
-`A650Gmu.c` / `A650Gmu.h` are seeded verbatim from `FFT-infra/UniXNU-alioth`
-(`package/pipa/A650Gmu.c`, `A650Gmu.h`) as the reference implementation; they
-are not yet adapted to this board. `GpuPowerBoard.h` is the Sheng board's
-power/clock policy header and documents the two hard constraints:
+`Sdm845Gmu.c` / `Sdm845Gmu.h` are the SDM845 / Adreno 630 port: a line-for-line
+derivation of `A650Gmu.c` / `A650Gmu.h` (kept verbatim as the reference) with the
+board constants changed — chip id `0x06030001`, the a630 RSC sequencer microcode,
+and the SDM845 windows (GMU core `0x0506a000+0x30000`, RSCC at `+0x23000`, PDC
+`0x0b280000+0x10000`). `SDM845-GMU-PORT.md` lists every difference, what the
+caller must supply, and what is still missing (OPP tables, GPUCC clock tree,
+SMMU context, host test).
+
+`GpuPowerBoard.h` is the Sheng board's power/clock policy header and documents
+the two hard constraints:
 
 1. Reading a block whose clock or rail is off can hang the bus instead of
    failing.
@@ -13,5 +19,5 @@ power/clock policy header and documents the two hard constraints:
    both the GPUCC AHB clock and `gpu_cc_cx_gmu_clk` run.
 
 Adaptation still required: SDM845 clock tree (PLL1, `gpu_cc_gmu_clk_src`
-220 MHz, `hub_clk_src` 200 MHz, CXO_AON/DEMET), the 19-entry RSCC/PDC setup
-table from `a6xx_gmu.c`, and the A630 firmware/HFI naming in place of A650.
+220 MHz, `hub_clk_src` 200 MHz, CXO_AON/DEMET), the SDM845 GPU/GMU OPP tables,
+and the GMU SMMU context programming.

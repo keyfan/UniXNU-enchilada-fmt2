@@ -1,0 +1,105 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SDM845 (Adreno 630, enchilada) GMU cold start. Derived line for line from pipa's A650Gmu.c (Adreno 650, SM8250),
+ * with only the board constants changed; the sequence itself is Linux v6.6 a6xx_gmu.c's a6xx family order:
+ * a6xx_gmu_rpmh_init (GPU RSC + the PDC start/enable the AOP cannot do for us), a6xx_rpmh_stop, then
+ * a6xx_gmu_resume's cold path (a6xx_gmu_fw_start: FAL interfaces, register retention, the RSC wake-up, firmware into
+ * ITCM/DTCM/instruction cache, the boot registers, a6xx_gmu_power_config, a6xx_gmu_start, a6xx_gmu_hfi_start) and
+ * a6xx_hfi_start (performance table, bandwidth table, core firmware start, start) through UniXNU's
+ * kits/AdrenoFirmware HFI transport.
+ *
+ * Differences from A650Gmu.c, all marked [SDM845]:
+ *   - chip id 0x06030001 (a630) instead of 0x06050002 (a650);
+ *   - the RSC sequencer microcode is the a630 image (0xa7a506a0 ... 0x0020e8a8) instead of the a650 image;
+ *   - the caller passes the SDM845 windows: GMU core 0x0506a000+0x30000 (RSCC at +0x23000), PDC 0x0b280000+0x10000.
+ * No clock, power, SMMU or GX action happens here: the caller has CX on, the GMU clocks running and the GMU's own
+ * SMMU context mapping the four memory regions. Host-tested upstream by A650GmuTests.c; the SDM845 build is not
+ * host-tested yet -- see SDM845-GMU-PORT.md for the checklist. */
+#ifndef SDM845_GMU_H
+#define SDM845_GMU_H
+#include "AdrenoHfiStartup.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+enum {Sdm845GmuCore, Sdm845GmuRscc, Sdm845GmuPdc, Sdm845GmuWindows};
+#define SDM845_GMU_CORE_BYTES 0x30000u
+#define SDM845_GMU_RSCC_BYTES 0x10000u
+#define SDM845_GMU_PDC_BYTES 0x10000u
+#define SDM845_GMU_CHIP_ID 0x06030001u   /* DTS qcom,chipid */
+typedef enum {
+    Sdm845GmuSuccess, Sdm845GmuArgument, Sdm845GmuFirmware, Sdm845GmuBusy, Sdm845GmuIoError, Sdm845GmuStateMismatch, Sdm845GmuTimeout,
+    Sdm845GmuClockError, Sdm845GmuPoisoned, Sdm845GmuFault, Sdm845GmuProtocolError
+} Sdm845GmuStatus;
+typedef struct {
+    void *cookie;
+    size_t bytes[Sdm845GmuWindows];
+    int (*read32)(void *, unsigned window, size_t byte_offset, uint32_t *);
+    int (*write32)(void *, unsigned window, size_t byte_offset, uint32_t);
+    int (*barrier)(void *);
+} Sdm845GmuIo;
+typedef struct {
+    void *cookie;
+    int (*now_us)(void *, uint64_t *);
+    int (*wait_us)(void *, unsigned);
+} Sdm845GmuServices;
+/* A region the GMU reaches through its SMMU context, and the CPU's view of it (Normal non-cacheable or write-combined). */
+typedef struct {volatile uint32_t *cpu; size_t bytes; uint64_t iova;} Sdm845GmuMemory;
+typedef struct {
+    uint32_t chip_id;
+    const uint8_t *firmware; size_t firmware_bytes;   /* a650_gmu.bin */
+    Sdm845GmuMemory icache, dummy, log, hfi;            /* a6xx_gmu_init for the a650: 0x4000, 0x60000000, then any */
+    unsigned poll_budget;                              /* polls of 100 us, each poll also stopped at 10 ms */
+} Sdm845GmuConfig;
+typedef struct {
+    Sdm845GmuIo io; Sdm845GmuServices services; AdrenoHfi hfi;
+    uint32_t poisoned, boot_attempted;
+    AdrenoHfiStartup startup;
+} Sdm845GmuDevice;
+typedef struct {
+    uint32_t phase, write_attempts, read_attempts, poll_reads;
+    uint32_t blocks, memory_changed, reset_verified;
+    uint32_t rsc_stop_status, rscc_ack, firmware_version, firmware_init_result, hfi_status;
+    uint32_t firmware_ready_observed, hfi_ready_observed;
+    uint32_t ao_fault_status, cm3_fault_status;
+    uint32_t resources_must_retain;
+} Sdm845GmuResult;
+/* The RSC setup, firmware load and GMU release up to the HFI queues' readiness. One attempt per device; any failure after
+ * the first write puts the GMU back in reset and poisons the device. */
+Sdm845GmuStatus Sdm845GmuLoadAndStartHfi(Sdm845GmuDevice *, const Sdm845GmuConfig *, Sdm845GmuResult *);
+typedef struct {
+    unsigned polls_per_command, wait_interval_us;
+    uint64_t command_timeout_us, total_timeout_us;
+} Sdm845GmuStartupLimits;
+typedef struct {
+    Sdm845GmuResult load;
+    AdrenoHfiStartupResult protocol;
+    AdrenoHfiStartupStatus protocol_status;
+    Sdm845GmuStatus health_status;
+} Sdm845GmuStartupResult;
+/* The load, then the HFI startup messages with their acknowledgements; then the GMU2HOST interrupt clear and mask of
+ * a6xx_gmu_resume. */
+Sdm845GmuStatus Sdm845GmuColdStart(Sdm845GmuDevice *, const Sdm845GmuConfig *, const AdrenoHfiStartupConfig *,
+    const Sdm845GmuStartupLimits *, Sdm845GmuStartupResult *);
+/* After a complete cold start: GX power through the GMU, as Linux brings it up. a6xx_gmu_set_initial_freq ->
+ * a6xx_hfi_set_freq sends GX_BW_PERF_VOTE {ack_type 1 (blocking), perf_index, bandwidth 0}; hw_init's
+ * a6xx_gmu_set_oob(GMU_OOB_GPU_SET) sets HOST2GMU bit 30 and waits for GMU2HOST bit 31 (100 us apart, 10 ms), then clears it.
+ * GX is on when SPTPRAC_PWR_CLK_STATUS shows neither GX_HM_GDSC_POWER_OFF (bit 6) nor GX_HM_CLK_OFF (bit 7)
+ * (a6xx_gmu_gx_is_on). perf_index 1..7 picks the GPU level of Sdm845GmuBuildStartup's table (305 to 670 MHz). */
+typedef struct {
+    uint32_t vote_status, vote_error, oob_polls, oob_info, gx_before, gx_after;
+    uint32_t gx_on;
+} Sdm845GmuGxResult;
+/* Nonzero: the bandwidth table gets a top DDR level and GX power votes it (Sdm845Gmu.c). Set before Sdm845GmuBuildStartup. */
+extern unsigned Sdm845GmuDdrVote;
+Sdm845GmuStatus Sdm845GmuPowerGx(Sdm845GmuDevice *, unsigned perf_index, Sdm845GmuGxResult *);
+/* A frequency change with GX already up: the DCVS registers and GMU_OOB_DCVS_SET, as Linux's legacy a6xx path does. */
+Sdm845GmuStatus Sdm845GmuSetFreq(Sdm845GmuDevice *, unsigned perf_index, Sdm845GmuGxResult *);
+/* The HFI tables for pipa: the GPU levels of the DTS gpu-opp-table_v2 (305 to 670 MHz, RPMh levels 64 to 320) and the GMU's
+ * 200 MHz at MIN_SVS (48), each with an off entry, voted from the command DB's gfx/mx and cx/mx level lists (16-bit words);
+ * the bandwidth table is a650_build_bw_table's single "off" level, with the BCM addresses from the command DB instead of
+ * Linux's constants (they agree for MC0, SH0 and ACV; CN0 is 0x50074 on this tablet, where Linux writes 0x500a4). */
+AdrenoHfiStartupStatus Sdm845GmuBuildStartup(const uint8_t *gfx, size_t gfx_bytes, const uint8_t *mx, size_t mx_bytes,
+    const uint8_t *cx, size_t cx_bytes, uint32_t mc0, uint32_t sh0, uint32_t acv, uint32_t cn0, AdrenoHfiStartupConfig *out);
+#ifdef __cplusplus
+}
+#endif
+#endif
