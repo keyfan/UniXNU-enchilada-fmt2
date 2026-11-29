@@ -291,7 +291,7 @@ static void expect_defaults(void)
     CHECK_EQ(result.limits.wait_interval_us, SDM845_GPU_ATTACH_WAIT_INTERVAL_US);
     CHECK_EQ(result.limits.command_timeout_us, SDM845_GPU_ATTACH_COMMAND_TIMEOUT_US);
     CHECK_EQ(result.limits.total_timeout_us, SDM845_GPU_ATTACH_TOTAL_TIMEOUT_US);
-    CHECK_EQ(result.probe.smmu.sid, 4u);
+    CHECK_EQ(result.probe.smmu.sid, 5u);
     CHECK_EQ(result.probe.smmu.cbndx, 0u);
     CHECK_EQ(result.probe.board_status, Sdm845GmuBoardConfigSuccess);
     CHECK(result.probe.config.firmware == Sdm845GmuFirmwareImage);

@@ -296,9 +296,15 @@ Sdm845GpuAttachStatus Sdm845GpuAttach(const Sdm845GpuAttachRequest *request, Sdm
     services.now_us = service_now;
     services.wait_us = service_wait;
 
-    /* SID 4 and CBNDX 0 are the board's: SMR0 read 0x80000004 on hardware (package/Sdm845GmuSmmu.h), while the GMU
-     * node's iommus cell says 5, which is why the caller may override both instead of this file deciding. */
-    sid = request->smmu_sid ? request->smmu_sid : 4u;
+    /* SID 5 is the stream the board device tree gives the GMU (dts/sdm845.dtsi,
+     * iommus = <&adreno_smmu 5>, upstream's cell), and the default here is that number so the
+     * code and the tree it ships with cannot disagree. Two other numbers exist and the caller may
+     * override with either: the vendor's own GMU node (qcom,gpu-gmu, phandle 0x9d) declares
+     * iommus = <&adreno_smmu 2>, <&adreno_smmu 1>, and SMR0 was read as 0x80000004 on this
+     * machine (package/Sdm845GmuSmmu.h), i.e. the previous programmer left stream 4 in the first
+     * stream-match register. Neither is what a Linux-faithful tree describes, so neither is the
+     * default. */
+    sid = request->smmu_sid ? request->smmu_sid : 5u;
     cbndx = request->smmu_cbndx ? request->smmu_cbndx : 0u;
 
     memset(&plan, 0, sizeof(plan));

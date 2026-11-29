@@ -457,6 +457,27 @@ at a label that is not an IOMMU provider. One bug was found by writing them:
 first version of the interrupts regex "found" one interrupt of one cell — the
 pattern now needs `(?<![-\w])` in front of the property name.
 
+### The stream id the GMU is given
+
+The tree said one thing and the board code another: `dts/sdm845.dtsi` gives the GMU
+`iommus = <&adreno_smmu 5>` (upstream's cell), while `package/Sdm845GpuAttach.c`
+defaulted the SID it programs into the SMMU to 4. A call site that did not override
+it steered a stream the tree does not describe. Two other numbers exist and are now
+written down beside both of them: the vendor's own `qcom,gpu-gmu` node (phandle
+0x9d) declares `iommus = <&adreno_smmu 2>, <&adreno_smmu 1>`, and SMR0 was read as
+`0x80000004` on this machine, so stream 4 was already in the first stream-match
+register before the board code ran. Neither of those is what a Linux-faithful tree
+describes, so the default is the tree's cell, and either alternative is a deliberate
+override at the call site.
+
+`scripts/check-iommu-cells.py` now also reads the `gmu` node's `iommus` cell and the
+default in `package/Sdm845GpuAttach.c`, and fails when they disagree (`the board
+would steer the wrong stream`), so the code and the tree it ships with move
+together. Three mutations were added to `work/tmp/iommu_cells_negatives.py`: the
+board defaulting to the measured 4, the tree giving the GMU the vendor's 2, and the
+code growing a hardcoded default with no `request->smmu_sid` fallback left for the
+checker to read.
+
 ## Measured: the defconfig link inputs
 
 `board.toml` decides what gets built; `configs/enchilada_defconfig` decides what

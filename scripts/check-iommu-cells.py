@@ -15,6 +15,12 @@ It also insists that the providers keep the compatible strings the upstream tree
 binds them by, because a wrong compatible string is a driver that never probes, and
 that a provider declaring `#global-interrupts` carries the interrupts themselves.
 
+It also holds the one number the board programs at run time to the one the tree
+declares: package/Sdm845GpuAttach.c defaults the GMU stream id to the cell
+dts/sdm845.dtsi gives the GMU, and the alternatives (the vendor node says streams 1
+and 2, SMR0 was measured holding stream 4) are recorded beside both numbers.  A
+default that drifts from the tree is a driver steering the wrong stream.
+
 Usage:  python scripts/check-iommu-cells.py [--soc <path>] [--dts <path>] [--quiet]
 """
 
@@ -42,6 +48,8 @@ IOMMUS = re.compile(r"iommus\s*=\s*((?:<[^>]*>\s*,?\s*)+);")
 # provider then looks like it has one interrupt of one cell.
 INTERRUPTS = re.compile(r"(?<![-\w])interrupts\s*=\s*((?:<[^>]*>\s*,?\s*)+);")
 GROUP = re.compile(r"<([^>]*)>")
+ATTACH = ROOT / "package" / "Sdm845GpuAttach.c"
+DEFAULT_SID = re.compile(r"sid = request->smmu_sid \? request->smmu_sid : (\d+)u;")
 
 failures = []
 
@@ -147,6 +155,39 @@ def check_consumers(label, text, nodes):
     return consumers
 
 
+def check_gmu_stream(dts_text, nodes):
+    """The SID the board programs must be the cell the tree gives the GMU."""
+    if "gmu" not in nodes:
+        fail("dts/sdm845.dtsi declares no gmu node")
+        return 0
+    start, end = nodes["gmu"]
+    body = dts_text[start:end]
+    found = IOMMUS.search(body)
+    if not found:
+        fail("the gmu node declares no iommus")
+        return 0
+    groups = group_numbers(found.group(1))
+    tree_sid = int(groups[0][1], 0) if groups and len(groups[0]) > 1 else None
+    if tree_sid is None:
+        fail("the gmu iommus group carries no stream id")
+        return 0
+    if not ATTACH.is_file():
+        fail(f"{ATTACH} does not exist")
+        return 0
+    attach = ATTACH.read_text(encoding="utf-8")
+    match = DEFAULT_SID.search(attach)
+    if not match:
+        fail("package/Sdm845GpuAttach.c has no default GMU stream id to compare")
+        return 0
+    code_sid = int(match.group(1))
+    if code_sid != tree_sid:
+        fail(f"package/Sdm845GpuAttach.c defaults the GMU stream id to {code_sid} but "
+             f"dts/sdm845.dtsi gives the GMU {tree_sid} -- the board would steer the wrong "
+             f"stream")
+        return 0
+    return 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -158,6 +199,7 @@ def main(argv=None):
     paths = [pathlib.Path(args.dts), pathlib.Path(args.soc) / "dts" / "sdm845.dtsi"]
     checked = {}
     consumers = 0
+    streams = 0
     for path in paths:
         if not path.is_file():
             fail(f"{path} does not exist")
@@ -172,6 +214,8 @@ def main(argv=None):
                 checked[label] = checked.get(label, 0) + 1
                 found_here += 1
         consumers += check_consumers(path.name, text, nodes)
+        if path.name == "sdm845.dtsi":
+            streams += check_gmu_stream(text, nodes)
 
     for label in PROVIDERS:
         if not checked.get(label):
@@ -186,6 +230,10 @@ def main(argv=None):
               f"({', '.join(f'{k} {v[0]}' for k, v in sorted(PROVIDERS.items()))}), "
               f"{sum(checked.values())} provider node(s) keep the upstream compatible strings, "
               f"and {consumers} iommus group(s) carry exactly that many numbers")
+        if streams:
+            print("ok: the GMU stream id the board defaults to is the cell "
+                  "dts/sdm845.dtsi gives the gmu node, with the vendor and measured "
+                  "alternatives recorded beside both numbers")
     return 0
 
 

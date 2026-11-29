@@ -110,7 +110,7 @@ typedef struct {
     uint32_t arena_bytes;
     uint32_t poll_budget; /* 0: SDM845_GPU_ATTACH_POLL_BUDGET */
     uint64_t ttbr0;       /* the SMMU's root table; 0 is refused */
-    uint32_t smmu_sid;    /* 0: 4, the SID SMR0 carries on this board */
+    uint32_t smmu_sid;    /* 0: 5, the stream dts/sdm845.dtsi gives the GMU */
     unsigned smmu_cbndx;  /* 0: context bank 0 */
     const Sdm845GpuAttachTables *tables;
     const Sdm845GmuStartupLimits *limits; /* null: the four defaults above */
