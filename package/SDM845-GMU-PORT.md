@@ -232,6 +232,7 @@ Host-test coverage, one line per module:
 | `package/test_sdm845gpubringup.c` | The GCC → GPUCC → SMMU → GMU order, the stop-at-first-failure rule, the completed mask, the stage names, argument and partial-table refusals |
 | `package/test_sdm845gpuattach.c` | The six window refusals (missing, short, misaligned), the RSCC slice derived from the core window, the firmware/poll/SID/CbNDX defaults, the caller's limits, GCC running to completion over the fake window, GPUCC stopping the walk before it writes, the untouched late windows and the intact guards |
 | `package/test_sdm845gpupath.c` | All four production stages in one call over one fake board: the six votes, `gmu_clk_src` on GPLL0/1.5, the context bank for SID 4 with the caller's root table, the real image in ITCM, `0xbabeface`, the legacy tail, `HFI_CTRL_STATUS` bit 0, the 4/3/14/10 order, no CM3/AO fault, then the first `PowerGx` taking the GX headswitch down through 16/24 |
+| `package/test_sdm845bootpath.c` | One cold boot for both compositions on one board: the shared GPLL0 register ends at `0xD8000` in either order, all ten branch votes survive, neither RCG row is disturbed, and a display that fails at its clock stage still leaves the GPU able to come up |
 | `package/test_sdm845gpuprobe.c` | The plan joins, the SMMU defaults, the zeroed device, the plan/board/SMMU refusals that precede every stage, the stop-at-first-failure order, the default-ops fallback |
 
 `package/Sdm845GpuBringUp.c` is the one entry point a board or driver caller uses instead of the

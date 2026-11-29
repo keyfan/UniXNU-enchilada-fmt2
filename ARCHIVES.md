@@ -52,7 +52,9 @@ and must be adapted to the format 2 tree layout; "drop" means the step is gone.
    6), and `package/Sdm845DsiPanel.c` sends the panel its 11-command on list and
    2-command off list out of command-mode DMA. The four board modules are
    host-tested, individually and again under the one display call
-   (`package/Sdm845DisplayBringUp.c`); what a boot still needs is the framebuffer path — the MDP pipes
+   (`package/Sdm845DisplayBringUp.c`), and `package/test_sdm845bootpath.c` runs that chain and the GPU
+  cold start on one fake board to prove the two do not disturb each other's votes in GCC; what a boot
+  still needs is the framebuffer path — the MDP pipes
    and the DSI host driver around this transport — which is the port row 20
    (`build-enchilada-msm-dsi.py`) and not board code.
 

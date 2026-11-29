@@ -177,7 +177,7 @@ the kernel toolchain are not on this host. The workflow in
 `.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
 tree → porting-record check); before that it compares `scripts/package.sh`
 against the upstream template (it must stay byte-identical), before the network
-steps it compiles the seventeen board GPU and display modules with the runner's clang
+steps it compiles the eighteen board GPU and display modules with the runner's clang
 and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gmufirmware`, `test_sdm845gpucc`, `test_sdm845dispcc`,
 `test_sdm845panelpower`, `test_sdm845dsilink`, `test_sdm845dsipanel`,
@@ -974,6 +974,29 @@ The shutdown is deliberately incomplete: it sends the off list, brings the pins 
 disables the link, and leaves the display clocks running.  Powering a display clock down under a
 lit panel and then re-enabling it is a sequencing problem this port does not have hardware time
 to settle, so the module says so in a comment instead of guessing.
+
+## The boot both paths share
+
+The GPU composition and the display composition were tested separately, each against its own copy of
+the board, and that is not how a kernel calls them. On a cold boot both run against one GCC block, and
+they both read-modify-write the same register: 0x52004 carries the GPU GPLL0 pair on bits 15 and 16
+(SDM845_GCC_GPLL0_ENABLE, SDM845_GCC_GPLL0_DIV_ENABLE) and the display pair on bits 18 and 19
+(SDM845_DISPCC_GPLL0_ENABLE, SDM845_DISPCC_GPLL0_DIV_ENABLE). A stage that wrote a snapshot instead of
+re-reading would clear its neighbour -- a bug the format-1 tree had; both modules re-read today, but
+nothing had run them one after the other.
+
+package/test_sdm845bootpath.c does exactly that on one board: one GCC window, one GPUCC, one DISPCC,
+one PHY, one DSI controller, one panel and one GMU. It walks GPU-then-display and display-then-GPU and
+requires 0x52004 to end at 0xD8000 in both, with the six GPU branch votes and the four display bus
+votes still set and neither controller's RCG row disturbed (GPUCC at 0x602, DISPCC at 0x405). A third
+scenario holds the display's AXI gate down (0xb024 never halt-clears): the display stops at its clock
+stage with Sdm845DispccTimeout, the link and the panel are never touched, the votes it had already
+cast stay, and the GPU then comes up on the same board -- a dead display does not take the GPU with
+it. 122 checks.
+
+Five mutations are required to fail: a failed clock stage that is ignored so the link comes up anyway,
+the GPU dropping its divider vote, the display writing only its own mask (clearing the GPU's bits), the
+display's GPLL0 vote moved off 0x52004, and the stuck gate no longer held down.
 
 ## GPUCC bring-up
 

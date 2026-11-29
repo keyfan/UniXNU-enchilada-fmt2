@@ -271,6 +271,13 @@ Host tests (they build and run on any host, no device needed):
   back out in the mirror order with the 200 ms off settle, six refusals leave the write count at zero,
   and each of the four stages can stop the walk: a stuck GPLL0 gate, a PHY whose reference generator
   never reports, a rail that refuses, and a truncated on list.
+- `test_sdm845bootpath.c`: one cold boot, both compositions. The GPU path and the display path each
+  have their own composition test, and each of those gives its own copy of the board; a kernel does
+  not. This test hands both compositions one GCC window, walks the two orders a caller can choose,
+  and requires the shared GPLL0 register (0x52004: GPU bits 15/16, display bits 18/19) to end at
+  0xD8000 either way, with every branch vote intact and neither controller's row disturbed. The
+  third scenario holds the display's AXI gate down: the display stops at its clock stage and the GPU
+  still comes up on the same board.
 
 Build entries: `scripts/build-enchilada-gmu.py` archives these sixteen sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is

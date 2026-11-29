@@ -58,7 +58,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The seventeen board GPU and display modules are plain C: compile them with the runner's clang and
+      # The eighteen board GPU and display modules are plain C: compile them with the runner's clang and
       # run the host tests before the network steps, so a source regression fails here and not after a fetch.
       # Sdm845GmuFirmware.c is generated from firmware/a630_gmu.bin first, because it is data, not source.
       - name: Build and run the board GPU host tests
@@ -130,12 +130,22 @@ jobs:
             package/Sdm845GpuProbe.c package/test_sdm845gpupath.c package/test_sdm845gmu_hfi.c \
             kits/AdrenoFirmware/AdrenoFirmware.c kits/AdrenoFirmware/AdrenoHfiStartup.c \
             kits/AdrenoFirmware/AdrenoHfiVotes.c -o build/host/test_sdm845gpupath
+          clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware -I build/enchilada-gmu \
+            package/Sdm845DisplayBringUp.c package/Sdm845Dispcc.c package/Sdm845DsiLink.c \
+            package/Sdm845PanelPower.c package/Sdm845DsiPanel.c package/Sdm845Gcc.c \
+            package/Sdm845Gpucc.c package/Sdm845GmuSmmu.c package/Sdm845Gmu.c \
+            package/Sdm845GmuBoardConfig.c package/Sdm845GmuPlatform.c package/Sdm845GpuWindows.c \
+            package/Sdm845GpuBringUp.c package/Sdm845GpuProbe.c build/enchilada-gmu/Sdm845GmuFirmware.c \
+            package/test_sdm845bootpath.c package/test_sdm845gmu_hfi.c \
+            kits/AdrenoFirmware/AdrenoFirmware.c kits/AdrenoFirmware/AdrenoHfiStartup.c \
+            kits/AdrenoFirmware/AdrenoHfiVotes.c -o build/host/test_sdm845bootpath
           for test in test_sdm845gcc test_sdm845gmuboardconfig test_sdm845gmufirmware \
                       test_sdm845gpucc test_sdm845dispcc test_sdm845panelpower \
                       test_sdm845dsilink test_sdm845dsipanel test_sdm845displaybringup \
                       test_sdm845gmusmmu test_sdm845gmu \
                       test_sdm845gmupplatform test_sdm845gpubringup test_sdm845gpuprobe \
-                      test_sdm845gpuwindows test_sdm845gpuattach test_sdm845gpupath; do
+                      test_sdm845gpuwindows test_sdm845gpuattach test_sdm845gpupath \
+                      test_sdm845bootpath; do
             echo "== $test"
             ./build/host/$test
           done
