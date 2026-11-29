@@ -144,11 +144,11 @@ Windows account has no `SeCreateSymbolicLinkPrivilege`. WSL is not installed on
 this host, so `tree`/`build` can only be exercised on the Linux CI runner. The
 workflow in `.github/workflows/format2.yml` does exactly that (status →
 defconfig → fetch → tree → porting-record check), and before the network steps it
-compiles the five board GPU modules with the runner's clang and runs their host
-tests (`test_sdm845gcc`, `test_sdm845gpucc`, `test_sdm845gmusmmu`,
-`test_sdm845gmu`, `test_sdm845gpubringup`), so a source regression fails before a
-fetch can mask it. The workflow needs the fork and the SoC layer published under
-the two repository names it names.
+compiles the six board GPU modules with the runner's clang and runs their host
+tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`, `test_sdm845gpucc`,
+`test_sdm845gmusmmu`, `test_sdm845gmu`, `test_sdm845gpubringup`), so a source
+regression fails before a fetch can mask it. The workflow needs the fork and the
+SoC layer published under the two repository names it names.
 
 ## Why this order
 
@@ -174,10 +174,27 @@ It compiles clean against the vendored `kits/AdrenoFirmware` headers
 (`clang -fsyntax-only -std=c11`) and already carries the GPU and GMU OPP tables.
 `package/SDM845-GMU-PORT.md` records every difference; of the items it listed,
 the GCC GPU clock votes (`Sdm845Gcc.c`), the GPUCC clock tree
-(`Sdm845Gpucc.c`), the GMU SMMU context (`Sdm845GmuSmmu.c`), the `Sdm845Gmu.c`
-host test and the GPU-core-clock question (it belongs to the GMU firmware, not
-the AP) are now implemented or resolved, leaving the first device boot and the
-Linux CI tree build.
+(`Sdm845Gpucc.c`), the GMU SMMU context (`Sdm845GmuSmmu.c`), the board memory
+spans (`Sdm845GmuBoardConfig.c`), the `Sdm845Gmu.c` host test and the
+GPU-core-clock question (it belongs to the GMU firmware, not the AP) are now
+implemented or resolved, leaving the first device boot and the Linux CI tree
+build.
+
+## Board memory spans
+
+The cold start's config is a board decision, not a driver one: four windows have
+fixed IOVAs and minimum sizes, and a wrong span must be named rather than folded
+into one generic `Argument` refusal. `package/Sdm845GmuBoardConfig.c` / `.h` take
+the icache, dummy, log and HFI spans, check 4 KiB alignment in CPU and IOVA space,
+the fixed IOVA windows (`0x4000`, `0x60000000`, `0x10000000` for the log,
+`0x20000000` for the HFI table), the 16 KiB log and HFI sizes, the 64 KiB icache
+minimum, the 32-bit IOVA range, that no two spans alias in either space, and that
+the firmware image does not share a span; each failure carries its own status
+(`Alignment`, `Window`, `IovaRange`, `Overlap`, `Firmware`, `PollBudget`).
+`Sdm845GmuBoardArenaInit` carves one aligned arena into `[icache][hfi][log][dummy]`,
+giving the icache all remaining bytes. `package/test_sdm845gmuboardconfig.c` pins
+the layout arithmetic and fifteen refusals, including that a rejected config leaves
+the caller's struct untouched.
 
 ## GMU host tests
 

@@ -97,6 +97,11 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       `clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware package/test_sdm845gmu.c
       package/Sdm845Gmu.c package/test_sdm845gmu_hfi.c kits/AdrenoFirmware/AdrenoFirmware.c
       kits/AdrenoFirmware/AdrenoHfiStartup.c kits/AdrenoFirmware/AdrenoHfiVotes.c -o test_sdm845gmu`.
+- [x] The caller-side memory policy — `package/Sdm845GmuBoardConfig.c` maps the board's four spans to
+      `Sdm845GmuConfig` and names the field that is wrong (window IOVA, window size, alignment, IOVA
+      range, CPU or IOVA aliasing, a firmware image that shares a span, the firmware sizes, the poll
+      budget); `Sdm845GmuBoardArenaInit` carves one arena into the four spans. Host-tested, and it fills
+      the config the cold start validates again on its own.
 - [ ] Build the tree on Linux CI (`unixnu tree` cannot run on this Windows host — `os.symlink`).
 
 Host-test coverage, one line per module:
@@ -107,6 +112,7 @@ Host-test coverage, one line per module:
 | `package/test_sdm845gpucc.c` | CX GDSC, the shared-RCG `gmu_clk_src` write and its read-back, FABIA PLL1, the 500 MHz row, a dropped CFG write |
 | `package/test_sdm845gmu.c` | Load-and-start phases 1-8, the 4/3/14/10 cold start, `SetFreq`, `PowerGx`, ten refusal/fault/timeout/mismatch controls |
 | `package/test_sdm845gmusmmu.c` | SMMU geometry, the install path, the refusals, the fault decode |
+| `package/test_sdm845gmuboardconfig.c` | The four-window layout, the arena carve, the firmware and poll-budget checks, the alignment/IOVA/window/aliasing refusals |
 | `package/test_sdm845gpubringup.c` | The GCC → GPUCC → SMMU → GMU order, the stop-at-first-failure rule, the completed mask, the stage names, argument and partial-table refusals |
 
 `package/Sdm845GpuBringUp.c` is the one entry point a board or driver caller uses instead of the

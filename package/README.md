@@ -25,6 +25,14 @@ hardware clock-tree read-back, and — only when asked — FABIA `gpu_cc_pll1` f
 `Sdm845GmuSmmu.c` / `Sdm845GmuSmmu.h` program the GMU's own SMMU context: the S2CR/CBAR words, the
 LPAE tables the caller supplies, and the fault decode.
 
+`Sdm845GmuBoardConfig.c` / `Sdm845GmuBoardConfig.h` turn the board's memory spans into a
+`Sdm845GmuConfig`: they check the alignment, the fixed windows (the icache at IOVA `0x4000` and at
+least 64 KiB, `dummy` at `0x60000000`, 16 KiB each for the log and the HFI table), the 32-bit IOVA
+range, and that no two spans — or a span and the firmware image — overlap in CPU or IOVA space. The
+cold-start module answers a bad config with one generic `Argument`; this layer names the field.
+`Sdm845GmuBoardArenaInit` carves one aligned arena into the four spans, leaving the remainder to the
+icache.
+
 `GpuPowerBoard.h` is the Sheng board's power/clock policy header and documents the two hard
 constraints:
 
@@ -44,6 +52,9 @@ Host tests (they build and run on any host, no device needed):
   injected I/O errors and the argument checks.
 - `test_sdm845gpucc.c`: the CX GDSC, the parked `gmu_clk_src` write, FABIA PLL1 and the 500 MHz row.
 - `test_sdm845gmusmmu.c`: the geometry checks, the install path, the refusals and the fault decode.
+- `test_sdm845gmuboardconfig.c`: the four-window layout and its refusals — a wrong IOVA, a short
+  window, an unaligned span, the firmware sizes, the poll budget, CPU and IOVA aliasing, a firmware
+  image that shares a span, and the arena carve at its minimum size.
 - `test_sdm845gpubringup.c`: the four-step order against stub ops — each stage runs only after the
   previous one succeeded, a failure stops the sequence, and the completed mask and stage name report
   the step that failed.
