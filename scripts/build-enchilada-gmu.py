@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Build the board GPU cold-start objects (SDM845 GCC votes, GPUCC, GMU, GMU SMMU) into one archive.
+"""Build the board GPU cold-start objects (SDM845 GCC votes, GPUCC, GMU SMMU, GMU, the order) into one archive.
 
-The four board sources are plain C and link against the pinned kits/AdrenoFirmware HFI transport.
+The five board sources are plain C and link against the pinned kits/AdrenoFirmware HFI transport.
 Compilation reuses the XNU build record of an existing kernel C file so the flags, include paths and
 target triple are exactly the kernel's; only the source and the output object are substituted.
 """
@@ -21,6 +21,7 @@ SOURCES = [
     (ROOT / 'package/Sdm845Gpucc.c', OUT / 'Sdm845Gpucc.o'),
     (ROOT / 'package/Sdm845Gmu.c', OUT / 'Sdm845Gmu.o'),
     (ROOT / 'package/Sdm845GmuSmmu.c', OUT / 'Sdm845GmuSmmu.o'),
+    (ROOT / 'package/Sdm845GpuBringUp.c', OUT / 'Sdm845GpuBringUp.o'),
     (ROOT / 'kits/AdrenoFirmware/AdrenoFirmware.c', OUT / 'AdrenoFirmware.o'),
     (ROOT / 'kits/AdrenoFirmware/AdrenoHfi.c', OUT / 'AdrenoHfi.o'),
     (ROOT / 'kits/AdrenoFirmware/AdrenoHfiStartup.c', OUT / 'AdrenoHfiStartup.o'),

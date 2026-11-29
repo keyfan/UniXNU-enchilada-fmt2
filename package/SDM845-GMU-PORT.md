@@ -107,6 +107,13 @@ Host-test coverage, one line per module:
 | `package/test_sdm845gpucc.c` | CX GDSC, the shared-RCG `gmu_clk_src` write and its read-back, FABIA PLL1, the 500 MHz row, a dropped CFG write |
 | `package/test_sdm845gmu.c` | Load-and-start phases 1-8, the 4/3/14/10 cold start, `SetFreq`, `PowerGx`, ten refusal/fault/timeout/mismatch controls |
 | `package/test_sdm845gmusmmu.c` | SMMU geometry, the install path, the refusals, the fault decode |
+| `package/test_sdm845gpubringup.c` | The GCC → GPUCC → SMMU → GMU order, the stop-at-first-failure rule, the completed mask, the stage names, argument and partial-table refusals |
+
+`package/Sdm845GpuBringUp.c` is the one entry point a board or driver caller uses instead of the
+four calls: it runs `Sdm845GccEnableGpu`, `Sdm845GpuccBringUp`, `Sdm845GmuSmmuInstall` and
+`Sdm845GmuColdStart` in that order, stops at the first failure, and reports the stage that failed.
+The steps are function pointers (`Sdm845GpuBringUpOps`) with `Sdm845GpuBringUpDefaultOps` naming the
+real functions, so the order test needs no register file.
 
 ## Why this file exists
 

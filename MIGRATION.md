@@ -243,7 +243,10 @@ The call order the cold start needs is `Sdm845GccEnableGpu` (parents and GMU int
 `Sdm845GpuccBringUp` (CX domain, GMU clock, GPUCC branches) → `Sdm845GmuSmmu` (the GMU's context bank) →
 `Sdm845GmuColdStart` (firmware and the HFI startup messages). Nothing above the first step is safe
 before the GPLL0 gates are voted, and no GMU register may be touched before CX is on and both GPUCC
-branches run.
+branches run. `package/Sdm845GpuBringUp.c` / `.h` own that order as one call (`Sdm845GpuBringUp`,
+with `Sdm845GpuBringUpDefaultOps` naming the four real functions): it stops at the first failure and
+reports the stage, so a board or driver caller has one place to read the sequence. Its host test
+`package/test_sdm845gpubringup.c` pins the order, the stop rule and the stage names with stub ops.
 
 ## GMU SMMU context
 

@@ -44,8 +44,13 @@ Host tests (they build and run on any host, no device needed):
   injected I/O errors and the argument checks.
 - `test_sdm845gpucc.c`: the CX GDSC, the parked `gmu_clk_src` write, FABIA PLL1 and the 500 MHz row.
 - `test_sdm845gmusmmu.c`: the geometry checks, the install path, the refusals and the fault decode.
+- `test_sdm845gpubringup.c`: the four-step order against stub ops — each stage runs only after the
+  previous one succeeded, a failure stops the sequence, and the completed mask and stage name report
+  the step that failed.
 
 Build entries: `scripts/build-enchilada-gmu.py` archives these sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is
 `Sdm845GccEnableGpu` → `Sdm845GpuccBringUp` → `Sdm845GmuSmmu` → `Sdm845GmuColdStart`: the GPLL0 gates
 feed the RCG the GPUCC step programs, and the GMU is only touched once both are live.
+`Sdm845GpuBringUp.c` / `Sdm845GpuBringUp.h` own exactly that order in one call
+(`Sdm845GpuBringUp`), so a caller does not repeat it.
