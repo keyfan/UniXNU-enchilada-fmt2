@@ -33,6 +33,14 @@ cold-start module answers a bad config with one generic `Argument`; this layer n
 `Sdm845GmuBoardArenaInit` carves one aligned arena into the four spans, leaving the remainder to the
 icache.
 
+`Sdm845GmuPlatform.c` / `Sdm845GmuPlatform.h` are the window binder: the cold start takes an
+`Sdm845GmuIo` table rather than raw pointers, so the same code runs against the host fake and
+against MMIO, and this module turns the three pinned device-tree windows (core `0x0506a000`,
+RSCC at `+0x23000`, PDC `0x0b280000`) into that table. It refuses a null base, a zero or short
+window, a misaligned base and a byte count that is not a multiple of four, bounds every 32-bit
+access inside its window, counts reads, writes and barriers, and wraps the caller's clock into
+`Sdm845GmuServices`. The GPU and CX windows stay with the GPU driver.
+
 `Sdm845GpuProbe.c` / `Sdm845GpuProbe.h` are the board entry that joins those pieces: a plan carries
 the four register I/O adapters, one services pair, the arena, the firmware image, the poll budget,
 the SMMU routing and the startup table; the probe carves the arena, fills the measured SMMU context
@@ -62,6 +70,9 @@ Host tests (they build and run on any host, no device needed):
 - `test_sdm845gmuboardconfig.c`: the four-window layout and its refusals — a wrong IOVA, a short
   window, an unaligned span, the firmware sizes, the poll budget, CPU and IOVA aliasing, a firmware
   image that shares a span, and the arena carve at its minimum size.
+- `test_sdm845gmupplatform.c`: the window binder — the three pinned windows, the byte-size,
+  alignment and bounds refusals, the read, write and barrier counters, and the clock wrapper
+  around the caller's `now_us`/`wait_us`.
 - `test_sdm845gpubringup.c`: the four-step order against stub ops — each stage runs only after the
   previous one succeeded, a failure stops the sequence, and the completed mask and stage name report
   the step that failed.
@@ -70,7 +81,7 @@ Host tests (they build and run on any host, no device needed):
   board-config and SMMU refusals that must happen before any stage, the stop-at-first-failure order,
   and the default-ops fallback.
 
-Build entries: `scripts/build-enchilada-gmu.py` archives these sources for the kernel link, and
+Build entries: `scripts/build-enchilada-gmu.py` archives these eight sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is
 `Sdm845GccEnableGpu` → `Sdm845GpuccBringUp` → `Sdm845GmuSmmu` → `Sdm845GmuColdStart`: the GPLL0 gates
 feed the RCG the GPUCC step programs, and the GMU is only touched once both are live.

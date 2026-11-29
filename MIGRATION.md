@@ -157,14 +157,38 @@ the kernel toolchain are not on this host. The workflow in
 `.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
 tree → porting-record check); before that it compares `scripts/package.sh`
 against the upstream template (it must stay byte-identical), before the network
-steps it compiles the seven board GPU modules with the runner's clang and runs
+steps it compiles the eight board GPU modules with the runner's clang and runs
 their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gpucc`, `test_sdm845gmusmmu`, `test_sdm845gmu`,
-`test_sdm845gpubringup`, `test_sdm845gpuprobe`), and it runs the two cross-repo
+`test_sdm845gmupplatform`, `test_sdm845gpubringup`, `test_sdm845gpuprobe`),
+and it runs the two cross-repo
 checks that stand in for `dtc`/the kernel build (`check-opp-tables.py`,
 `check-dts-phandles.py`), so a source regression fails before a fetch can mask
 it. The workflow needs the fork and the SoC layer published under the two
 repository names it names.
+
+## Measured: the live device tree
+
+The recovery kernel on this device exposes `/sys/firmware/fdt` (556,638 B) and
+`/sys/firmware/devicetree/base`. Pulled to `work/tmp/live-fdt/enchilada-live.dtb`,
+the tree is the generic base DTB (`model = "Qualcomm Technologies, Inc. SDM845
+v2.1 MTP PVT"`, `qcom,board-id = <8 0 0x459b 16>`): `/proc/cmdline` says
+`androidboot.dtb_idx=2` and `androidboot.dtbo_idx=9`, so the board-specific nodes
+come from the `dtbo_a` partition (`/dev/block/sde18`, 8,388,608 B — a 24-entry
+`0xd7b7ab1e` overlay table). Entry 9 (`entry09-0.dtb`, 213,168 B) is the active
+overlay; the two files are not committed, the extraction scripts stay in
+`work/tmp`.
+
+What the merged tree gives the board DTS: the touch controller
+(`/soc/i2c@a90000/synaptics-rmi-ts@20`, `"HWK,synaptics,s3320"`, IRQ on TLMM pin
+125, reset on pin 12, `vdd_2v8` from `pm8998_l28`, 1080x2160) and the UFS host/PHY
+properties (`ufshc@1d84000` with SPI 109, two lanes, nine clocks; `ufsphy_mem@
+1d87000` with `qcom,ufs-phy-qmp-v3`). What it still does not provide: the UFS LUN
+table (`qcom,lun` nodes live in the vendor kernel's own DTS), the panel timings
+(the panel is selected by the boot argument instead) and the PM8998 regulator
+nodes — so the board file keeps placeholder-free gaps rather than invented values.
+`dts/enchilada.dts` therefore stays the SoC-join plus reserved-memory map until
+those three pieces come from a vendor tree or the hardware measurements.
 
 ## Measured: `unixnu fetch`
 
@@ -267,6 +291,19 @@ touched (`Argument`, `BoardConfig`, `SmmuConfig`), and a stage failure is
 per-stage result. `package/test_sdm845gpuprobe.c` pins the plan refusals, the
 arena carve at its 112 KiB minimum, the SMMU defaults, the zeroed device, the
 stop-at-first-failure order and the default-ops fallback.
+
+## Windows
+
+`package/Sdm845GmuPlatform.c` / `.h` are the I/O binder between the device tree and
+that plan. The cold start takes an `Sdm845GmuIo` callback table, but a kernel caller
+owns three windows, not callbacks: the module takes the GMU core window, the RSCC
+window inside it (`+0x23000`) and the PDC window, refuses a null base, a zero or
+short window, a misaligned base and a byte count that is not a multiple of four,
+pins each window's minimum size (`0x30000`/`0x10000`/`0x10000`), bounds every 32-bit
+access inside its window, counts reads, writes and barriers, and wraps the caller's
+`now_us`/`wait_us` into `Sdm845GmuServices`. The GPU and CX windows stay with the
+driver, which has its own mapping. `package/test_sdm845gmupplatform.c` pins the
+binding, the access and size refusals, the counters and the clock wrapper.
 
 ## GMU host tests
 

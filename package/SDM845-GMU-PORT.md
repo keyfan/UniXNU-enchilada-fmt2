@@ -56,6 +56,10 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
    The HFI table must be the kit's 168-byte / 3-queue form; `AdrenoHfiInitializeStopped` enforces it.
 5. **Firmware image** — `a630_gmu.bin`, 32,768 B, sha256
    `b07f90299ff2ae33948fcfd6ed67f53fbd287b5bf85ff2d43db11d4d32c1621f`.
+6. **The I/O table** — a kernel caller has the three device-tree windows, not the callbacks the cold
+   start wants. `package/Sdm845GmuPlatform.c` binds them (`Sdm845GmuPlatformBind`) and wraps the clock
+   (`Sdm845GmuPlatformServices`); it bounds every access and counts reads, writes and barriers so a
+   fault can be attributed. `package/test_sdm845gmupplatform.c` covers the refusals.
 
 ## Still missing before a device boot
 
@@ -109,7 +113,13 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       a board-config refusal or an SMMU refusal is returned before the first stage runs, and the result
       keeps the `Sdm845GmuConfig` (the four CPU/IOVA spans the driver maps) and the per-stage results.
       Host-tested by `package/test_sdm845gpuprobe.c`.
-- [ ] Build the tree on Linux CI (`unixnu tree` cannot run on this Windows host — `os.symlink`).
+- [x] The caller-side I/O binder — `package/Sdm845GmuPlatform.c` turns the three pinned device-tree
+      windows (GMU core, RSCC at `+0x23000`, PDC) into the `Sdm845GmuIo` callback table the cold start
+      takes, refuses a null, short or misaligned window, bounds every access, counts reads, writes and
+      barriers, and wraps the caller's clock into `Sdm845GmuServices`. Host-tested by
+      `package/test_sdm845gmupplatform.c`; the GPU and CX windows stay with the driver.
+- [ ] Build the tree and the payload on Linux CI (the local Windows host has no dtc, no XNU build
+      records and no Linux toolchain; `unixnu tree` itself now runs here through the junction fallback).
 
 Host-test coverage, one line per module:
 
@@ -120,6 +130,7 @@ Host-test coverage, one line per module:
 | `package/test_sdm845gmu.c` | Load-and-start phases 1-8, the 4/3/14/10 cold start, `SetFreq`, `PowerGx`, ten refusal/fault/timeout/mismatch controls |
 | `package/test_sdm845gmusmmu.c` | SMMU geometry, the measured defaults, the install path, the refusals, the fault decode |
 | `package/test_sdm845gmuboardconfig.c` | The four-window layout, the arena carve, the firmware and poll-budget checks, the alignment/IOVA/window/aliasing refusals |
+| `package/test_sdm845gmupplatform.c` | The three pinned windows, the byte-size/alignment/bounds refusals, the read/write/barrier counters, the clock wrapper |
 | `package/test_sdm845gpubringup.c` | The GCC → GPUCC → SMMU → GMU order, the stop-at-first-failure rule, the completed mask, the stage names, argument and partial-table refusals |
 | `package/test_sdm845gpuprobe.c` | The plan joins, the SMMU defaults, the zeroed device, the plan/board/SMMU refusals that precede every stage, the stop-at-first-failure order, the default-ops fallback |
 
