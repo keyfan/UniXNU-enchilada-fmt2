@@ -104,7 +104,6 @@ static const uint8_t kCx[] = {0x00, 0x00, 0x30, 0x00};
 
 static const Sdm845GpuAttachTables g_tables = {
     kGfx, sizeof(kGfx), kMx, sizeof(kMx), kCx, sizeof(kCx),
-    0x10000000u, 0x20000000u, 0x30000000u, 0x40000000u,
 };
 
 static const uint8_t kOwnFirmware[64] = {0x5a};

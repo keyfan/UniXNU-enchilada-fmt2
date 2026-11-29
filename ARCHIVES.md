@@ -127,6 +127,12 @@ splits by family, and this a630 takes the DCVS registers plus the
 `GMU_OOB_DCVS_SET` handshake rather than HFI message 30, which its HFI v1 firmware
 has no handler for (`scripts/check-gmu-dcvs-writes.py`).
 
+The bandwidth table has that shape too. `a6xx_hfi_send_bw_table` picks a builder per
+family, and an a630 gets the fallback one: a single level, three DDR and three CNOC
+commands whose addresses are the firmware's own BCM block (`0x50000` and friends),
+not iovas this kernel maps. `scripts/check-gmu-bw-table.py` holds the eleven numbers
+and the level count.
+
 The RSC and PDC setup that precedes the image is not the 19-entry table it once
 was. `a6xx_gmu_rpmh_init` only skips the PDC block for a650/a660, whose PDC lives in
 the AOP; an a630 owns its own, so the board writes the five-word sequencer

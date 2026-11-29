@@ -226,8 +226,7 @@ Sdm845GpuAttachStatus Sdm845GpuAttach(const Sdm845GpuAttachRequest *request, Sdm
 
     memset(&startup, 0, sizeof(startup));
     startup_status = Sdm845GmuBuildStartup(request->tables->gfx, request->tables->gfx_bytes,
-        request->tables->mx, request->tables->mx_bytes, request->tables->cx, request->tables->cx_bytes,
-        request->tables->mc0, request->tables->sh0, request->tables->acv, request->tables->cn0, &startup);
+        request->tables->mx, request->tables->mx_bytes, request->tables->cx, request->tables->cx_bytes, &startup);
     result->startup_status = startup_status;
     if (startup_status != AdrenoHfiStartupSuccess) {
         return finish(result, Sdm845GpuAttachStartup);

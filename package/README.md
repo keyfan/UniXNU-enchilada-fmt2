@@ -194,7 +194,8 @@ Host tests (they build and run on any host, no device needed):
   `blocks == 0`, the file's own zero at the DTCM version word selecting `0xbabeface`), the legacy boot
   tail (the boot-slumber answer, SPTPRAC ready while the GX headswitch bits stay up, and a GMU that never
   reports SPTPRAC ready still reaching phase 8), then the cold
-  start's 4/3/14/10 startup messages, the frequency vote and the GX power
+  start's 4/3/14/10 startup messages, the frequency change in both forms (DCVS words on this
+  a630, the HFI vote on a newer GMU) and the GX power
   request, against a fake GMU/RSCC/PDC register file. The HFI peer stands in for the GMU firmware
   because `AdrenoHfi.c` is little-endian AArch64 only; the kit's `test_hfi.c` and `test_startup.c`
   remain the authority on the wire format.
@@ -286,7 +287,10 @@ Host tests (they build and run on any host, no device needed):
   `a6xx_hfi.h` structs — the perf table's `num_gpu_levels`/`num_gmu_levels` pair, each GPU level's
   `vote`/`acd`/`freq` triple with the acd word left `0xffffffff`, frequencies in kHz not Hz, the
   GMU levels at word 50, the bandwidth table's counts, masks, CNOC and DDR addresses with their commit
-  rows at words 11/17 and 31..33, the zero core-start handle and the empty start message.
+  rows at words 11/17 and 31..33, the zero core-start handle and the empty start message. The addresses
+  are the ones `a6xx_build_bw_table` writes for an a630 — the firmware's own BCM block, `0x50000` and
+  friends — not iovas of ours: a caller that passed its own maps would make the firmware write memory
+  where the BCMs are.
 
 Build entries: `scripts/build-enchilada-gmu.py` archives these sixteen sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is

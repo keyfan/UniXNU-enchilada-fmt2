@@ -549,7 +549,6 @@ static Sdm845GpuProbeStatus run_gpu(Sdm845GpuProbeResult *result) {
 
   memset(result, 0, sizeof *result);
   if (Sdm845GmuBuildStartup(kGfx, sizeof kGfx, kMx, sizeof kMx, kCx, sizeof kCx,
-                            0x10000000u, 0x20000000u, 0x30000000u, 0x40000000u,
                             &startup) != AdrenoHfiStartupSuccess)
     return Sdm845GpuProbeArgument;
 

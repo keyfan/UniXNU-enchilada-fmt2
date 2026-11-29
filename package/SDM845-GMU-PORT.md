@@ -194,6 +194,13 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       branch); HFI message 30 is a newer GMU's path only, because HFI v1 has no
       `GX_BW_PERF_VOTE` handler. `scripts/check-gmu-dcvs-writes.py` and
       `test_sdm845gmu.c`'s `expect_set_freq_legacy` hold both halves.
+- [x] The bandwidth table an a630 is given (`a6xx_build_bw_table`, `a6xx_hfi.c:509-546`): one level,
+      three DDR commands at `0x50000`/`0x5005c`/`0x5000c` waited on with `0x07`, three CNOC commands at
+      `0x50034`/`0x5007c`/`0x5004c` waited on with `0x05`, rows `{0x40000000, 0, 0x40000000}` and
+      `{0x60000001, 0x20000001, 0x60000001}`. The addresses are the firmware's BCM block, so
+      `Sdm845GmuBuildStartup` carries them and `Sdm845GpuAttachTables` no longer asks the caller for
+      them; the second level and its `Sdm845GmuDdrVote` flag are gone, and the frequency votes send
+      `bw = 0`. `scripts/check-gmu-bw-table.py` holds all of it.
 - [x] The legacy boot tail, run in phase 6 between the firmware's release and the HFI start, in upstream's
       order (`a6xx_gmu.c:818-829`): `a6xx_gmu_gfx_rail_on` clears `BOOT_SLUMBER_OPTION` (`0x23f8`), splits
       the highest level's arc vote into `GX_VOTE_IDX` (`0x23f9`, low byte) and `MX_VOTE_IDX` (`0x23fa`,

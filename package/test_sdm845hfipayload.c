@@ -65,17 +65,21 @@ static const uint8_t kGfx[] = {0x00,0x00, 0x40,0x00, 0x80,0x00, 0xc0,0x00,
 static const uint8_t kMx[]  = {0x00,0x00, 0x40,0x00};
 static const uint8_t kCx[]  = {0x00,0x00, 0x30,0x00};
 
-#define MC0 0x10000000u
-#define SH0 0x20000000u
-#define ACV 0x30000000u
-#define CN0 0x40000000u
+/* a6xx_build_bw_table's addresses: the firmware's own BCM block, not an iova this kernel maps. DDR first
+ * (MC0, SH0, ACV), then the three CNOC votes. */
+#define DDR0_MC0 0x50000u
+#define DDR0_SH0 0x5005cu
+#define DDR0_ACV 0x5000cu
+#define DDR0_CNOC0 0x50034u
+#define DDR0_CNOC1 0x5007cu
+#define DDR0_CNOC2 0x5004cu
 
 static AdrenoHfiStartupConfig build(void)
 {
     AdrenoHfiStartupConfig config;
     memset(&config, 0, sizeof config);
-    CHECK_EQ(Sdm845GmuBuildStartup(kGfx, sizeof kGfx, kMx, sizeof kMx, kCx, sizeof kCx,
-                                   MC0, SH0, ACV, CN0, &config), AdrenoHfiStartupSuccess);
+    CHECK_EQ(Sdm845GmuBuildStartup(kGfx, sizeof kGfx, kMx, sizeof kMx, kCx, sizeof kCx, &config),
+             AdrenoHfiStartupSuccess);
     return config;
 }
 
@@ -86,7 +90,7 @@ static void expect_config(void)
     CHECK_EQ(c.gpu_count, 8u);
     CHECK_EQ(c.gmu_count, 2u);
     CHECK_EQ(c.bandwidth_count, 1u);
-    CHECK_EQ(c.cnoc_count, 1u);
+    CHECK_EQ(c.cnoc_count, 3u);
     CHECK_EQ(c.ddr_count, 3u);
 
     /* 8 gpu levels, off first, each with the packed vote and kHz the firmware reads. */
@@ -105,26 +109,29 @@ static void expect_config(void)
         CHECK_EQ(c.gmu[i].vote, gmu_vote[i]);
     }
 
-    /* The bandwidth table's three DDR commands are MC0, SH0 and ACV, in that order;
-     * CN0 is the single CNOC command.  All four are 4-byte aligned and non-zero. */
-    CHECK_EQ(c.cnoc_addresses[0], CN0);
-    for (unsigned i = 1; i < 6; ++i) CHECK_EQ(c.cnoc_addresses[i], 0u);
-    CHECK_EQ(c.ddr_addresses[0], MC0);
-    CHECK_EQ(c.ddr_addresses[1], SH0);
-    CHECK_EQ(c.ddr_addresses[2], ACV);
+    /* a6xx_build_bw_table's three DDR commands and three CNOC commands, in the order the firmware
+     * reads them ("the values for the sdm845 GMU are known and fixed"). */
+    CHECK_EQ(c.cnoc_addresses[0], DDR0_CNOC0);
+    CHECK_EQ(c.cnoc_addresses[1], DDR0_CNOC1);
+    CHECK_EQ(c.cnoc_addresses[2], DDR0_CNOC2);
+    for (unsigned i = 3; i < 6; ++i) CHECK_EQ(c.cnoc_addresses[i], 0u);
+    CHECK_EQ(c.ddr_addresses[0], DDR0_MC0);
+    CHECK_EQ(c.ddr_addresses[1], DDR0_SH0);
+    CHECK_EQ(c.ddr_addresses[2], DDR0_ACV);
     for (unsigned i = 3; i < 8; ++i) CHECK_EQ(c.ddr_addresses[i], 0u);
 
-    /* One bandwidth level, and all three DDR commands commit on it (wait mask bit
-     * 0 set): the archived builder writes a single level, so the three commits are
-     * one bitmask rather than one bit per command. */
-    CHECK_EQ(c.cnoc_wait_mask, 1u);
-    CHECK_EQ(c.ddr_wait_mask, 1u);
+    /* One bandwidth level for an a630 ("the 630 GMU doesn't do bus scaling"), with the DDR commands waited
+     * on together (0x07) and the CNOC commands on the first and third (0x05), exactly as Linux writes them. */
+    CHECK_EQ(c.cnoc_wait_mask, 0x05u);
+    CHECK_EQ(c.ddr_wait_mask, 0x07u);
     CHECK_EQ(c.cnoc_data[0][0], 0x40000000u);
+    CHECK_EQ(c.cnoc_data[0][1], 0x00000000u);
+    CHECK_EQ(c.cnoc_data[0][2], 0x40000000u);
     CHECK_EQ(c.cnoc_data[1][0], 0x60000001u);
-    for (unsigned i = 1; i < 6; ++i) {
-        CHECK_EQ(c.cnoc_data[0][i], 0u);
-        CHECK_EQ(c.cnoc_data[1][i], 0u);
-    }
+    CHECK_EQ(c.cnoc_data[1][1], 0x20000001u);
+    CHECK_EQ(c.cnoc_data[1][2], 0x60000001u);
+    for (unsigned level = 0; level < 2; ++level)
+        for (unsigned i = 3; i < 6; ++i) CHECK_EQ(c.cnoc_data[level][i], 0u);
     for (unsigned i = 0; i < 3; ++i) CHECK_EQ(c.ddr_data[0][i], 0x40000000u);
     for (unsigned i = 3; i < 8; ++i) CHECK_EQ(c.ddr_data[0][i], 0u);
     for (unsigned level = 1; level < 16; ++level)
@@ -172,31 +179,37 @@ static void expect_bandwidth_table(void)
     CHECK_EQ(id, 3u);                     /* HFI_H2F_MSG_BW_TABLE */
     CHECK_EQ(words, 159u);
 
-    CHECK_EQ(payload[0], 1u);             /* bw_level_num */
-    CHECK_EQ(payload[1], 1u);             /* cnoc_cmds_num */
+    CHECK_EQ(payload[0], 1u);             /* bw_level_num: an a630 has one level */
+    CHECK_EQ(payload[1], 3u);             /* cnoc_cmds_num */
     CHECK_EQ(payload[2], 3u);             /* ddr_cmds_num */
-    CHECK_EQ(payload[3], 1u);             /* cnoc_wait_bitmask */
-    CHECK_EQ(payload[4], 1u);             /* ddr_wait_bitmask */
+    CHECK_EQ(payload[3], 0x05u);          /* cnoc_wait_bitmask: commands 0 and 2 */
+    CHECK_EQ(payload[4], 0x07u);          /* ddr_wait_bitmask: all three */
 
-    CHECK_EQ(payload[5], CN0);            /* cnoc_cmds_addrs[0] */
-    for (unsigned i = 6; i < 11; ++i) CHECK_EQ(payload[i], 0u);
+    CHECK_EQ(payload[5], DDR0_CNOC0);
+    CHECK_EQ(payload[6], DDR0_CNOC1);
+    CHECK_EQ(payload[7], DDR0_CNOC2);
+    for (unsigned i = 8; i < 11; ++i) CHECK_EQ(payload[i], 0u);
     CHECK_EQ(payload[11], 0x40000000u);   /* cnoc_cmds_data[0][0]: commit */
-    for (unsigned i = 12; i < 17; ++i) CHECK_EQ(payload[i], 0u);
+    CHECK_EQ(payload[12], 0x00000000u);   /* cnoc_cmds_data[0][1]: no vote */
+    CHECK_EQ(payload[13], 0x40000000u);   /* cnoc_cmds_data[0][2]: commit */
+    for (unsigned i = 14; i < 17; ++i) CHECK_EQ(payload[i], 0u);
     CHECK_EQ(payload[17], 0x60000001u);   /* cnoc_cmds_data[1][0]: valid + commit */
-    for (unsigned i = 18; i < 23; ++i) CHECK_EQ(payload[i], 0u);
-    CHECK_EQ(payload[23], MC0);
-    CHECK_EQ(payload[24], SH0);
-    CHECK_EQ(payload[25], ACV);
+    CHECK_EQ(payload[18], 0x20000001u);   /* cnoc_cmds_data[1][1]: request, no commit */
+    CHECK_EQ(payload[19], 0x60000001u);   /* cnoc_cmds_data[1][2]: valid + commit */
+    for (unsigned i = 20; i < 23; ++i) CHECK_EQ(payload[i], 0u);
+    CHECK_EQ(payload[23], DDR0_MC0);
+    CHECK_EQ(payload[24], DDR0_SH0);
+    CHECK_EQ(payload[25], DDR0_ACV);
     for (unsigned i = 26; i < 31; ++i) CHECK_EQ(payload[i], 0u);
     CHECK_EQ(payload[31], 0x40000000u);   /* ddr_cmds_data[0][0]: MC0 commit */
     CHECK_EQ(payload[32], 0x40000000u);   /* ddr_cmds_data[0][1]: SH0 commit */
     CHECK_EQ(payload[33], 0x40000000u);   /* ddr_cmds_data[0][2]: ACV commit */
-    for (unsigned i = 34; i < 39; ++i) CHECK_EQ(payload[i], 0u);
-    for (unsigned i = 39; i < 159; ++i) CHECK_EQ(payload[i], 0u);
+    for (unsigned i = 34; i < 159; ++i) CHECK_EQ(payload[i], 0u);
 
-    /* The three DDR addresses must not collide with the CNOC one, which is what
-     * AdrenoHfiStartupValidate refuses. */
-    CHECK(MC0 != CN0 && SH0 != CN0 && ACV != CN0);
+    /* No address may repeat: AdrenoHfiStartupValidate refuses a collision, and the six upstream constants are
+     * distinct. */
+    CHECK(DDR0_MC0 != DDR0_SH0 && DDR0_SH0 != DDR0_ACV && DDR0_MC0 != DDR0_ACV);
+    CHECK(DDR0_CNOC0 != DDR0_CNOC1 && DDR0_CNOC1 != DDR0_CNOC2 && DDR0_CNOC0 != DDR0_CNOC2);
 }
 
 static void expect_tail(void)

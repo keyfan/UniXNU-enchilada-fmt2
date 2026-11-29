@@ -374,8 +374,8 @@ static void expect_pipeline(void)
     const Sdm845GmuServices services = gmu_device().services;
 
     AdrenoHfiStartupConfig startup;
-    CHECK(Sdm845GmuBuildStartup(kGfx, sizeof kGfx, kMx, sizeof kMx, kCx, sizeof kCx, 0x10000000u,
-                                0x20000000u, 0x30000000u, 0x40000000u, &startup) == AdrenoHfiStartupSuccess);
+    CHECK(Sdm845GmuBuildStartup(kGfx, sizeof kGfx, kMx, sizeof kMx, kCx, sizeof kCx, &startup) ==
+          AdrenoHfiStartupSuccess);
     const Sdm845GmuStartupLimits limits = {4, 100, 1000, 10000};
 
     Sdm845GpuProbePlan plan;

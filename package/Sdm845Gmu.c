@@ -481,19 +481,14 @@ failed:
 
 #define GX_OFF_BITS 0xc0u         /* GX_HM_GDSC_POWER_OFF | GX_HM_CLK_OFF */
 static int hfi_wait(void *cookie) {Sdm845GmuDevice *d = cookie; return d->services.wait_us(d->services.cookie, 100);}
-/* Whether the GMU votes DDR bandwidth for the GPU (Sdm845GmuBuildStartup's second bandwidth level, chosen by Sdm845GmuPowerGx). Linux votes
- * the GPU's DDR bandwidth from the kernel through the interconnect framework and gives the GMU an "off" level only; this kernel has no
- * RPMh voter of its own, so without the GMU's vote the GPU ran on whatever DDR level the rest of the system left (2026-10-25: the scanout
- * copy moved 41 MB in 2.6 ms, about 16 GB/s, where the LPDDR5 reaches twice that). kgsl lets the GMU vote the same BCMs. 0 by default
- * (the host tests' table), the board sets it. */
-unsigned Sdm845GmuDdrVote;
 /* A frequency change with GX already up, in the mechanism the chip itself has. Linux splits by family: the legacy branch of
  * a6xx_gmu_set_freq (a6xx_gmu.c:107-161) writes GMU_DCVS_ACK_OPTION = 0, GMU_DCVS_PERF_SETTING = (3 << 28) | perf_index and
  * GMU_DCVS_BW_SETTING = 0xff, then runs the GMU_OOB_DCVS_SET handshake (23 set, 31 ack) and clears it, and finally reads
  * GMU_DCVS_RETURN and only LOGS a non-zero answer. The non-legacy branch sends HFI_H2F_MSG_GX_BW_PERF_VOTE {ack_type 1
- * (blocking), perf_index, bandwidth} and nothing else (a6xx_hfi_set_freq). An a630 is legacy -- its firmware is HFI v1 and
- * has no GX_BW_PERF_VOTE handler -- so the vote alone, which is what this function used to send for every chip, would ask the
- * firmware for a command it does not implement. GMU_OOB_GPU_SET is the power-on request and is not part of either path. */
+ * (blocking), perf_index, bandwidth 0 -- Linux never sets bw, "TODO: bus scaling"} and nothing else (a6xx_hfi_set_freq). An
+ * a630 is legacy -- its firmware is HFI v1 and has no GX_BW_PERF_VOTE handler -- so the vote alone, which is what this
+ * function used to send for every chip, would ask the firmware for a command it does not implement. GMU_OOB_GPU_SET is the
+ * power-on request and is not part of either path. */
 Sdm845GmuStatus Sdm845GmuSetFreq(Sdm845GmuDevice *d, unsigned perf_index, Sdm845GmuGxResult *r)
 {
     if (!r) return Sdm845GmuArgument;
@@ -522,7 +517,9 @@ Sdm845GmuStatus Sdm845GmuSetFreq(Sdm845GmuDevice *d, unsigned perf_index, Sdm845
         r->vote_error = 0;
         return Sdm845GmuSuccess;
     }
-    const uint32_t vote[3] = {1, perf_index, Sdm845GmuDdrVote ? 1u : 0u};
+    /* The bandwidth word is 0: a6xx_hfi_set_freq sets msg.bw = 0 with a "TODO: bus scaling" beside it, and the table it would
+     * index into has a single level anyway (a6xx_build_bw_table for an a630). */
+    const uint32_t vote[3] = {1, perf_index, 0u};
     uint32_t out[16]; size_t count = 0;
     r->vote_status = AdrenoHfiExchange(&d->hfi, 30, vote, 3, 1000, hfi_wait, out, 16, &count, &r->vote_error);
     if (r->vote_status == AdrenoHfiSuccess) return Sdm845GmuSuccess;
@@ -538,7 +535,7 @@ Sdm845GmuStatus Sdm845GmuPowerGx(Sdm845GmuDevice *d, unsigned perf_index, Sdm845
     if (!d->startup.completed) return Sdm845GmuStateMismatch;
     Sdm845GmuResult io = {0};
     if (core_read(d, GMU_SPTPRAC_PWR_CLK_STATUS, &r->gx_before, &io)) return Sdm845GmuIoError;
-    const uint32_t vote[3] = {1, perf_index, Sdm845GmuDdrVote ? 1u : 0u};
+    const uint32_t vote[3] = {1, perf_index, 0u};
     uint32_t out[16]; size_t count = 0;
     r->vote_status = AdrenoHfiExchange(&d->hfi, 30, vote, 3, 1000, hfi_wait, out, 16, &count, &r->vote_error);
     if (r->vote_status != AdrenoHfiSuccess) return r->vote_status == AdrenoHfiFirmwareError ? Sdm845GmuProtocolError : Sdm845GmuTimeout;
@@ -553,10 +550,8 @@ Sdm845GmuStatus Sdm845GmuPowerGx(Sdm845GmuDevice *d, unsigned perf_index, Sdm845
 }
 
 AdrenoHfiStartupStatus Sdm845GmuBuildStartup(const uint8_t *gfx, size_t gfx_bytes, const uint8_t *mx, size_t mx_bytes,
-    const uint8_t *cx, size_t cx_bytes, uint32_t mc0, uint32_t sh0, uint32_t acv, uint32_t cn0, AdrenoHfiStartupConfig *out)
+    const uint8_t *cx, size_t cx_bytes, AdrenoHfiStartupConfig *out)
 {
-    /* [SDM845] DTS gpu-opp-table_v2 (opp-hz, opp-microvolt = RPMh level), with the off entry Linux's
-     * a6xx_gmu_pwrlevels_probe adds; the GMU's single OPP from sdm845.dtsi's gmu-opp-table. */
     /* [SDM845] sdm845.dtsi gpu_opp_table: 710/675/596/520/414/342/257 MHz with RPMh levels
      * TURBO_L1/TURBO/NOM_L1/NOM/SVS_L1/SVS/LOW_SVS = 416/384/320/256/192/128/64 (qcom-rpmpd.h), plus
      * the off entry Linux's a6xx_gmu_pwrlevels_probe adds. */
@@ -564,7 +559,7 @@ AdrenoHfiStartupStatus Sdm845GmuBuildStartup(const uint8_t *gfx, size_t gfx_byte
     static const uint32_t gpu_level[8] = {0, 64, 128, 192, 256, 320, 384, 416};
     static const uint64_t gmu_hz[2] = {0, 200000000};
     static const uint32_t gmu_level[2] = {0, 48};
-    if (!out || !gfx || !mx || !cx || !mc0 || !sh0 || !acv || !cn0) return AdrenoHfiStartupInvalid;
+    if (!out || !gfx || !mx || !cx) return AdrenoHfiStartupInvalid;
     AdrenoHfiStartupConfig c = {0};
     uint32_t votes[16];
     if (AdrenoHfiArcVotes(gpu_level, 8, gfx, gfx_bytes, mx, mx_bytes, votes, 16)) return AdrenoHfiStartupInvalid;
@@ -573,20 +568,19 @@ AdrenoHfiStartupStatus Sdm845GmuBuildStartup(const uint8_t *gfx, size_t gfx_byte
     if (AdrenoHfiArcVotes(gmu_level, 2, cx, cx_bytes, mx, mx_bytes, votes, 16)) return AdrenoHfiStartupInvalid;
     c.gmu_count = 2;
     for (unsigned i = 0; i < 2; ++i) c.gmu[i] = (AdrenoHfiPerformanceLevel){gmu_hz[i], votes[i]};
-    /* a650_build_bw_table: one "off" level; the DDR commands MC0, SH0, ACV and the CNOC command CN0, in that order. With Sdm845GmuDdrVote a
-     * second level asks the most of MC0 and SH0 (BCM_TCS_CMD commit and valid, vote_x = vote_y = 0x3fff: the BCMs take their top level)
-     * and sets ACV's bit 3, sm8250's bcm_acv enable_mask (Linux icc-rpmh sm8250.c). */
-    c.bandwidth_count = Sdm845GmuDdrVote ? 2 : 1;
-    c.ddr_count = 3; c.ddr_wait_mask = 1;
-    c.ddr_addresses[0] = mc0; c.ddr_addresses[1] = sh0; c.ddr_addresses[2] = acv;
+    /* a6xx_build_bw_table (a6xx_hfi.c:509-546), which is the table an a630 gets and not a650_build_bw_table's shape: one "off"
+     * level, "since the 630 GMU doesn't do bus scaling", three DDR commands waited on with mask 0x07 and three CNOC commands
+     * waited on with 0x05, each three commit words. The addresses are the firmware's own BCM block -- DDR 0x50000, 0x5005c,
+     * 0x5000c; CNOC 0x50034, 0x5007c, 0x5004c -- not iovas this kernel maps: Linux hard-codes them because "the values for the
+     * sdm845 GMU are known and fixed so we can hard code them", and the firmware writes the BCMs itself. */
+    c.bandwidth_count = 1;
+    c.ddr_count = 3; c.ddr_wait_mask = 0x07;
+    c.ddr_addresses[0] = 0x50000u; c.ddr_addresses[1] = 0x5005cu; c.ddr_addresses[2] = 0x5000cu;
     c.ddr_data[0][0] = c.ddr_data[0][1] = c.ddr_data[0][2] = 0x40000000u;
-    if (Sdm845GmuDdrVote) {
-        c.ddr_data[1][0] = c.ddr_data[1][1] = 0x60000000u | (0x3fffu << 14) | 0x3fffu;
-        c.ddr_data[1][2] = 0x60000008u;
-    }
-    c.cnoc_count = 1; c.cnoc_wait_mask = 1;
-    c.cnoc_addresses[0] = cn0;
-    c.cnoc_data[0][0] = 0x40000000u; c.cnoc_data[1][0] = 0x60000001u;
+    c.cnoc_count = 3; c.cnoc_wait_mask = 0x05;
+    c.cnoc_addresses[0] = 0x50034u; c.cnoc_addresses[1] = 0x5007cu; c.cnoc_addresses[2] = 0x5004cu;
+    c.cnoc_data[0][0] = 0x40000000u; c.cnoc_data[0][1] = 0x00000000u; c.cnoc_data[0][2] = 0x40000000u;
+    c.cnoc_data[1][0] = 0x60000001u; c.cnoc_data[1][1] = 0x20000001u; c.cnoc_data[1][2] = 0x60000001u;
     if (AdrenoHfiStartupValidate(&c) != AdrenoHfiStartupSuccess) return AdrenoHfiStartupInvalid;
     *out = c;
     return AdrenoHfiStartupSuccess;

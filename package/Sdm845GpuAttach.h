@@ -82,8 +82,10 @@ typedef struct {
     size_t bytes;
 } Sdm845GpuAttachSpan;
 
-/* The command DB's contribution: the packed level lists and the BCM addresses. The GMU's startup tables are
- * built from these, so they stay the caller's data rather than this archive's constants. */
+/* The command DB's contribution: the packed level lists. The GMU's startup tables are built from these, so they stay the
+ * caller's data rather than this archive's constants. The bandwidth table's BCM addresses are not here on purpose: they are
+ * the firmware's own fixed block (a6xx_build_bw_table), the same on every board that runs an a630, so Sdm845GmuBuildStartup
+ * carries them. */
 typedef struct {
     const uint8_t *gfx;
     size_t gfx_bytes;
@@ -91,10 +93,6 @@ typedef struct {
     size_t mx_bytes;
     const uint8_t *cx;
     size_t cx_bytes;
-    uint32_t mc0;
-    uint32_t sh0;
-    uint32_t acv;
-    uint32_t cn0;
 } Sdm845GpuAttachTables;
 
 typedef struct {

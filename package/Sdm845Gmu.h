@@ -112,8 +112,6 @@ typedef struct {
      * unused by the non-legacy path and by Sdm845GmuPowerGx. */
     uint32_t dcvs_return;
 } Sdm845GmuGxResult;
-/* Nonzero: the bandwidth table gets a top DDR level and GX power votes it (Sdm845Gmu.c). Set before Sdm845GmuBuildStartup. */
-extern unsigned Sdm845GmuDdrVote;
 Sdm845GmuStatus Sdm845GmuPowerGx(Sdm845GmuDevice *, unsigned perf_index, Sdm845GmuGxResult *);
 /* A frequency change with GX already up, in the mechanism the chip has. A legacy GMU (a630, HFI v1) is driven through the
  * DCVS registers plus the GMU_OOB_DCVS_SET handshake and answers with GMU_DCVS_RETURN, which a6xx_gmu_set_freq logs rather
@@ -122,10 +120,11 @@ Sdm845GmuStatus Sdm845GmuPowerGx(Sdm845GmuDevice *, unsigned perf_index, Sdm845G
 Sdm845GmuStatus Sdm845GmuSetFreq(Sdm845GmuDevice *, unsigned perf_index, Sdm845GmuGxResult *);
 /* The HFI tables for enchilada: the GPU levels of sdm845.dtsi's gpu_opp_table (257 to 710 MHz, RPMh levels 64 to 416) and
  * the GMU's 200 MHz at MIN_SVS (48), each with an off entry, voted from the command DB's gfx/mx and cx/mx level lists
- * (16-bit words); the bandwidth table is a650_build_bw_table's off level, with the BCM addresses from the command DB
- * instead of Linux's constants (they agree for MC0, SH0 and ACV), plus the top DDR level when Sdm845GmuDdrVote is set. */
+ * (16-bit words); the bandwidth table is a6xx_build_bw_table's, which is the one an a630 gets: a single "off" level and the
+ * firmware's own BCM addresses (DDR 0x50000/0x5005c/0x5000c waited on with mask 0x07, CNOC 0x50034/0x5007c/0x5004c with
+ * 0x05), not iovas this kernel maps. Linux hard-codes them because "the values for the sdm845 GMU are known and fixed". */
 AdrenoHfiStartupStatus Sdm845GmuBuildStartup(const uint8_t *gfx, size_t gfx_bytes, const uint8_t *mx, size_t mx_bytes,
-    const uint8_t *cx, size_t cx_bytes, uint32_t mc0, uint32_t sh0, uint32_t acv, uint32_t cn0, AdrenoHfiStartupConfig *out);
+    const uint8_t *cx, size_t cx_bytes, AdrenoHfiStartupConfig *out);
 #ifdef __cplusplus
 }
 #endif

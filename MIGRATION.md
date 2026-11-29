@@ -189,7 +189,7 @@ the firmware test compiles the array the generator derives from
 step.
 
 Those checks are not listed here any more. `scripts/run-checks.py` holds the
-table and the workflow calls it twice: `--stage pre` for the sixteen checks that
+table and the workflow calls it twice: `--stage pre` for the seventeen checks that
 need only this repository and the SoC layer (trees and contracts, the memory map,
 the link inputs, the command blobs, the firmware image, the driver's weak globals
 and the HFI wire facts), so a source regression fails before a fetch can mask it,
@@ -233,7 +233,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: nineteen checks, `all-checks True`, and a fifteen-step
+Measured on this host: twenty checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -825,6 +825,36 @@ holds the four identities, the order of the three writes, the pair, the clear
 register, the legacy/non-legacy split (no DCVS register after the HFI command and no
 `dcvs_return` in a return expression) and the host test's pins; its ten mutations,
 listed in `work/tmp/dcvs_writes_negatives.py`, were all caught.
+
+### The bandwidth table is an a630's
+
+`a6xx_hfi_send_bw_table` picks a builder per family and the one an a630 gets is the
+fallback, `a6xx_build_bw_table` (`a6xx_hfi.c:509-546`) -- not `a650_build_bw_table`,
+which is what this port started from when it was still a copy of the pipa code:
+
+    /* Send a single "off" entry since the 630 GMU doesn't do bus scaling */
+    msg->bw_level_num = 1;
+    msg->ddr_cmds_num = 3;           msg->ddr_wait_bitmask = 0x07;
+    msg->ddr_cmds_addrs[0..2] = 0x50000, 0x5005c, 0x5000c;
+    msg->ddr_cmds_data[0][0..2] = 0x40000000, 0x40000000, 0x40000000;
+    msg->cnoc_cmds_num = 3;          msg->cnoc_wait_bitmask = 0x05;
+    msg->cnoc_cmds_addrs[0..2] = 0x50034, 0x5007c, 0x5004c;
+    msg->cnoc_cmds_data[0][0..2] = 0x40000000, 0x00000000, 0x40000000;
+    msg->cnoc_cmds_data[1][0..2] = 0x60000001, 0x20000001, 0x60000001;
+
+Three things were wrong, and none of them was visible to a host test, because the
+fake GMU window is a plain array: the addresses were taken from the command DB and
+passed as `0x10000000`-style iovas, which tell the firmware to write *memory* where
+Linux points it at the **firmware's own BCM block**; an a630 gets three CNOC commands
+with three distinct words in each row, where `a650_build_bw_table` has one command and
+one row; and the table had a second level behind `Sdm845GmuDdrVote`, a flag nothing
+set and an a630 does not have ("the 630 GMU doesn't do bus scaling"). The flag is
+gone, `Sdm845GmuBuildStartup` takes no BCM addresses any more (they are the same on
+every board with this chip), `Sdm845GpuAttachTables` dropped the four fields, and both
+frequency votes send `bw = 0`, which is what `a6xx_hfi_set_freq` does with a
+`/* TODO: bus scaling */` beside it. `scripts/check-gmu-bw-table.py` holds the eleven
+numbers, the level count, the absence of the flag and the zero bandwidth word; its
+seven mutations, in `work/tmp/bw_table_negatives.py`, were all caught.
 
 ## Board memory spans
 
