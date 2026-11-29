@@ -147,7 +147,9 @@ The assembler hard-links every module into the tree with `os.symlink`, and this
 Windows account has no `SeCreateSymbolicLinkPrivilege`. WSL is not installed on
 this host, so `tree`/`build` can only be exercised on the Linux CI runner. The
 workflow in `.github/workflows/format2.yml` does exactly that (status →
-defconfig → fetch → tree → porting-record check), and before the network steps it
+defconfig → fetch → tree → porting-record check); before that it compares
+`scripts/package.sh` against the upstream template (it must stay byte-identical),
+and before the network steps it
 compiles the six board GPU modules with the runner's clang and runs their host
 tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`, `test_sdm845gpucc`,
 `test_sdm845gmusmmu`, `test_sdm845gmu`, `test_sdm845gpubringup`), so a source

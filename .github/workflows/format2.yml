@@ -45,6 +45,11 @@ jobs:
           path: UniXNU
           ref: 0251c95b021d5bc023f388b63a5d9549106a6e99
 
+      # The device repository must not fork package.sh: the rule is that it stays byte-identical to
+      # the upstream template, so compare it before anything else runs.
+      - name: Check the package script is the upstream template
+        run: cmp device/scripts/package.sh UniXNU-fmt2/templates/package.sh
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
