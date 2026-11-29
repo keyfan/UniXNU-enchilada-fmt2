@@ -13,11 +13,11 @@ summary = "OnePlus 6 (SDM845) format-2 migration of keyfan/UniXNU-enchilada-brin
 id = "configuration"
 status = "implemented"
 components = ["ArmCpu", "ArmDTPlatform", "XnuPrelink"]
-paths = ["board.toml", "feeds.toml", "configs/enchilada_defconfig", "MIGRATION.md", "dts/enchilada.dts", "scripts/check-dts-phandles.py"]
+paths = ["board.toml", "feeds.toml", "configs/enchilada_defconfig", "MIGRATION.md", "dts/enchilada.dts", "scripts/check-dts-phandles.py", "scripts/check-board-memory.py"]
 inputs = ["UniXNU 0251c95b checkout with the device-fork Adreno650 catalog row.", "Reference format-2 board file from dragon120820/UniXNU-enchilada (same SDM845/enchilada device).", "Format-1 board.toml as the source of every hardware value."]
 configuration = ["schema_version = 2 board.toml with [board], [components], [kernel], [userdata], [device_tree], [firmware], [bootimg], [payload] and [package] tables.", "feeds.toml points the sdm845 SoC at local = ../UniXNU-sdm845-common.", "[package] unixnu points at ../UniXNU-fmt2 so the Adreno650 catalog row is visible to the resolver."]
-procedure = ["Run `python unixnu status -D <device>` with PATH containing PortableGit and TMP/TEMP inside the workspace.", "Run `python unixnu defconfig enchilada_defconfig -D <device>` and confirm out/<device>/<profile>/<device>/.config is written.", "Run `python unixnu tree -D <device>` and confirm out/<device>/<profile>/<device>/tree holds drivers/, kits/, patches/, package, components.toml and scripts/.", "Run `python scripts/check-dts-phandles.py --soc ../UniXNU-sdm845-common`: every &label the board and SoC files make has to resolve across the two checkouts, because no host here has dtc."]
-findings = ["`unixnu status` failed with `unknown component: Adreno650` until the catalog row was added: components.py:selected() only reads the checkout's components.toml, so a device-local driver needs a fork catalog or --local-module.", "The reference board is a skeleton: its feeds.toml and soc_source are placeholders because upstream has no SDM845 SoC layer.", "Arrays in board.toml replace rather than merge, so [components] include and [kernel] archives must always be written in full.", "The assembler used `os.symlink` unconditionally (WinError 1314 on this account); the device fork now falls back to junctions and hard links, and feed updates skip `git submodule` when the recorded entries are already checked out (the snapshot keeps its former submodule directories as ordinary files).", "The device tree is split across two repositories and neither host has dtc, so a reference to a label the other file never defines would only fail on a Linux build; check-dts-phandles.py resolves the nine references the SoC dtsi makes against both files and reports duplicate labels."]
+procedure = ["Run `python unixnu status -D <device>` with PATH containing PortableGit and TMP/TEMP inside the workspace.", "Run `python unixnu defconfig enchilada_defconfig -D <device>` and confirm out/<device>/<profile>/<device>/.config is written.", "Run `python unixnu tree -D <device>` and confirm out/<device>/<profile>/<device>/tree holds drivers/, kits/, patches/, package, components.toml and scripts/.", "Run `python scripts/check-dts-phandles.py --soc ../UniXNU-sdm845-common`: every &label the board and SoC files make has to resolve across the two checkouts, because no host here has dtc.", "Run `python scripts/check-board-memory.py`: every reserved region has to sit inside the declared DRAM node, stay 4 KiB aligned and avoid its neighbours, and the GMU firmware window is pinned to the measured 0x8c415000+0x2000."]
+findings = ["`unixnu status` failed with `unknown component: Adreno650` until the catalog row was added: components.py:selected() only reads the checkout's components.toml, so a device-local driver needs a fork catalog or --local-module.", "The reference board is a skeleton: its feeds.toml and soc_source are placeholders because upstream has no SDM845 SoC layer.", "Arrays in board.toml replace rather than merge, so [components] include and [kernel] archives must always be written in full.", "The assembler used `os.symlink` unconditionally (WinError 1314 on this account); the device fork now falls back to junctions and hard links, and feed updates skip `git submodule` when the recorded entries are already checked out (the snapshot keeps its former submodule directories as ordinary files).", "The device tree is split across two repositories and neither host has dtc, so a reference to a label the other file never defines would only fail on a Linux build; check-dts-phandles.py resolves the nine references the SoC dtsi makes against both files and reports duplicate labels.", "The reserved-memory map is what the payload allocator trusts, so a carve-out outside DRAM, an overlap or a moved GPU firmware window only surfaces at boot; check-board-memory.py enforces the three rules offline and pins gpu_region to the measured 0x8c415000+0x2000."]
 completion = ["`unixnu status` resolves every selected component, patch, driver and kit.", "`unixnu defconfig` exits 0 and writes a .config.", "`unixnu tree` exits 0 and the assembled tree has the junctions for drivers/kits/patches, the device package at kits/<kit>, components.toml and the copied scripts."]
 limits = ["Resolution, defconfig and tree assembly are verified; nothing has been compiled for the kernel or booted from this tree.", "[payload] keeps the format-1 slot route (volume ENCHILADAESP, 144 MiB) instead of the reference board's system_b route."]
 next_action = ["Port the remaining ~40 format-1 archive recipes into [kernel] archives and fix the SoC layer gaps listed in MIGRATION.md."]
@@ -27,6 +27,7 @@ evidence = [
   { kind = "source", reference = "MIGRATION.md", result = "Migration log: blockers, measured `unixnu status`/`defconfig`/`tree` output and the fork-catalog rationale." },
   { kind = "source", reference = "MIGRATION.md", result = "Measured on this host: `unixnu tree -D ../UniXNU-enchilada-fmt2` exits 0 after the device fork's junction/hard-link fallback; out/enchilada/ipados-17.7.11-21H461/enchilada/tree holds drivers/Adreno650, kits/{AdrenoFirmware,AdrenoPM4,ArmSmmu4K,enchilada}, patches/xnu, package, components.toml, .cache/firmware, build and the copied scripts/." },
   { kind = "source", reference = "scripts/check-dts-phandles.py", result = "Cross-repo phandle check for the split device tree: collects every label definition in dts/enchilada.dts and dts/sdm845.dtsi, resolves every &label reference against both files and reports duplicate labels with both line numbers. Measured ok: 34 labels and 9 references resolve; a copy of the SoC dtsi with a <&no_such_node> reference exits 1 with the file and line." },
+  { kind = "source", reference = "scripts/check-board-memory.py", result = "Offline check of the board memory map: 21 reserved regions inside 0x80000000+0x1fc8a0000 (7.95 GiB), 344.3 MiB reserved, no overlap; negative copies exit 1 for an overlap (param_mem vs ramoops), a region below and above DRAM, a misaligned base and a moved gpu_region." },
 ]
 
 [[area]]
@@ -71,10 +72,11 @@ configuration = ["[payload.adt] owns 0x80000000 bytes of memory and marks the ro
 procedure = ["Boot and read the ADT memory map from the payload.", "Verify that the owned memory window does not overlap the firmware or the payload."]
 findings = ["The reference board's userdata window (0x1d06ffa) belongs to a 128 GB unit and would overrun this 64 GB device by about 4.5x.", "The SMMU must be described in the SoC DTSI before any driver can attach streams."]
 completion = ["The ADT memory map matches the physical DRAM and userdata writes stay inside the last LBA."]
-limits = ["SMMU context installation has only been exercised by the format-1 probe, not by the Adreno650 path."]
-next_action = ["Complete the sdm845.dtsi memory and SMMU nodes, then verify the ADT map on hardware."]
+limits = ["SMMU context installation has only been exercised by the format-1 probe, not by the Adreno650 path.", "The reserved-memory map is checked offline (21 regions, 344.3 MiB, no overlap) but the DRAM node still folds two live-FDT ranges into one and leaves the last 0x3760000 unclaimed."]
+next_action = ["Verify the folded DRAM range and the 21 carve-outs against /proc/iomem on hardware, then port the SMMU context path to the Adreno650 driver."]
 evidence = [
   { kind = "source", reference = "MIGRATION.md", result = "Records the measured 50.41 GiB userdata window and the 128 GB reference-board correction." },
+  { kind = "source", reference = "scripts/check-board-memory.py", result = "Measured ok: 21 reserved regions inside 0x80000000+0x1fc8a0000, 344.3 MiB reserved, no overlap; an overlap, a region below/above DRAM, a misaligned base and a moved gpu_region each exit 1." },
 ]
 
 [[area]]
@@ -113,16 +115,16 @@ evidence = [
 id = "input"
 status = "planned"
 components = []
-paths = ["dts/enchilada.dts"]
-inputs = ["Format-1 Synaptics RMI4 facts: address 0x20 on the 0xa90000 bus, IRQ 357."]
-configuration = ["Touch node goes into the board DTS with the RMI4 address and interrupt."]
+paths = ["dts/enchilada.dts", "MIGRATION.md"]
+inputs = ["Format-1 Synaptics RMI4 facts: address 0x20 on the 0xa90000 bus, IRQ 357.", "Live FDT/DTBO (dtbo_idx=9): /soc/i2c@a90000/synaptics-rmi-ts@20 with compatible HWK,synaptics,s3320, IRQ on TLMM pin 125, reset on pin 99, vdd_2v8 from pm8998_l28, 15x30 electrodes and 1080x2160 display coordinates."]
+configuration = ["Touch node goes into the board DTS with the RMI4 address and interrupt.", "dts/enchilada.dts carries touchscreen@20 under &i2c12 plus the three &tlmm pin states (ts_active drive-strength 16 pull-up, ts_int_suspend and ts_reset_suspend drive-strength 2 pull-down) and a regulator-fixed 2.8 V rail standing in for pm8998_l28; the QUP v3 SE12 node itself lives in the SoC dtsi."]
 procedure = ["Boot and read the RMI4 product ID through the touch probe.", "Verify that a swipe produces the expected stroke events."]
-findings = ["The format-1 touch probe already implements playSwipe() and stroke tracking."]
+findings = ["The format-1 touch probe already implements playSwipe() and stroke tracking.", "The live tree puts the interrupt on TLMM pin 125 and the reset on pin 99; the format-1 note said IRQ 357, which is the GIC SPI number of the QUP wrapper, not the TLMM pin.", "The vendor node also declares a 1.8 V GPIO rail on pin 88 and an ice/TS clock set; both are left out until the PMIC rails and rpmhcc exist, so the controller must already be powered."]
 completion = ["Touch input reaches the payload and a swipe is reported."]
-limits = ["No input component is selected in this draft; the driver is part of the board package."]
-next_action = ["Add the touch node to dts/enchilada.dts and port the RMI4 probe into package/."]
+limits = ["No input component is selected in this draft; the driver is part of the board package.", "The board DTS now describes the controller, but no component parses it yet and nothing has read the RMI4 product ID on hardware."]
+next_action = ["Port the RMI4 probe into package/ (product-ID read, interrupt hook, stroke decoding) and add the PM8998 rails so the 2.8 V fixed regulator can be replaced by the real one."]
 evidence = [
-  { kind = "source", reference = "MIGRATION.md", result = "Board DTS is still a reference copy, so touch wiring is not described yet." },
+  { kind = "source", reference = "MIGRATION.md", result = "Board DTS now carries the controller node, its pin states and the 2.8 V rail, all copied from the live FDT node; scripts/check-dts-phandles.py resolves the four new &label references (&i2c12, &tlmm, &vdd_touch, &ts_active/&ts_int_suspend/&ts_reset_suspend) across the two repositories." },
 ]
 
 [[area]]

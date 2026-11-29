@@ -50,9 +50,12 @@ images until this path resolves and builds.
    board code votes the clocks itself), the RPMh/PDC driver, and the SoC-owned
    XNU patches.
 2. **Board DTS.** Must be authored from the format 1 ADT facts
-   (`enchilada-facts/`, `scripts/make-enchilada-adt.py`). The GPU wiring now
-   arrives from the SoC dtsi; the board file still describes only the reserved
-   memory carve-outs, so the UFS LUNs, display, touch and regulators are missing.
+   (`enchilada-facts/`, `scripts/make-enchilada-adt.py`) and the live device
+   tree. The GPU wiring arrives from the SoC dtsi; the board file now also
+   carries the Synaptics S3320 touch controller on QUP v3 SE12 (`i2c@a90000`),
+   its three pin states and a fixed 2.8 V rail, all copied from the live
+   FDT/DTBO nodes. Still missing: the UFS LUN table, the panel timings and the
+   PM8998 rails.
 3. **Archive plan.** The draft `[kernel] archives` has 7 entries; the
    format 1 plan has 25 builders (storage bindings, boot progress, display,
    touch, CPU frequency, gauge, SMMU survey, …). `ARCHIVES.md` maps all 25 to
@@ -162,11 +165,11 @@ their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gpucc`, `test_sdm845gmusmmu`, `test_sdm845gmu`,
 `test_sdm845gmupplatform`, `test_sdm845gpuwindows`,
 `test_sdm845gpubringup`, `test_sdm845gpuprobe`),
-and it runs the two cross-repo
+and it runs the three cross-repo
 checks that stand in for `dtc`/the kernel build (`check-opp-tables.py`,
-`check-dts-phandles.py`), so a source regression fails before a fetch can mask
-it. The workflow needs the fork and the SoC layer published under the two
-repository names it names.
+`check-dts-phandles.py`, `check-board-memory.py`), so a source regression fails
+before a fetch can mask it. The workflow needs the fork and the SoC layer
+published under the two repository names it names.
 
 ## Measured: the live device tree
 
@@ -182,14 +185,29 @@ overlay; the two files are not committed, the extraction scripts stay in
 
 What the merged tree gives the board DTS: the touch controller
 (`/soc/i2c@a90000/synaptics-rmi-ts@20`, `"HWK,synaptics,s3320"`, IRQ on TLMM pin
-125, reset on pin 12, `vdd_2v8` from `pm8998_l28`, 1080x2160) and the UFS host/PHY
+125, reset on pin 99, `vdd_2v8` from `pm8998_l28`, 1080x2160) and the UFS host/PHY
 properties (`ufshc@1d84000` with SPI 109, two lanes, nine clocks; `ufsphy_mem@
 1d87000` with `qcom,ufs-phy-qmp-v3`). What it still does not provide: the UFS LUN
 table (`qcom,lun` nodes live in the vendor kernel's own DTS), the panel timings
 (the panel is selected by the boot argument instead) and the PM8998 regulator
 nodes — so the board file keeps placeholder-free gaps rather than invented values.
-`dts/enchilada.dts` therefore stays the SoC-join plus reserved-memory map until
-those three pieces come from a vendor tree or the hardware measurements.
+
+What has been taken from it so far, all `[LOCAL]`:
+
+* `dts/enchilada.dts`: the touch controller node (`touchscreen@20` under
+  `&i2c12`, `"HWK,synaptics,s3320"`/`"syna,rmi4-i2c"`, 15x30 electrodes, 3.0 V
+  analog rail at 20 mA, 1080x2160 display and panel coordinates, reset on
+  GPIO 99, falling-edge IRQ on GPIO 125), the three pin states under `&tlmm`
+  (`ts_active` with drive-strength 16 and pull-up, `ts_int_suspend` and
+  `ts_reset_suspend` with drive-strength 2 and pull-down) and a
+  `regulator-fixed` 2.8 V rail named `vdd_touch_2v8` standing in for
+  `pm8998_l28`.
+* `dts/sdm845.dtsi` (SoC repository): `i2c12: i2c@a90000` as `"qcom,i2c-geni"`
+  with `#address-cells = <1>`/`#size-cells = <0>`, and the UFS host/PHY
+  interrupt, lane count, `reg-names = "phy_mem"` and `#phy-cells`.
+  The vendor clock, DMA, interconnect and pinctrl phandles are left out
+  deliberately: this draft has no `rpmhcc`, `gpi` or interconnect nodes, and the
+  bring-up never re-clocks the bus or the controller.
 
 ## Measured: `unixnu fetch`
 
@@ -222,12 +240,27 @@ script exit 1 with `gpu: 596000000 Hz starts at level 320, the device tree says
 256`.
 
 `python scripts/check-dts-phandles.py --soc ../UniXNU-sdm845-common` exits 0 and
-prints `ok: 34 labels and 9 references resolve across .../dts/enchilada.dts,
+prints `ok: 39 labels and 18 references resolve across .../dts/enchilada.dts,
 .../dts/sdm845.dtsi`. The device tree is split across the two repositories and
 neither host has `dtc`, so a `&label` the other file never defines would only
 fail on a Linux build; the check resolves every reference against both files and
 reports duplicate labels with both line numbers. A copy of the SoC dtsi with a
-`<&no_such_node>` reference exits 1 with the file and the line.
+`<&no_such_node>` reference exits 1 with the file and the line. The board file
+now makes nine references of its own (`&tlmm`, `&i2c12`, `&vdd_touch`,
+`&ts_active`, `&ts_int_suspend`, `&ts_reset_suspend` and the SoC-side joins), so
+the check covers both directions instead of only the SoC's.
+
+`python scripts/check-board-memory.py` exits 0 and prints `ok: 21 reserved
+regions inside 0x80000000+0x1fc8a0000 (7.95 GiB), 344.3 MiB reserved, no
+overlap`. It parses the board `memory@` node and every labelled `reg = <hi lo
+shi slo>` inside `reserved-memory`, then enforces the three rules the payload
+allocator depends on: each carve-out sits inside the declared DRAM, no two
+overlap, and every base and size is 4 KiB aligned. The GMU firmware window is
+additionally pinned to the measured `0x8c415000+0x2000`, because the GPU cold
+start loads `a630_gmu.bin` from there. Five negative copies exit 1: an overlap
+(`param_mem (0xac200000+0x100000) overlaps ramoops at 0xac200000`), a region
+below and one above DRAM, a misaligned base
+(`mtp_mem: base 0xac700800 is not 4 KiB aligned`) and a moved GPU window.
 
 ## Why this order
 

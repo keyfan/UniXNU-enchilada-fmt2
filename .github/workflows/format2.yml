@@ -111,6 +111,13 @@ jobs:
           python scripts/check-opp-tables.py --soc ../UniXNU-sdm845-common
           python scripts/check-dts-phandles.py --soc ../UniXNU-sdm845-common
 
+      # The reserved-memory map is what the payload allocator trusts: a carve-out outside DRAM, an
+      # overlap or a moved GPU firmware window does not fail until the kernel boots, so check it here.
+      - name: Check the board memory map
+        working-directory: device
+        run: |
+          python scripts/check-board-memory.py
+
       - name: Resolve feeds, components and patches
         working-directory: device
         run: |

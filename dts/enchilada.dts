@@ -138,4 +138,93 @@
 			no-map;
 		};
 	};
+
+	/*
+	 * [LOCAL] The 2.8 V rail the touch controller asks for. The live FDT
+	 * points vdd_2v8-supply at pm8998_l28 (phandle 0x345); this draft has no
+	 * PMIC regulator nodes yet, so the board declares the rail it needs as a
+	 * fixed always-on regulator and the PMIC binding can replace it later.
+	 */
+	vdd_touch: regulator-touch-2v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_touch_2v8";
+		regulator-min-microvolt = <0x2de600>;
+		regulator-max-microvolt = <0x2de600>;
+		regulator-always-on;
+	};
+};
+
+/*
+ * [LOCAL] Pin states for the touch controller, taken from the live FDT
+ * (/soc/pinctrl@03400000/ts_mux/*): reset on GPIO 99, interrupt on GPIO 125,
+ * both driven as plain GPIOs.  The board file owns them because they describe
+ * how this panel's controller is wired, not how the SoC works.
+ */
+&tlmm {
+	ts_mux {
+		ts_active: ts-active {
+			mux {
+				pins = "gpio99", "gpio125";
+				function = "gpio";
+			};
+			config {
+				pins = "gpio99", "gpio125";
+				drive-strength = <16>;
+				bias-pull-up;
+			};
+		};
+
+		ts_int_suspend: ts-int-suspend {
+			mux {
+				pins = "gpio125";
+				function = "gpio";
+			};
+			config {
+				pins = "gpio125";
+				drive-strength = <2>;
+				bias-pull-down;
+			};
+		};
+
+		ts_reset_suspend: ts-reset-suspend {
+			mux {
+				pins = "gpio99";
+				function = "gpio";
+			};
+			config {
+				pins = "gpio99";
+				drive-strength = <2>;
+				bias-pull-down;
+			};
+		};
+	};
+};
+
+/*
+ * [LOCAL] Synaptics S3320 touch controller on QUP v3 SE12 (i2c@a90000),
+ * address 0x20.  Every value below is copied from the live FDT node
+ * /soc/i2c@a90000/synaptics-rmi-ts@20: 1080x2160 display coordinates, 15x30
+ * transmit/receive electrodes, 3.0 V analog rail, reset on GPIO 99 and
+ * interrupt on GPIO 125 with a falling-edge trigger.  The vendor tree also
+ * declares a 1.8 V GPIO rail (synaptics,1v8-gpio on GPIO 88); it is left out
+ * until the PMIC rails exist, so the controller must already be powered.
+ */
+&i2c12 {
+	touchscreen@20 {
+		compatible = "HWK,synaptics,s3320", "syna,rmi4-i2c";
+		reg = <0x20>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <125 0x2008>;
+		vdd_2v8-supply = <&vdd_touch>;
+		synaptics,tx-rx-num = <15 30>;
+		synaptics,avdd-voltage = <0x2de600 0x2de600>;
+		synaptics,avdd-current = <20000>;
+		synaptics,display-coords = <1080 2160>;
+		synaptics,panel-coords = <1080 2160>;
+		synaptics,reset-gpio = <&tlmm 99 0x0>;
+		synaptics,irq-gpio = <&tlmm 125 0x2008>;
+		pinctrl-names = "pmx_ts_active", "pmx_ts_suspend";
+		pinctrl-0 = <&ts_active>;
+		pinctrl-1 = <&ts_int_suspend>, <&ts_reset_suspend>;
+	};
 };
