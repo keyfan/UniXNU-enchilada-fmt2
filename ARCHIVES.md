@@ -31,7 +31,7 @@ and must be adapted to the format 2 tree layout; "drop" means the step is gone.
 | 22 | `build-enchilada-smmu.py` | `component:ArmSmmu4K` or port | port |
 | 23 | `generate-zap-blob.py --firmware-dir .cache/firmware` | port: ZAP blob generator | port |
 | 24 | `generate-gmu-blob.py --firmware-dir .cache/firmware` | `component:AdrenoFirmware` (a630_gmu.bin) | port; the format 1 CI passed the blob as `extra_firmware_b64` |
-| 25 | `build-enchilada-adreno.py` | `component:Adreno650` via `scripts/build-adreno650.py` | in board.toml |
+| 25 | `build-enchilada-adreno.py` | `component:Adreno650` via `scripts/build-adreno650.py` (driver objects and kits; the board GMU half is `build-enchilada-gmu.py`) | in board.toml |
 
 ## What has to happen before the list can be completed
 
@@ -65,8 +65,12 @@ entry of their own, `build-enchilada-gmu.py`, which compiles
     kits/AdrenoFirmware/AdrenoHfiStartup.c
     kits/AdrenoFirmware/AdrenoHfiVotes.c
 
-into the kernel link. The kit sources are the pinned `kits/AdrenoFirmware` copy, so
-this mirrors how alioth's `build-adreno650.py` folds the same four files into
-`build/adreno740/libAdreno740.a`. The entry is already in `board.toml`; what
-remains is the XNU build record the script reads, which only exists after a
-kernel build on Linux.
+into the kernel link. `component:Adreno650` (entry 25, `scripts/build-adreno650.py`)
+is the other half: the driver's own objects and the three kits, without the
+alioth board package, probe, firmware arrays or staged accelerator that this
+repository does not carry. The two archives must not compile the same source, or
+the link gets two definitions of every board symbol; the split is exactly board
+code here, component code there.
+
+What remains for both is the XNU build record each script reads, which only
+exists after a kernel build on Linux.
