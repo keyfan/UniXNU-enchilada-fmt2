@@ -63,11 +63,14 @@ spells what that path runs at: `mdss` carries the DISPCC MDSS GDSC and the
 RPMh CX corner, `dsi0` the CX corner plus its PHY link, and the MDP's four and
 the DSI controllers' five operating points name the CX corners their rates need
 (`scripts/check-display-opps.py`, "The display path's corners" in MIGRATION.md).
-Nothing votes CX yet, so a display driver asking for a rate still has to bring
-its own corner request through the RPMh provider. The transport it would use is
-written (`package/Sdm845Rsc.c`, "The RSC transport" in MIGRATION.md) but has no
-caller and no measured resource address for a rail, so for now it is a tested
-road with no traffic.
+Those corners reach the RPMh block through two objects, `package/Sdm845Rsc.c`
+(the apps RSC transport, "The RSC transport" in MIGRATION.md) and
+`package/Sdm845Rpmpd.c` (the corner voter, "The power-domain vote" there): one
+vote is one TCS command, the corner in the data word, written to the address the
+caller read out of cmd-db for `"cx.lvl"`. Nothing calls the voter yet — the
+display bring-up has no place to get that address before cmd-db is up on the
+device — so the road is built and empty, and `scripts/check-rpmpd-vote.py` fails
+if the corners, the MDP rate table or the request shape drift from the tree.
 
 The count that matters for the resolver is the `[kernel] archives` array in
 `board.toml`; today it has 8 entries (2 arch, 3 components, 3 scripts). The
@@ -107,13 +110,14 @@ when the component is selected, and refuses a `-force_load` token that lost its
 
 `package/Sdm845Gcc.c`, `package/Sdm845Gpucc.c`, `package/Sdm845Dispcc.c`,
 `package/Sdm845DsiLink.c`, `package/Sdm845DsiPanel.c`,
-`package/Sdm845PanelPower.c`, `package/Sdm845Rsc.c`, `package/Sdm845Gmu.c`,
+`package/Sdm845PanelPower.c`, `package/Sdm845Rsc.c`,
+`package/Sdm845Rpmpd.c`, `package/Sdm845Gmu.c`,
 `package/Sdm845GmuSmmu.c`, `package/Sdm845GmuBoardConfig.c`,
 `package/Sdm845GmuPlatform.c`, `package/Sdm845GpuWindows.c`,
 `package/Sdm845GpuBringUp.c`, `package/Sdm845GpuProbe.c`,
 `package/Sdm845GpuAttach.c` and `package/Sdm845DisplayBringUp.c` are board code, not components: they need an archive
 entry of their own, `build-enchilada-gmu.py`, which compiles exactly those
-sixteen handwritten sources plus the generated `Sdm845GmuFirmware.c` — seventeen
+seventeen handwritten sources plus the generated `Sdm845GmuFirmware.c` — eighteen
 objects in all — into
 `build/enchilada-gmu/libEnchiladaGmu.a`. The firmware object is generated from
 `firmware/a630_gmu.bin` at the start of every build, because the cold start copies

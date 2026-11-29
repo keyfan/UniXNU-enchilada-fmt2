@@ -62,10 +62,13 @@ images until this path resolves and builds.
    and the DSI controllers' five operating points name the CX corners they need
    — see "The display path's corners". The RSC's transport is written as well
    (`package/Sdm845Rsc.c` writes a TCS command the way the driver's version-2.7
-   table says to), but nothing calls it yet and the 19-bit resource address of a
-   rail is unmeasured — see "The RSC transport". Still missing: the RPMh/PDC
-   driver (the providers are described, nothing programs them), the UFS PHY's two
-   gates are spelled but nothing votes them yet, and the SoC-owned XNU patches.
+   table says to) and it has its first caller, `package/Sdm845Rpmpd.c`, which
+   votes a CX corner through it — see "The RSC transport" and "The power-domain
+   vote". The address a vote carries is a cmd-db value the bootloader fills, so
+   nothing calls the voter until a payload can read cmd-db on the device. Still
+   missing: the RPMh/PDC driver (the providers are described, nothing programs
+   them), the UFS PHY's two gates are spelled but nothing votes them yet, and the
+   SoC-owned XNU patches.
 2. **Board DTS.** Must be authored from the format 1 ADT facts
    (`enchilada-facts/`, `scripts/make-enchilada-adt.py`) and the live device
    tree. The GPU wiring arrives from the SoC dtsi; the board file now also
@@ -248,7 +251,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: twenty-six checks, `all-checks True`, and a fifteen-step
+Measured on this host: twenty-seven checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -830,27 +833,94 @@ only on the fourth poll, and refuses thirteen bad calls without touching the bus
 `python scripts/check-rsc-vote.py` exits 0 with `ok: package/Sdm845Rsc.h's 12 TCS
 registers, the 672/20 byte geometry and the 0x179e0000+0xd00 windows match the
 driver's ver-2.7 table and the tree's rsc node (qcom,drv-id = 2, tcs-offset 0xd00,
-tcs-config <2 2 0 3 1 3 3 1>, no interrupt yet), and the test pins the three
-derived addresses`. Twenty mutations under `work/tmp/rsc_vote_negatives.py` exit 1:
-each of the twelve offsets moved one at a time (ADDR onto DATA's, STATUS onto
+tcs-config <2 2 0 3 1 3 3 1>, SPI index 5 = hwirq 37), and the test pins the three
+derived addresses`. Twenty-two mutations under `work/tmp/rsc_vote_negatives.py`
+exit 1: each of the twelve offsets moved one at a time (ADDR onto DATA's, STATUS onto
 CLEAR's, RESP one word up), the TCS stride at 640, the command stride at 24,
 `MSGID_WRITE` at bit 15, the AMC trigger at bit 20, `MSGID_LEN` at 9, the TCS offset
 at 0xc00, the DRV base four kilobytes up, a third active TCS, the TCS window one
 page short, the TCS window one page late, the DRV window down to a word, the RSC
 node missing a whole window, `qcom,tcs-offset` disagreeing with its own ranges,
-`qcom,drv-id` at 3, the active pair config at 3, an `interrupts` property coming
-back, the test's `0x179E0FB4` moved a byte, and the module hard-coding the TCS base
-instead of deriving it.
+`qcom,drv-id` at 3, the active pair config at 3, the interrupt index at 6, the
+interrupt flags at 0, the test's `0x179E0FB4` moved a byte, and the module
+hard-coding the TCS base instead of deriving it.
 
-Two things are still missing before a vote reaches a rail. The first is the
-address: an RPMh command carries a 19-bit resource address (slave id << 16 |
-offset), and this repository has not yet measured which slave and which offset the
-CX rail is at -- the vendor's `rpmh-regulator-ldoNN` containers name the resource
-(`ldoa14`) but not the register the command lands in. The second is a caller: no
-board module invokes `Sdm845RscWrite`, so `Sdm845Rsc` is a transport with a green
-test and no traffic, which is the honest state to be in until the address is
-measured. The GPU path is unaffected: its cold-start votes go through the GMU's own
-RSCC window at `0x506a000 + 0x23000`, which is a different block entirely.
+The address a vote carries is not in the device tree. A dumped
+`/soc/rpmh-regulator-ldoa14` names its resource (`qcom,resource-name = "ldoa14"`),
+its mailbox (`mboxes = <&apps_rsc 0>`), the PMIC type and the mode thresholds, and
+its active child carries `qcom,init-voltage` / `qcom,init-mode` / min / max -- but no
+number for the register the command lands in. It comes from cmd-db, which the
+bootloader fills: `pd->addr = cmd_db_read_addr(pd->res_name)` in
+`drivers/pmdomain/qcom/rpmhpd.c`, and the SDM845 CX domain's `res_name` is
+**`"cx.lvl"`**, not `"cx"`. That is why `Sdm845Rpmpd` takes the address as a
+parameter at run time rather than baking one in, and why `check-rpmpd-vote.py`
+refuses a module that invents a `0x` literal. The first caller is described in the
+next section.
+
+## The power-domain vote
+
+`package/Sdm845Rpmpd.h` and `package/Sdm845Rpmpd.c` are the RPMh corner voter: the
+first object in this repository that writes through the RSC transport. The shape
+comes from `drivers/pmdomain/qcom/rpmhpd.c` (v6.6), quoted here because the
+constants are the whole contract:
+
+    rpmhpd_send_corner()
+        struct tcs_cmd cmd = { .addr = pd->addr, .data = corner, };
+        if (sync) rpmh_write(pd->dev, state, &cmd, 1);
+        else      rpmh_write_async(pd->dev, state, &cmd, 1);
+
+    rpmhpd_aggregate_corner()
+        bool sync = (active_corner > pd->active_corner);
+        active_corner = max(this_active_corner, peer_active_corner);
+
+So one vote is one command: the corner in the data word, the caller's address in the
+address word, and a response request only when the corner rises. The module keeps
+`current_corner` (0 = off, the way Linux finds the domain) and sends
+`command.wait = sync` with `Sdm845RscWrite(..., 1u, sync, ...)`. A descent is
+asynchronous on hardware, but this transport has no interrupt handler, so it still
+polls for the completion and reclaims the TCS slot: a vote that returns while its
+TCS is busy would report success for a command that had not been accepted. The
+header says so at the `sync` decision, and the test asserts that a descent is one
+command with `0x00010008` (write, no response request) and one poll.
+
+The rate table is the tree's `mdp_opp_table`, not a second source of truth: the
+four rows are `19200000 -> min_svs`, `171428571 -> low_svs`, `344000000 -> svs_l1`,
+`430000000 -> nom`, and `Sdm845RpmpdCornerForRate()` picks the smallest row that
+covers a requested rate, clamps below the first row, and refuses anything above
+430 MHz with `RateTooHigh` rather than rounding a display rate it cannot run.
+
+`package/test_sdm845rpmpd.c` links the real transport against its own fake mailbox
+and asserts the command words a single vote leaves behind: `CMD_MSGID` 0x00010108
+(len 8, write, response request), `CMD_ADDR` 0x0002c000 (the caller's address), the
+corner in `CMD_DATA`, the enable word reclaimed to zero, and the `IRQ_CLEAR` bit. It
+also pins a descent (`0x00010008`, still one poll), the four rate rows, a rate above
+430 MHz leaving the corner alone, a zero address refused as `NoAddress` rather than
+written to the bus, an out-of-range address refused, a non-existent corner refused,
+an unknown corner name refused, a completion that never arrives returning
+`Transport` with the corner unchanged, and a write that fails mid-sequence.
+
+`python scripts/check-rpmpd-vote.py` exits 0 with `ok: package/Sdm845Rpmpd.c's ten
+corners are the tree's rpmhpd_opp_table (16/48/64/128/192/256/320/336/384/416), its
+four MDP rates are the tree's mdp_opp_table rows (19200000->min_svs,
+171428571->low_svs, 344000000->svs_l1, 430000000->nom), and one vote is one
+Sdm845RscWrite() carrying the corner as data and the caller's address`. Fourteen
+mutations under `work/tmp/rpmpd_vote_negatives.py` exit 1: the header's NOM level at
+255, a module corner renamed `svs_l0`, an MDP rate moved to `345000000`, an MDP row
+asking for `svs` where the tree asks `svs_l1`, a corner row deleted (nine of ten),
+`command.data = corner + 1u`, the sync comparison flipped to `<`, a second
+`Sdm845RscWrite` call, an invented address literal, the resource id shortened to
+`"cx"`, the tree's NOM level at 255, the tree's top row asking for `svs_l1`, and the
+tree's `opp-430000000` renamed `opp-431000000`. The checker scans only the
+`mdp_opp_table` block for the rate rows: a file-wide regex also reads the five
+`dsi_opp_table` rows and then reports nine of them as extra.
+
+Nothing calls the voter yet. `Sdm845DisplayBringUp` writes the DISPCC 200 MHz
+configuration directly and has no cmd-db reader, so a corner vote there would be a
+write to an address it cannot know before the payload has parsed cmd-db on the
+device. The transport, the voter and the shape are tested; the missing piece is a
+cmd-db read, and `scripts/check-rpmpd-vote.py` keeps the shape honest until then.
+The GPU path is unaffected: its cold-start votes go through the GMU's own RSCC
+window at `0x506a000 + 0x23000`, which is a different block entirely.
 
 ## IOMMU cells
 
