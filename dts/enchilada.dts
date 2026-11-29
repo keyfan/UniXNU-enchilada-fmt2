@@ -4,19 +4,15 @@
  * OnePlus 6 (A6003) / enchilada / SDM845 - board hardware description
  * for UniXNU format 2.
  *
- * The shared SDM845 resources (CPU topology, PSCI, GICv3, UFS controller,
- * UFS PHY, architectural timer, apps SMMU, TLMM) live in the SoC repository
- * and arrive through the /include/ below.  This file keeps only what is true
- * of *this board*: the DRAM extent and the board identity.
+ * The shared SDM845 resources (CPU topology, PSCI, GICv3, TLMM, GCC, RSC,
+ * UFS controller, UFS PHY, apps SMMU, Adreno SMMU, GPUCC, GMU, kgsl_3d0)
+ * live in the SoC repository and arrive through the /include/ below.  This
+ * file keeps only what is true of *this board*.
  *
  * The include is resolved by dtc's -i search path: scripts/unixnu/devicetree.py
  * passes one -i per [device_tree] include_dirs entry, and board.toml declares
  * include_dirs = ["soc:dts"].  tools/dtslib.py mirrors that resolution so the
  * offline checks read exactly the file the compiler will.
- *
- * BUILD STATUS: the SoC DTSI is a working draft in work/UniXNU-sdm845-common,
- * reached through a feed `local` entry.  UniXNU ships no SDM845 SoC repository,
- * so nothing here has been compiled with dtc yet - this host has no dtc.
  */
 
 /include/ "sdm845.dtsi"
@@ -26,7 +22,7 @@
 	compatible = "oneplus,enchilada", "qcom,sdm845";
 
 	/*
-	 * Derived, not copied.  The live FDT declares two ranges:
+	 * [LOCAL] Derived from the live FDT, which declares two ranges:
 	 *   <0x0 0x80000000 0x1 0x0 0x1 0x80000000 0x0 0xfc8a0000>
 	 * i.e. 0x80000000 + 4 GiB, then 0x180000000 + 0xfc8a0000 (3.95 GiB),
 	 * for 7.95 GiB total.  scripts/unixnu/devicetree.py:302-304 requires
@@ -42,5 +38,104 @@
 	memory@80000000 {
 		device_type = "memory";
 		reg = <0x0 0x80000000 0x1 0xfc8a0000>;
+	};
+
+	/*
+	 * [LOCAL] Reserved-memory nodes copied from the live FDT
+	 * (enchilada-facts/parsed.txt, device tree 2 -- the one this phone
+	 * boots).  Sizes are exact; every region below is no-map, so the
+	 * payload allocator must never hand these pages out.
+	 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		hyp_region: hyp@85700000 {
+			reg = <0x0 0x85700000 0x0 0x600000>;
+			no-map;
+		};
+		xbl_region: xbl@85e00000 {
+			reg = <0x0 0x85e00000 0x0 0x100000>;
+			no-map;
+		};
+		removed_region: removed@85fc0000 {
+			reg = <0x0 0x85fc0000 0x0 0x4b40000>;
+			no-map;
+		};
+		qseecom_region: qseecom@8ab00000 {
+			reg = <0x0 0x8ab00000 0x0 0x1400000>;
+			no-map;
+		};
+		camera_region: camera@8bf00000 {
+			reg = <0x0 0x8bf00000 0x0 0x500000>;
+			no-map;
+		};
+		ips_fw_region: ips-fw@8c400000 {
+			reg = <0x0 0x8c400000 0x0 0x10000>;
+			no-map;
+		};
+		ipa_gsi_region: ipa-gsi@8c410000 {
+			reg = <0x0 0x8c410000 0x0 0x5000>;
+			no-map;
+		};
+		/* The GMU firmware gets this 8 KiB window; the GPU cold start
+		 * must not overlap it. */
+		gpu_region: gpu@8c415000 {
+			reg = <0x0 0x8c415000 0x0 0x2000>;
+			no-map;
+		};
+		adsp_region: adsp@8c500000 {
+			reg = <0x0 0x8c500000 0x0 0x1a00000>;
+			no-map;
+		};
+		wlan_fw_region: wlan-fw@8df00000 {
+			reg = <0x0 0x8df00000 0x0 0x100000>;
+			no-map;
+		};
+		modem_region: modem@8e000000 {
+			reg = <0x0 0x8e000000 0x0 0x7800000>;
+			no-map;
+		};
+		video_region: video@95800000 {
+			reg = <0x0 0x95800000 0x0 0x500000>;
+			no-map;
+		};
+		cdsp_region: cdsp@95d00000 {
+			reg = <0x0 0x95d00000 0x0 0x900000>;
+			no-map;
+		};
+		mba_region: mba@96600000 {
+			reg = <0x0 0x96600000 0x0 0x200000>;
+			no-map;
+		};
+		slpi_region: slpi@96800000 {
+			reg = <0x0 0x96800000 0x0 0x1400000>;
+			no-map;
+		};
+		pil_spss_region: pil-spss@97c00000 {
+			reg = <0x0 0x97c00000 0x0 0x100000>;
+			no-map;
+		};
+		cont_splash_region: splash@9d400000 {
+			reg = <0x0 0x9d400000 0x0 0x2400000>;
+			no-map;
+		};
+		bootloader_log_mem: bootloader-log@9fff7000 {
+			reg = <0x0 0x9fff7000 0x0 0x100000>;
+			no-map;
+		};
+		param_mem: param@ac200000 {
+			reg = <0x0 0xac200000 0x0 0x100000>;
+			no-map;
+		};
+		ramoops: ramoops@ac300000 {
+			reg = <0x0 0xac300000 0x0 0x400000>;
+			no-map;
+		};
+		mtp_mem: mtp@ac700000 {
+			reg = <0x0 0xac700000 0x0 0xb00000>;
+			no-map;
+		};
 	};
 };

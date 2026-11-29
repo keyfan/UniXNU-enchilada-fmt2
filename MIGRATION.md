@@ -124,6 +124,24 @@ $ echo $?
 0
 ```
 
+## Measured: `unixnu tree` on Windows
+
+`unixnu tree` gets past module resolution and starts assembling
+`out/<device>/<profile>/<device>/tree`, then stops at the first link:
+
+```
+File "...\scripts\unixnu\tree.py", line 27, in _link
+    link.symlink_to(Path(target).resolve())
+OSError: [WinError 1314] A required privilege is not held by the client
+```
+
+The assembler hard-links every module into the tree with `os.symlink`, and this
+Windows account has no `SeCreateSymbolicLinkPrivilege`. WSL is not installed on
+this host, so `tree`/`build` can only be exercised on the Linux CI runner. The
+workflow in `.github/workflows/format2.yml` does exactly that (status →
+defconfig → fetch → tree → porting-record check); it needs the fork and the SoC
+layer published under the two repository names it names.
+
 ## Why this order
 
 The format 2 path replaces the hand-rolled probe blocks with the upstream

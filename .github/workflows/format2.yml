@@ -1,0 +1,83 @@
+name: format 2
+
+# Validates the format-2 device repository on a glibc Linux runner:
+#   unixnu defconfig -> unixnu fetch -> unixnu tree
+#
+# The three repositories must be visible as siblings because feeds.toml uses
+# `local = "../UniXNU-sdm845-common"` and board.toml uses
+# `[package] unixnu = "../UniXNU-fmt2"`.  Adjust the two `repository:` values
+# below once the fork and the SoC layer are published.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Check out the UniXNU fork (device-fork Adreno650 catalog)
+        uses: actions/checkout@v4
+        with:
+          repository: keyfan/UniXNU-fmt2
+          path: UniXNU-fmt2
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check out the SDM845 SoC layer
+        uses: actions/checkout@v4
+        with:
+          repository: keyfan/UniXNU-sdm845-common
+          path: UniXNU-sdm845-common
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check out the pinned UniXNU upstream (profile sources)
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          path: UniXNU
+          ref: 0251c95b021d5bc023f388b63a5d9549106a6e99
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve feeds, components and patches
+        working-directory: device
+        run: |
+          python ../UniXNU-fmt2/unixnu status -D "$PWD"
+
+      - name: Select the defconfig
+        working-directory: device
+        run: |
+          python ../UniXNU-fmt2/unixnu defconfig enchilada_defconfig -D "$PWD"
+
+      - name: Fetch modules (writes unixnu.lock)
+        working-directory: device
+        run: |
+          python ../UniXNU-fmt2/unixnu fetch -D "$PWD"
+
+      - name: Assemble the build tree
+        working-directory: device
+        run: |
+          python ../UniXNU-fmt2/unixnu tree -D "$PWD"
+
+      - name: Validate the porting record
+        working-directory: device
+        run: |
+          python ../UniXNU-fmt2/scripts/porting-record.py check --device "$PWD"
+
+      - name: Upload the lock file
+        uses: actions/upload-artifact@v4
+        with:
+          name: unixnu-lock
+          path: device/unixnu.lock
+          if-no-files-found: warn
