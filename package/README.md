@@ -239,7 +239,7 @@ Host tests (they build and run on any host, no device needed):
 - `test_sdm845gmuboardconfig.c`: the four-window layout and its refusals — a wrong IOVA, a short
   window, an unaligned span, the firmware sizes, the poll budget, CPU and IOVA aliasing, a firmware
   image that shares a span, and the arena carve at its minimum size.
-- `test_sdm845gmupplatform.c`: the window binder — the three pinned windows, the byte-size,
+- `test_sdm845gmuplatform.c`: the window binder — the three pinned windows, the byte-size,
   alignment and bounds refusals, the read, write and barrier counters, and the clock wrapper
   around the caller's `now_us`/`wait_us`.
 - `test_sdm845gpuwindows.c`: the window adapters — the six windows, the three callback tables, the

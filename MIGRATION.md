@@ -207,7 +207,7 @@ and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gmufirmware`, `test_sdm845gpucc`, `test_sdm845dispcc`,
 `test_sdm845panelpower`, `test_sdm845dsilink`, `test_sdm845dsipanel`,
 `test_sdm845gpuattach`, `test_sdm845gpupath`,
-`test_sdm845gmusmmu`, `test_sdm845gmu`, `test_sdm845gmupplatform`,
+`test_sdm845gmusmmu`, `test_sdm845gmu`, `test_sdm845gmuplatform`,
 `test_sdm845gpuwindows`, `test_sdm845gpubringup`, `test_sdm845gpuprobe`);
 the firmware test compiles the array the generator derives from
 `firmware/a630_gmu.bin` first, which is why the generator runs at the top of that
@@ -258,8 +258,58 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: thirty-two checks, `all-checks True`, and a fifteen-step
-workflow whose only hand-written `python scripts/...` line is the generator.
+Measured on this host: thirty-one checks in the table, `all-checks True` over
+the thirty-three rows the wrapper runs, and a fifteen-step workflow whose only
+hand-written `python scripts/...` line is the generator.
+
+### The record is a claim about the tree
+
+`porting.toml` is the artifact the goal names: thirteen areas, each carrying the
+paths that hold the work, the procedure that measures it, the findings, and the
+evidence rows with the result that was actually read off a run.  Nothing compiled
+those sentences until `scripts/check-porting.py` existed, and by then three
+drifts had happened.  The DSI command-blob check had been in the workflow table
+since the table was introduced and appeared in **no** area.  `MIGRATION.md` said
+"thirty-two checks" while the table ran thirty — the sentence had been edited
+against the wrapper's *row* count, which includes the generator and the `unixnu`
+steps, so it drifted every time a row was added.  And
+`package/test_sdm845gmupplatform.c` was named for a module called
+`Sdm845GmuPlatform.c`: a doubled letter nothing noticed because nothing checked
+the mapping.
+
+Four families of claim are now rules:
+
+* **Shape** — `schema_version = 1`, a `[device]` name, unique area ids, exactly
+  the twelve area keys, a status from `implemented`/`planned`/`partial`/`blocked`,
+  no blank list entry, no repeated finding, and every evidence row with a `kind`
+  from `source`/`command`/`measurement`, a `reference` and a `result`.
+* **Coverage** — every `check-*.py` in the `scripts/run-checks.py` table must
+  appear in some area's evidence, and no area may cite a checker the table does
+  not run.  The second half is the one that catches a checker written, tried once
+  and never wired; the first half is the one that catches a checker wired and
+  never explained.
+* **Counts** — `MIGRATION.md`'s spelled check count equals the table's length,
+  `ARCHIVES.md`'s handwritten source count equals the `package/Sdm845*.c` list in
+  `scripts/build-enchilada-gmu.py`, and its object count equals that list plus
+  the generated image.  Every round of this port added one or the other, and each
+  time a sentence two files away had to be remembered; here the memory is a rule.
+* **Tests** — every compiled board source has `package/test_<source>.c`, so the
+  name mapping cannot rot the way `test_sdm845gmupplatform.c` did.
+
+Measured: `ok: porting.toml's 13 areas describe 140 paths and 77 evidence rows
+that all resolve, cite every one of the 31 checks the workflow runs and nothing
+it does not, and the prose counts agree with the tree (31 checks, 20 handwritten
+board sources, 21 objects, 25 host tests)`.  Fifteen mutations under
+`work/tmp/porting_negatives.py` exit 1 with their own sentence — a schema
+version, a missing key, an unknown key, a duplicated id, an invented status, a
+blank finding, a path that does not exist, an evidence file that does not exist,
+an evidence kind outside the vocabulary, a cited checker the table does not run,
+a checked script the record forgets, the three stale counts, and a board source
+whose host test is missing — and the clean run passes before and after.
+
+The limit is honest: the script sees only this checkout.  A reference that names
+the SoC or the framework repository is prose to it, so a rename there still has
+to be caught by the other checkers or by `unixnu porting-record`.
 
 ### Publish readiness is its own state
 
@@ -1851,7 +1901,7 @@ short window, a misaligned base and a byte count that is not a multiple of four,
 pins each window's minimum size (`0x30000`/`0x10000`/`0x10000`), bounds every 32-bit
 access inside its window, counts reads, writes and barriers, and wraps the caller's
 `now_us`/`wait_us` into `Sdm845GmuServices`. The GPU and CX windows stay with the
-driver, which has its own mapping. `package/test_sdm845gmupplatform.c` pins the
+driver, which has its own mapping. `package/test_sdm845gmuplatform.c` pins the
 binding, the access and size refusals, the counters and the clock wrapper.
 
 `package/Sdm845GpuWindows.c` / `.h` sit one level above that binder and are what a

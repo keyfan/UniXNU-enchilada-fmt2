@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The UniXNU authors. SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Hold the porting record to the tree it describes.
+
+`porting.toml` is a claim about this repository: these files carry this work,
+this command measures it, and this number is true.  Nothing in the repository
+compiled those sentences until this script existed, so a rename left a dangling
+path behind and a new checker could sit unrecorded.  This runs three kinds of
+check:
+
+  * shape     -- the keys every area must carry, allowed statuses, unique ids,
+                 non-empty lists, no repeated finding;
+  * references -- every path and every evidence reference resolves in this
+                 checkout, and every automatic check in the
+                 `scripts/run-checks.py` table appears in some area's evidence
+                 (the other direction -- an evidence row citing a checker that
+                 the table does not run -- is refused too);
+  * counts    -- the numbers the prose quotes (`MIGRATION.md`'s check count,
+                 `ARCHIVES.md`'s handwritten source count and object count) equal
+                 what the code and the table actually hold.
+
+The counts are the part that rots quietly: every round of this port has added a
+checker or a board source, and each one had to remember to edit a sentence two
+files away.  Here that memory is a rule.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RECORD = ROOT / "porting.toml"
+TABLE = ROOT / "scripts" / "run-checks.py"
+BUILD = ROOT / "scripts" / "build-enchilada-gmu.py"
+MIGRATION = ROOT / "MIGRATION.md"
+ARCHIVES = ROOT / "ARCHIVES.md"
+PACKAGE = ROOT / "package"
+
+REQUIRED = ("id", "status", "components", "paths", "inputs", "configuration", "procedure",
+            "findings", "completion", "limits", "next_action", "evidence")
+LIST_KEYS = ("paths", "inputs", "procedure", "findings", "completion", "limits", "next_action",
+             "evidence")
+STATUSES = ("implemented", "planned", "partial", "blocked")
+KINDS = ("source", "command", "measurement")
+# A reference is treated as a path in this checkout when its first segment names
+# something the repository has at the top level.  Anything else ("unixnu
+# status", a URL) is prose or a command and is left alone.
+PATH_PREFIXES = {"board.toml", "feeds.toml", "soc.toml", "porting.toml", "MIGRATION.md",
+                 "ARCHIVES.md", "PUBLISHING.md", "package", "scripts", "dts", "patches",
+                 "configs", "firmware", "drivers", "docs"}
+
+WORDS = {
+    "twenty": 20, "twenty-one": 21, "twenty-two": 22, "twenty-three": 23, "twenty-four": 24,
+    "twenty-five": 25, "twenty-six": 26, "twenty-seven": 27, "twenty-eight": 28,
+    "twenty-nine": 29, "thirty": 30, "thirty-one": 31, "thirty-two": 32, "thirty-three": 33,
+    "eighteen": 18, "nineteen": 19,
+}
+
+
+def mask_comments(text: str) -> str:
+    """Replace comment bodies with spaces, keeping every offset."""
+    out = list(text)
+    index = 0
+    length = len(text)
+    while index < length:
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            end = length if end < 0 else end + 2
+            for pos in range(index, end):
+                if out[pos] != "\n":
+                    out[pos] = " "
+            index = end
+        elif text.startswith("#", index):
+            end = text.find("\n", index)
+            end = length if end < 0 else end
+            for pos in range(index, end):
+                out[pos] = " "
+            index = end
+        else:
+            index += 1
+    return "".join(out)
+
+
+def table_checks() -> list[str]:
+    """The script names the workflow's table runs, in order."""
+    text = TABLE.read_text(encoding="utf-8")
+    return re.findall(r'\("([a-z0-9-]+)",\s*"(check-[a-z0-9-]+\.py)"', text)
+
+
+def compiled_sources() -> list[str]:
+    """The package/*.c sources the board archive recipe compiles."""
+    text = mask_comments(BUILD.read_text(encoding="utf-8"))
+    return re.findall(r"package/(Sdm845[\w]*\.c)", text)
+
+
+def is_path_reference(reference: str) -> bool:
+    if " " in reference or "://" in reference:
+        return False
+    first = reference.split("/")[0]
+    return first in PATH_PREFIXES
+
+
+def check_shape(data: dict, problems: list[str]) -> int:
+    areas = data.get("area")
+    if not isinstance(areas, list) or not areas:
+        problems.append("porting.toml has no [[area]] tables")
+        return 0
+    if data.get("schema_version") != 1:
+        problems.append(f"schema_version is {data.get('schema_version')!r}, not 1")
+    device = data.get("device")
+    if not isinstance(device, dict) or not device.get("name"):
+        problems.append("the record does not name its device under [device]")
+    seen: set[str] = set()
+    for index, area in enumerate(areas):
+        name = area.get("id")
+        if not name:
+            problems.append(f"area {index} has no id")
+            continue
+        if name in seen:
+            problems.append(f"two areas are called {name}")
+        seen.add(name)
+        missing = [key for key in REQUIRED if key not in area]
+        if missing:
+            problems.append(f"{name}: missing key(s) {', '.join(missing)}")
+        extra = [key for key in area if key not in REQUIRED]
+        if extra:
+            problems.append(f"{name}: unknown key(s) {', '.join(extra)}")
+        if area.get("status") not in STATUSES:
+            problems.append(f"{name}: status {area.get('status')!r} is not one of "
+                            f"{', '.join(STATUSES)}")
+        for key in LIST_KEYS:
+            if key == "evidence":
+                # Evidence rows are tables, not sentences; check_shape below
+                # holds each of them to its own keys.
+                continue
+            value = area.get(key)
+            if not isinstance(value, list) or not value:
+                problems.append(f"{name}: {key} is empty")
+                continue
+            for position, entry in enumerate(value):
+                if not isinstance(entry, str) or not entry.strip():
+                    problems.append(f"{name}: {key}[{position}] is blank")
+        findings = area.get("findings") or []
+        if len(set(findings)) != len(findings):
+            problems.append(f"{name}: a finding appears twice")
+        for row in area.get("evidence") or []:
+            if not isinstance(row, dict):
+                problems.append(f"{name}: an evidence row is not a table")
+                continue
+            if row.get("kind") not in KINDS:
+                problems.append(f"{name}: evidence kind {row.get('kind')!r} is not one of "
+                                f"{', '.join(KINDS)}")
+            if not row.get("reference"):
+                problems.append(f"{name}: an evidence row has no reference")
+            if "result" not in row:
+                problems.append(f"{name}: evidence for {row.get('reference')} has no result")
+    return len(seen)
+
+
+def check_references(data: dict, problems: list[str]) -> tuple[int, int]:
+    paths = 0
+    references = 0
+    recorded: set[str] = set()
+    for area in data["area"]:
+        for entry in area.get("paths") or []:
+            paths += 1
+            if not (ROOT / entry).exists():
+                problems.append(f"{area['id']}: {entry} is not in the tree")
+        for row in area.get("evidence") or []:
+            reference = row.get("reference", "")
+            if not reference:
+                continue
+            references += 1
+            if is_path_reference(reference):
+                if not (ROOT / reference).exists():
+                    problems.append(f"{area['id']}: evidence cites {reference}, which is not in "
+                                    f"the tree")
+                if reference.startswith("scripts/"):
+                    recorded.add(reference.split("/")[-1])
+    return paths, references, recorded
+
+
+def check_table_coverage(recorded: set[str], problems: list[str]) -> int:
+    checks = table_checks()
+    names = [script for _, script in checks]
+    for name in names:
+        if name not in recorded:
+            problems.append(f"no area records {name}, which the workflow runs")
+    for name in sorted(recorded):
+        if name.startswith("check-") and name not in names:
+            problems.append(f"an area cites {name}, which scripts/run-checks.py does not run")
+    return len(names)
+
+
+def check_counts(names_in_table: int, problems: list[str]) -> tuple[int, int]:
+    migration = MIGRATION.read_text(encoding="utf-8")
+    match = re.search(r"Measured on this host: ([a-z-]+) checks", migration)
+    if match is None:
+        problems.append("MIGRATION.md no longer quotes a check count in words")
+    else:
+        claimed = WORDS.get(match.group(1))
+        if claimed is None:
+            problems.append(f"MIGRATION.md quotes {match.group(1)!r}, which this script cannot read")
+        elif claimed != names_in_table:
+            problems.append(f"MIGRATION.md says {match.group(1)} checks, the table runs "
+                            f"{names_in_table}")
+
+    sources = compiled_sources()
+    unique = list(dict.fromkeys(sources))
+    archives = ARCHIVES.read_text(encoding="utf-8")
+    match = re.search(r"([a-z-]+) handwritten sources", archives)
+    if match is None:
+        problems.append("ARCHIVES.md no longer quotes a handwritten source count")
+    else:
+        claimed = WORDS.get(match.group(1))
+        if claimed is None:
+            problems.append(f"ARCHIVES.md quotes {match.group(1)!r}, which this script cannot read")
+        elif claimed != len(unique):
+            problems.append(f"ARCHIVES.md says {match.group(1)} handwritten sources, the board "
+                            f"recipe compiles {len(unique)}")
+
+    match = re.search(r"([a-z-]+) handwritten sources\s+plus the generated[^—]*—\s*([a-z-]+)\s+objects",
+                      archives)
+    if match is None:
+        problems.append("ARCHIVES.md no longer quotes an object count")
+    else:
+        claimed = WORDS.get(match.group(2))
+        if claimed is None:
+            problems.append(f"ARCHIVES.md quotes {match.group(2)!r} objects, which this script "
+                            f"cannot read")
+        elif claimed != len(unique) + 1:
+            problems.append(f"ARCHIVES.md says {match.group(2)} objects, the written sources plus "
+                            f"the generated image make {len(unique) + 1}")
+    return len(unique), len(unique) + 1
+
+
+def check_tests(problems: list[str]) -> int:
+    """Every compiled source has a host test of the same name."""
+    tests = {path.name for path in PACKAGE.glob("test_sdm845*.c")}
+    missing = []
+    for source in compiled_sources():
+        stem = source[:-2]
+        wanted = f"test_{stem.lower()}.c"
+        if wanted not in tests:
+            missing.append(f"{source} (expected package/{wanted})")
+    if missing:
+        problems.append(f"board sources without their host test: {'; '.join(missing)}")
+    return len(tests)
+
+
+def main() -> int:
+    problems: list[str] = []
+    data = tomllib.loads(RECORD.read_text(encoding="utf-8"))
+    areas = check_shape(data, problems)
+    paths, references, recorded = check_references(data, problems)
+    in_table = check_table_coverage(recorded, problems)
+    sources, objects = check_counts(in_table, problems)
+    tests = check_tests(problems)
+
+    if problems:
+        for problem in problems:
+            print(f"FAIL: {problem}")
+        return 1
+    print(f"ok: porting.toml's {areas} areas describe {paths} paths and {references} evidence rows "
+          f"that all resolve, cite every one of the {in_table} checks the workflow runs and nothing "
+          f"it does not, and the prose counts agree with the tree ({in_table} checks, {sources} "
+          f"handwritten board sources, {objects} objects, {tests} host tests)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

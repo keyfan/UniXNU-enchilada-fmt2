@@ -59,7 +59,7 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
 6. **The I/O table** — a kernel caller has the three device-tree windows, not the callbacks the cold
    start wants. `package/Sdm845GmuPlatform.c` binds them (`Sdm845GmuPlatformBind`) and wraps the clock
    (`Sdm845GmuPlatformServices`); it bounds every access and counts reads, writes and barriers so a
-   fault can be attributed. `package/test_sdm845gmupplatform.c` covers the refusals.
+   fault can be attributed. `package/test_sdm845gmuplatform.c` covers the refusals.
 7. **The display clocks, when the panel is used** — `package/Sdm845Dispcc.c` votes the two GCC display
    GPLL0 gates (`0x52004` bits 18/19), `gcc_disp_ahb_clk`/`gcc_disp_axi_clk` and the six DISPCC
    branches, after programming `disp_cc_mdss_mdp_clk_src` to its 200 MHz row (CFG `0x00000405`, source
@@ -156,7 +156,7 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       windows (GMU core, RSCC at `+0x23000`, PDC) into the `Sdm845GmuIo` callback table the cold start
       takes, refuses a null, short or misaligned window, bounds every access, counts reads, writes and
       barriers, and wraps the caller's clock into `Sdm845GmuServices`. Host-tested by
-      `package/test_sdm845gmupplatform.c`; the GPU and CX windows stay with the driver.
+      `package/test_sdm845gmuplatform.c`; the GPU and CX windows stay with the driver.
 - [x] The kernel-side window adapters — `package/Sdm845GpuWindows.c` joins the six windows a probe owns
       (GCC, GPUCC, the Adreno SMMU and the GMU's core/RSCC/PDC) into the four callback tables the modules
       take, plus the `Sdm845GmuServices` clock wrapper, so the board entry can be called with device-tree
@@ -252,7 +252,7 @@ Host-test coverage, one line per module:
 | `package/test_sdm845gmusmmu.c` | SMMU geometry, the measured defaults, the install path, the refusals, the fault decode |
 | `package/test_sdm845gmuboardconfig.c` | The four-window layout, the arena carve, the firmware and poll-budget checks, the alignment/IOVA/window/aliasing refusals |
 | `package/test_sdm845gmufirmware.c` | The 32768-byte image, its SHA-256, the FNV-1a check over all of it, the first sixteen bytes and the zeroed tail, the four-byte alignment, the arena carve accepting it, and the 16-byte / 1-MiB / missing-pointer refusals |
-| `package/test_sdm845gmupplatform.c` | The three pinned windows, the byte-size/alignment/bounds refusals, the read/write/barrier counters, the clock wrapper |
+| `package/test_sdm845gmuplatform.c` | The three pinned windows, the byte-size/alignment/bounds refusals, the read/write/barrier counters, the clock wrapper |
 | `package/test_sdm845gpuwindows.c` | The six window adapters, the per-window counters, the pinned minimums, the bounds checks at the last word, the clock cookie and wait accounting |
 | `package/test_sdm845gpubringup.c` | The GCC → GPUCC → SMMU → GMU order, the stop-at-first-failure rule, the completed mask, the stage names, argument and partial-table refusals |
 | `package/test_sdm845gpuattach.c` | The six window refusals (missing, short, misaligned), the RSCC slice derived from the core window, the firmware/poll/SID/CbNDX defaults, the caller's limits, GCC running to completion over the fake window, GPUCC stopping the walk before it writes, the untouched late windows and the intact guards |

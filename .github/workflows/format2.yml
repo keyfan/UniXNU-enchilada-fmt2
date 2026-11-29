@@ -99,8 +99,8 @@ jobs:
           clang -std=c11 -Wall -Wextra -Werror -I package \
             package/Sdm845GmuSmmu.c package/test_sdm845gmusmmu.c -o build/host/test_sdm845gmusmmu
           clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware \
-            package/Sdm845GmuPlatform.c package/test_sdm845gmupplatform.c \
-            -o build/host/test_sdm845gmupplatform
+            package/Sdm845GmuPlatform.c package/test_sdm845gmuplatform.c \
+            -o build/host/test_sdm845gmuplatform
           clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware -I build/enchilada-gmu \
             package/Sdm845Gmu.c build/enchilada-gmu/Sdm845GmuFirmware.c package/test_sdm845gmu.c \
             package/test_sdm845gmu_hfi.c \
@@ -153,7 +153,7 @@ jobs:
                       test_sdm845gpucc test_sdm845dispcc test_sdm845panelpower \
                       test_sdm845dsilink test_sdm845dsipanel test_sdm845displaybringup \
                       test_sdm845gmusmmu test_sdm845gmu \
-                      test_sdm845gmupplatform test_sdm845gpubringup test_sdm845gpuprobe \
+                      test_sdm845gmuplatform test_sdm845gpubringup test_sdm845gpuprobe \
                       test_sdm845gpuwindows test_sdm845gpuattach test_sdm845gpupath \
                       test_sdm845bootpath test_sdm845hfipayload; do
             echo "== $test"
