@@ -147,19 +147,67 @@
 			no-map;
 		};
 	};
+};
 
-	/*
-	 * [LOCAL] The 2.8 V rail the touch controller asks for. The live FDT
-	 * points vdd_2v8-supply at pm8998_l28 (phandle 0x345); this draft has no
-	 * PMIC regulator nodes yet, so the board declares the rail it needs as a
-	 * fixed always-on regulator and the PMIC binding can replace it later.
-	 */
-	vdd_touch: regulator-touch-2v8 {
-		compatible = "regulator-fixed";
-		regulator-name = "vdd_touch_2v8";
-		regulator-min-microvolt = <0x2de600>;
-		regulator-max-microvolt = <0x2de600>;
-		regulator-always-on;
+/*
+ * [PORT] The four PM8998 LDOs this board actually uses, hung off the RPMh
+ * RSC that votes for them.  The windows are the live FDT's, read from the
+ * vendor containers /soc/rpmh-regulator-ldoNN/regulator-lNN:
+ *   ldo1  880000/880000      the DSI PHY's core rail (vdda-0p9)
+ *   ldo14 1800000/1880000    the panel's vddio
+ *   ldo26 1200000/1200000    the DSI controller's vdda-1p2
+ *   ldo28 2856000/3008000    the touch controller's vdd_2v8
+ * Only these four are described: they are the rails this draft's nodes
+ * consume, and describing a regulator nothing asks for would be a vote the
+ * cold start never has a reason to send.
+ *
+ * Shape: upstream sdm845-mtp.dts attaches one per-PMIC container to
+ * &apps_rsc with `compatible = "qcom,pm8998-rpmh-regulators"`,
+ * `qcom,pmic-id = "a"` and children named by PMIC resource (ldoN), and the
+ * driver derives each rail's name from that pair -- so the children carry no
+ * regulator-name.  The vendor tree instead uses one container PER rail
+ * (/soc/rpmh-regulator-ldoa14 with qcom,resource-name = "ldoa14",
+ * qcom,regulator-type = "pmic4-ldo", mboxes = <&apps_rsc 0>, and three
+ * children for the active/sleep/ao sets); the mainline shape collapses that
+ * and is what the RPMh regulator driver expects.  Being a child of the RSC
+ * node is what gives the container its mbox client.
+ *
+ * Deliberate omissions: (1) the vdd-*-supply parents upstream declares --
+ * their SMPS parents have no node here, and a phandle to nothing does not
+ * compile; (2) regulator-initial-mode is the raw RPMH_REGULATOR_MODE_HPM (4)
+ * because this draft has no dt-bindings on its include path; (3) the PMI8998
+ * lab/ibb rails the vendor's dsi-display nodes mention are not described,
+ * because the panel's active supply table (dsi_panel_pwr_supply_no_labibb_2)
+ * asks for vddio alone.
+ */
+&rsc {
+	pm8998-regulators {
+		compatible = "qcom,pm8998-rpmh-regulators";
+		qcom,pmic-id = "a";
+
+		vreg_l1a_0p875: ldo1 {
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+			regulator-initial-mode = <0x4>;
+		};
+
+		vreg_l14a_1p88: ldo14 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1880000>;
+			regulator-initial-mode = <0x4>;
+		};
+
+		vreg_l26a_1p2: ldo26 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <0x4>;
+		};
+
+		vreg_l28a_3p0: ldo28 {
+			regulator-min-microvolt = <2856000>;
+			regulator-max-microvolt = <3008000>;
+			regulator-initial-mode = <0x4>;
+		};
 	};
 };
 
@@ -214,9 +262,11 @@
  * address 0x20.  Every value below is copied from the live FDT node
  * /soc/i2c@a90000/synaptics-rmi-ts@20: 1080x2160 display coordinates, 15x30
  * transmit/receive electrodes, 3.0 V analog rail, reset on GPIO 99 and
- * interrupt on GPIO 125 with a falling-edge trigger.  The vendor tree also
- * declares a 1.8 V GPIO rail (synaptics,1v8-gpio on GPIO 88); it is left out
- * until the PMIC rails exist, so the controller must already be powered.
+ * interrupt on GPIO 125 with a falling-edge trigger.  The analog rail is
+ * PM8998's LDO28 (the live FDT points vdd_2v8-supply at pm8998_l28, and the
+ * vendor marks the same rail vdd_2v8); the vendor tree also declares a
+ * separate 1.8 V GPIO rail on GPIO 88, which this draft leaves out because it
+ * is a switched rail and nothing here drives its enable pin.
  */
 &i2c12 {
 	touchscreen@20 {
@@ -224,7 +274,7 @@
 		reg = <0x20>;
 		interrupt-parent = <&tlmm>;
 		interrupts = <125 0x2008>;
-		vdd_2v8-supply = <&vdd_touch>;
+		vdd_2v8-supply = <&vreg_l28a_3p0>;
 		synaptics,tx-rx-num = <15 30>;
 		synaptics,avdd-voltage = <0x2de600 0x2de600>;
 		synaptics,avdd-current = <20000>;
@@ -285,13 +335,17 @@
  *                is why they are written as DTS byte strings
  *   - reset    : the vendor reset sequence is <1 5 0 2 1 12>, i.e. assert for
  *                1 ms, wait 5 ms, release, wait 12 ms
- *   - rails    : 1.8 V vddio from the panel supply table, plus the POC/VCI
- *                enables on GPIO 25/26 that the pin states above describe
+ *   - rails    : 1.8 V vddio from PM8998's LDO14 (the panel's supply table
+ *                entry, 1800000-1880000 uV), plus the POC/VCI enables on
+ *                GPIO 25/26 that the pin states above describe
  * The vendor node also carries seed/ACL/HBM/AOD command sets, per-unit serial
  * number indices and a qcom,display-topology; those are display-driver policy
  * and are deliberately left out.
  */
 &dsi0 {
+	/* [PORT] the controller's 1.2 V core rail is PM8998's LDO26 */
+	vdda-supply = <&vreg_l26a_1p2>;
+
 	panel@0 {
 		compatible = "samsung,sofef00-m", "qcom,mdss-dsi-panel";
 		reg = <0>;
@@ -359,6 +413,9 @@
 		qcom,platform-poc-gpio = <&tlmm 25 0>;
 		qcom,platform-vci-gpio = <&tlmm 26 0>;
 
+		/* [PORT] the panel's 1.8 V vddio is PM8998's LDO14 */
+		vddio-supply = <&vreg_l14a_1p88>;
+
 		pinctrl-names = "pmx_sde", "pmx_sde_suspend";
 		pinctrl-0 = <&sde_dsi_active>;
 		pinctrl-1 = <&sde_dsi_suspend>;
@@ -389,4 +446,9 @@
 		qcom,mdss-dsi-on-command-state = "dsi_lp_mode";
 		qcom,mdss-dsi-off-command-state = "dsi_hs_mode";
 	};
+};
+
+/* [PORT] the DSI PHY's 0.9 V core rail is PM8998's LDO1 */
+&dsi0_phy {
+	vdda-supply = <&vreg_l1a_0p875>;
 };

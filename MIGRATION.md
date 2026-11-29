@@ -52,17 +52,23 @@ images until this path resolves and builds.
    DSI PHY and UFS nodes, with `rpmhcc` and the board's 38.4 MHz `xo_board` fixed
    clock, because `dt-bindings` is not on the include path;
    `scripts/check-clock-cells.py` holds each number to the binding header it came
-   from — see "Clock and power-domain cells". Still missing: the RPMh/PDC driver
-   (the provider is described, nothing programs it), the UFS PHY's two gates are
-   spelled but nothing votes them yet, and the SoC-owned XNU patches.
+   from — see "Clock and power-domain cells". The RSC node is at the board's own
+   address (`0x179e0000`, not upstream's `0x179c0000`), measured from the device's
+   mailbox node — see "The RSC is at 0x179e0000, not 0x179c0000". Still missing:
+   the RPMh/PDC driver (the provider is described, nothing programs it), the UFS
+   PHY's two gates are spelled but nothing votes them yet, and the SoC-owned XNU
+   patches.
 2. **Board DTS.** Must be authored from the format 1 ADT facts
    (`enchilada-facts/`, `scripts/make-enchilada-adt.py`) and the live device
    tree. The GPU wiring arrives from the SoC dtsi; the board file now also
    carries the Synaptics S3320 touch controller on QUP v3 SE12 (`i2c@a90000`)
-   with its three pin states and a fixed 2.8 V rail, and the Samsung
+   with its three pin states and the PM8998 rail it draws from, and the Samsung
    SOFEF00_M panel under `&dsi0` with the measured timings and command blobs,
-   all copied from the live FDT/DTBO nodes. Still missing: the UFS LUN table
-   (absent from all 24 overlay entries) and the PM8998 rails.
+   all copied from the live FDT/DTBO nodes. The four PM8998 LDOs the draft's
+   nodes use are described as a per-PMIC container on `&rsc` — see "PM8998
+   rails". Still missing: the UFS LUN table (absent from all 24 overlay
+   entries) and the PMI8998 `lab`/`ibb` rails the panel would need if its supply
+   table ever switched to `dsi_panel_pwr_supply`.
 3. **Archive plan.** The draft `[kernel] archives` has 8 entries; the
    format 1 plan has 25 builders (storage bindings, boot progress, display,
    touch, CPU frequency, gauge, SMMU survey, …). `ARCHIVES.md` maps all 25 to
@@ -234,7 +240,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: twenty-two checks, `all-checks True`, and a fifteen-step
+Measured on this host: twenty-three checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -335,19 +341,20 @@ script exit 1 with `gpu: 596000000 Hz starts at level 320, the device tree says
 256`.
 
 `python scripts/check-dts-phandles.py --soc ../UniXNU-sdm845-common` exits 0 and
-prints `ok: 48 labels and 69 references resolve across .../dts/enchilada.dts,
+prints `ok: 63 labels and 79 references resolve across .../dts/enchilada.dts,
 .../dts/sdm845.dtsi`. The device tree is split across the two repositories and
 neither host has `dtc`, so a `&label` the other file never defines would only
 fail on a Linux build; the check resolves every reference against both files and
 reports duplicate labels with both line numbers. A copy of the SoC dtsi with a
 `<&no_such_node>` reference exits 1 with the file and the line. The board file
-makes references of its own (`&tlmm`, `&i2c12`, `&vdd_touch`, `&dsi0`, the six
-touch and DSI pin states and the SoC-side joins), so the check covers both
-directions instead of only the SoC's. Most of the 41 references the clock cells
-added are the `&rpmhcc`/`&gcc`/`&gpucc`/`&dispcc`/`&dsi0_phy` parents.
+makes references of its own (`&tlmm`, `&i2c12`, `&rsc`, `&dsi0`, `&dsi0_phy`, the
+six touch and DSI pin states and the SoC-side joins), so the check covers both
+directions instead of only the SoC's. Most of the references the clock cells
+added are the `&rpmhcc`/`&gcc`/`&gpucc`/`&dispcc`/`&dsi0_phy` parents; the four
+PM8998 rails added the `&rsc` overlay and the `&vreg_*` supplies.
 
 `python scripts/check-dts-structure.py` exits 0 and prints `ok: 2 device trees,
-748 lines, brackets and statements balanced`. It is the gate that replaces the
+924 lines, brackets and statements balanced`. It is the gate that replaces the
 throwaway line filter this draft used earlier: a property value may span lines
 (`<0x0 0x01d84000 0x0 0x2500>`, the 103-byte panel command list), so the
 scanner accumulates text until a `;` with no `<`, `(` or `[` left open, tracks
@@ -514,6 +521,87 @@ SMMU's first line, apps SMMU's global line), the TLMM losing `#interrupt-cells`,
 the TLMM losing `interrupt-controller`, a PPI index outside 0..15, a specifier
 losing its flags cell, an `interrupt-names` list shorter than its specifier count,
 the touch controller moved to the GIC, and the touch GPIO number moved.
+
+## PM8998 rails
+
+The touch controller and the panel were powered by a placeholder until this
+round.  `dts/enchilada.dts` declared `vdd_touch: regulator-touch-2v8`, a
+`regulator-fixed` at 3.008 V (`0x2de600`), and pointed the touch node's
+`vdd_2v8-supply` at it, because the board had no PMIC node to point at.  The
+panel was worse off: its `vddio-supply` did not exist at all, so the 1.8 V rail
+the panel's own supply table declares lived only in a comment and in
+`package/Sdm845PanelPower.c`'s `vddio_uv`.
+
+The live FDT settles what those rails are.  Its PM8998 rails are vendor
+containers, `/soc/rpmh-regulator-ldoNN` (`compatible = "qcom,rpmh-regulator"`,
+`qcom,regulator-type = "pmic4-ldo"`, `qcom,resource-name = "ldoaNN"`,
+`mboxes = <&apps_rsc 0>`, `qcom,supported-modes = <2 4>`,
+`qcom,mode-threshold-currents = <0 1>`) with an active child `regulator-lNN`
+carrying `regulator-name = "pm8998_lNN"`, `qcom,set = <3>`, the two voltages and
+`qcom,init-mode = <2>`.  Four of them are the ones this draft's nodes consume:
+
+| rail     | window (uV)        | consumer                          |
+|----------|--------------------|-----------------------------------|
+| `ldo1`   | 880000 / 880000    | `dsi0_phy`, `vdda-0p9`            |
+| `ldo14`  | 1800000 / 1880000  | the panel, `vddio`                |
+| `ldo26`  | 1200000 / 1200000  | `dsi0`, `vdda-1p2`                |
+| `ldo28`  | 2856000 / 3008000  | `touchscreen@20`, `vdd_2v8`       |
+
+`ldo14`'s floor is the panel supply table's 1.85 V entry; its ceiling is the
+vendor's own written-out maximum, and the rail is voted inside that window.
+`ldo28` is why the placeholder was close but wrong in kind: the touch node's
+`synaptics,avdd-voltage` (3.008 V) is the rail's ceiling, not a fixed value.
+
+The shape is upstream's, not the vendor's: one per-PMIC container
+(`compatible = "qcom,pm8998-rpmh-regulators"`, `qcom,pmic-id = "a"`) hanging off
+`&rsc`, children named by PMIC resource (`ldo1`, `ldo14`, ...) and therefore
+carrying no `regulator-name`, because the driver derives the name from the PMIC
+id and the child's node name.  Being a child of the RSC node is what gives the
+container its mailbox client.  Three omissions are recorded in the tree's
+comment: upstream's `vdd-*-supply` parent properties (their SMPS parents have no
+node here, and a phandle to nothing does not compile), `regulator-initial-mode`
+as the raw `RPMH_REGULATOR_MODE_HPM` (4) since there is no `dt-bindings` on
+either include path, and the PMI8998 `lab`/`ibb` rails, because the panel's
+active supply table (`dsi_panel_pwr_supply_no_labibb_2`) asks for `vddio`
+alone.  The DSI PLL's `gdsc-supply` remains the DISPCC MDSS GDSC the SoC node
+already declares; it is a power domain, not a rail.
+
+`python scripts/check-regulators.py --soc ../UniXNU-sdm845-common` exits 0 and
+prints `ok: 4 PM8998 rails hang off the RSC at 0x179e0000 (TCS 0x179e0d00) in
+the binding's shape (ldo1 880000, ldo14 1800000-1880000, ldo26 1200000, ldo28
+2856000-3008000), 4 supplies point at them, no fixed stand-in left in
+enchilada.dts`.  It pins the RSC base against the device's mailbox node, the
+container's compatible and PMIC id, each child's node name, label, window and
+initial mode, the absence of the vendor-only properties and of `regulator-name`,
+the four consumer supplies, and the absence of a `regulator-fixed` at any rail's
+voltage.  Sixteen mutations in `work/tmp/regulators_negatives.py` exit 1, each
+restoring the file byte for byte: the RSC back at upstream's `0x179c0000`, its
+window shrunk, the container moved off the RSC, the wrong PMIC id, a vendor
+`qcom,resource-name` reappearing, the container's `compatible` losing its PMIC
+name, `ldo14`'s ceiling dropped to its floor, `ldo1`'s window drifting down, a
+rail claiming a `regulator-name`, a rail dropping to low-power mode, a fifth
+rail nothing consumes, `ldo26` removed, the panel losing its `vddio-supply`, the
+touch rail pointing at the DSI core rail, the PHY's rail dropped, and a fixed
+regulator standing in again.
+
+### The RSC is at 0x179e0000, not 0x179c0000
+
+The SoC dtsi had carried upstream's RSC address with a note that said it "must
+be reconciled on hardware".  The device answers it: `/soc/mailbox@179e0000` is
+`reg = <0x0 0x179e0000 0x0 0x100>, <0x0 0x179e0d00 0x0 0x3000>` -- a 0x100-byte
+mailbox window plus the TCS block at **+0xd00**, which is exactly what the
+format 1 payload's command line already said (`rpmhrsc=0x179e0000`,
+`rpmhtcs=0x179e0d00`).  Upstream's `apps_rsc` sits 0x20000 lower, and a vote
+written there would land in no register this chip decodes.  The node is now
+`rsc: rsc@179e0000` with the 0x40000-byte window the block actually spans, and
+the checker refuses to let the node name, the base, the size or the coverage of
+the TCS window drift from the mailbox node's two ranges.
+
+No package module writes through the RSC yet: the GMU cold start's votes go to
+the GMU's own RSCC window at `0x506a000+0x23000`, not to RPMh.  The corrected
+base is what the RPMh clock, power-domain and regulator providers this tree now
+describes are addressed by, which is why it belongs to the same change as the
+rails.
 
 ## IOMMU cells
 
