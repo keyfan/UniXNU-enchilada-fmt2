@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Hold the UFS host module to the driver it was written from.
+
+drivers/ufs/core/ufshcd.c and include/ufs/ufshci.h decide what every number in
+package/Sdm845Ufs.h means.  A register offset that is one word out, an
+interrupt bit that names the wrong completion, a slot count read without the
+"+ 1" the driver applies to CAP, or a UTRD field written at the wrong offset
+all produce the same thing on hardware: a controller that never answers.  This
+check pins the constants against the driver's table and then watches the shape
+of the code that uses them.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SOC = ROOT.parent / "UniXNU-sdm845-common"
+HEADER = ROOT / "package" / "Sdm845Ufs.h"
+MODULE = ROOT / "package" / "Sdm845Ufs.c"
+TEST = ROOT / "package" / "test_sdm845ufs.c"
+BUILD = ROOT / "scripts" / "build-enchilada-gmu.py"
+DTS = SOC / "dts" / "sdm845.dtsi"
+
+# include/ufs/ufshci.h, REG_* offsets.
+REGISTERS = {
+    "SDM845_UFS_REG_CAPABILITIES": 0x00,
+    "SDM845_UFS_REG_INTERRUPT_STATUS": 0x20,
+    "SDM845_UFS_REG_INTERRUPT_ENABLE": 0x24,
+    "SDM845_UFS_REG_CONTROLLER_STATUS": 0x30,
+    "SDM845_UFS_REG_CONTROLLER_ENABLE": 0x34,
+    "SDM845_UFS_REG_UTRL_BASE_L": 0x50,
+    "SDM845_UFS_REG_UTRL_BASE_H": 0x54,
+    "SDM845_UFS_REG_UTRL_DOORBELL": 0x58,
+    "SDM845_UFS_REG_UTRL_CLEAR": 0x5C,
+    "SDM845_UFS_REG_UTRL_RUN_STOP": 0x60,
+    "SDM845_UFS_REG_UIC_COMMAND": 0x90,
+    "SDM845_UFS_REG_UIC_ARG_1": 0x94,
+    "SDM845_UFS_REG_UIC_ARG_2": 0x98,
+    "SDM845_UFS_REG_UIC_ARG_3": 0x9C,
+}
+
+# include/ufs/ufshci.h, the bits this module looks at.
+BITS = {
+    "SDM845_UFS_CAP_SLOTS_MASK": 0x1F,
+    "SDM845_UFS_IS_UTP_TRANSFER_COMPLETE": 0x1,
+    "SDM845_UFS_IS_UIC_ERROR": 0x4,
+    "SDM845_UFS_IS_UIC_COMMAND_COMPLETE": 0x400,
+    "SDM845_UFS_IS_FATAL_MASK": 0x70804,
+    "SDM845_UFS_HCS_DEVICE_PRESENT": 0x1,
+    "SDM845_UFS_HCS_UTRL_READY": 0x2,
+    "SDM845_UFS_HCS_UTMRL_READY": 0x4,
+    "SDM845_UFS_HCS_UIC_COMMAND_READY": 0x8,
+    "SDM845_UFS_HCS_READY_MASK": 0xE,
+    "SDM845_UFS_HCE_ENABLE": 0x1,
+    "SDM845_UFS_RUN_STOP_ENABLE": 0x1,
+    "SDM845_UFS_UIC_RESULT_MASK": 0xFF,
+}
+
+# include/ufs/ufshci.h, the UIC opcodes.
+UIC = {
+    "SDM845_UFS_UIC_DME_GET": 0x01,
+    "SDM845_UFS_UIC_DME_SET": 0x02,
+    "SDM845_UFS_UIC_DME_PEER_GET": 0x03,
+    "SDM845_UFS_UIC_DME_PEER_SET": 0x04,
+    "SDM845_UFS_UIC_LINK_STARTUP": 0x16,
+}
+
+# include/ufs/ufs.h and struct utp_transfer_req_desc: sizes and field offsets.
+GEOMETRY = {
+    "SDM845_UFS_UPIU_HEADER_SIZE": 12,
+    "SDM845_UFS_UPIU_REQUEST_SIZE": 32,
+    "SDM845_UFS_UTRD_SIZE": 32,
+    "SDM845_UFS_UCD_COMMAND_OFFSET": 0,
+    "SDM845_UFS_UCD_RESPONSE_OFFSET": 512,
+    "SDM845_UFS_UCD_PRDT_OFFSET": 1024,
+    "SDM845_UFS_UCD_SIZE": 2048,
+    "SDM845_UFS_UTRD_CCI": 0,
+    "SDM845_UFS_UTRD_EHS_LENGTH": 1,
+    "SDM845_UFS_UTRD_CONTROL": 3,
+    "SDM845_UFS_UTRD_DESC_BASE": 16,
+    "SDM845_UFS_UTRD_RESPONSE_LENGTH": 24,
+    "SDM845_UFS_UTRD_RESPONSE_OFFSET": 26,
+    "SDM845_UFS_UTRD_PRDT_LENGTH": 28,
+    "SDM845_UFS_UTRD_PRDT_OFFSET": 30,
+    "SDM845_UFS_UTRD_OCS": 8,
+    "SDM845_UFS_UPIU_TRANSACTION_NOP_OUT": 0x00,
+    "SDM845_UFS_UPIU_TRANSACTION_NOP_IN": 0x20,
+    "SDM845_UFS_CMD_TYPE_SCSI": 0x0,
+    "SDM845_UFS_CMD_TYPE_UFS": 0x1,
+    "SDM845_UFS_OCS_SUCCESS": 0x0,
+    "SDM845_UFS_OCS_INVALID_COMMAND_STATUS": 0xF,
+}
+
+# The response and PRDT dwords ufshcd_host_memory_configure() writes into each
+# UTRD for the standard 2 KiB command descriptor.
+UCD_RESPONSE_DWORD = 128
+UCD_PRDT_DWORD = 256
+
+
+def mask_comments(text: str) -> str:
+    """Replace comment bodies with spaces, keeping every offset."""
+    out = list(text)
+    index = 0
+    length = len(text)
+    while index < length:
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            end = length if end < 0 else end + 2
+            for pos in range(index, end):
+                if out[pos] != "\n":
+                    out[pos] = " "
+            index = end
+        elif text.startswith("//", index):
+            end = text.find("\n", index)
+            end = length if end < 0 else end
+            for pos in range(index, end):
+                out[pos] = " "
+            index = end
+        else:
+            index += 1
+    return "".join(out)
+
+
+def macro_bodies(text: str) -> dict[str, str]:
+    """Map each object-like macro to its right-hand side, joined over continuations."""
+    joined = re.sub(r"\\\n\s*", " ", mask_comments(text))
+    bodies: dict[str, str] = {}
+    pattern = re.compile(r"^#define\s+(SDM845_UFS_\w+)\s+(.+)$", re.M)
+    for match in pattern.finditer(joined):
+        bodies.setdefault(match.group(1), match.group(2).strip())
+    return bodies
+
+
+def evaluate(body: str, bodies: dict[str, str], depth: int = 0) -> int | None:
+    """Evaluate a macro body made of integer literals, known macros and ORs."""
+    if depth > 8:
+        return None
+    body = body.strip()
+    while body.startswith("(") and body.endswith(")"):
+        body = body[1:-1].strip()
+    total = 0
+    for term in body.split("|"):
+        term = term.strip().strip("()").strip()
+        literal = re.fullmatch(r"(0x[0-9a-fA-F]+|\d+)[uU]?", term)
+        if literal:
+            total |= int(literal.group(1), 0)
+            continue
+        if term in bodies:
+            value = evaluate(bodies[term], bodies, depth + 1)
+            if value is None:
+                return None
+            total |= value
+            continue
+        return None
+    return total
+
+
+def defines(text: str) -> dict[str, int]:
+    """Read every SDM845_UFS_* macro as an integer, following simple compositions."""
+    bodies = macro_bodies(mask_comments(text))
+    values: dict[str, int] = {}
+    for name in bodies:
+        value = evaluate(bodies[name], bodies)
+        if value is not None:
+            values[name] = value
+    return values
+
+
+def check_constants(values: dict[str, int], problems: list[str]) -> int:
+    checked = 0
+    for table in (REGISTERS, BITS, UIC, GEOMETRY):
+        for name, expected in table.items():
+            if name not in values:
+                problems.append(f"{name} is not defined as a plain integer")
+                continue
+            checked += 1
+            if values[name] != expected:
+                problems.append(f"{name} is {values[name]:#x}, the driver has {expected:#x}")
+    return checked
+
+
+def check_fatal_mask(values: dict[str, int], problems: list[str]) -> None:
+    fatal = values.get("SDM845_UFS_IS_FATAL_MASK", 0)
+    completion = values.get("SDM845_UFS_IS_UIC_COMMAND_COMPLETE", 0)
+    transfer = values.get("SDM845_UFS_IS_UTP_TRANSFER_COMPLETE", 0)
+    for bit, name in ((completion, "the UIC completion bit"), (transfer, "the transfer completion bit")):
+        if fatal & bit:
+            problems.append(f"the fatal mask {fatal:#x} includes {name}")
+    for name in ("SDM845_UFS_IS_UIC_ERROR",):
+        if not fatal & values.get(name, 0):
+            problems.append(f"the fatal mask {fatal:#x} ignores {name}")
+    for bit, name in ((0x800, "DEVICE_FATAL_ERROR"), (0x10000, "CONTROLLER_FATAL_ERROR"),
+                      (0x20000, "SYSTEM_BUS_FATAL_ERROR"), (0x40000, "CRYPTO_ENGINE_FATAL_ERROR")):
+        if not fatal & bit:
+            problems.append(f"the fatal mask {fatal:#x} ignores {name} ({bit:#x})")
+
+
+def check_ready_mask(values: dict[str, int], problems: list[str]) -> None:
+    mask = values.get("SDM845_UFS_HCS_READY_MASK", 0)
+    wanted = (values.get("SDM845_UFS_HCS_UTRL_READY", 0) | values.get("SDM845_UFS_HCS_UTMRL_READY", 0)
+              | values.get("SDM845_UFS_HCS_UIC_COMMAND_READY", 0))
+    if mask != 0xE or wanted != 0xE:
+        problems.append(f"the ready mask is {mask:#x} over UTRL/UTMR/UIC bits {wanted:#x}, "
+                        f"the driver's UFSHCD_STATUS_READY is 0xe")
+
+
+def check_cap_rule(module: str, problems: list[str]) -> None:
+    if "(capabilities & SDM845_UFS_CAP_SLOTS_MASK) + 1u" not in module:
+        problems.append("Sdm845UfsInit does not add one to CAP's slot field the way ufshcd_init does")
+    if "config->slot >= slots" not in module:
+        problems.append("Sdm845UfsInit does not refuse a slot past the controller's count")
+
+
+def check_no_hce(module: str, problems: list[str]) -> None:
+    if "SDM845_UFS_REG_CONTROLLER_ENABLE" in module:
+        problems.append("the module writes HCE; enabling the controller is the caller's step")
+
+
+def check_polls(module: str, problems: list[str]) -> None:
+    for probe in ("SDM845_UFS_REG_INTERRUPT_STATUS", "SDM845_UFS_REG_CONTROLLER_STATUS"):
+        if probe not in module:
+            problems.append(f"the module never polls {probe}")
+    if "SDM845_UFS_IS_FATAL_MASK" not in module:
+        problems.append("the completion poll does not look at the fatal bits")
+
+
+def check_nop(module: str, test: str, problems: list[str]) -> None:
+    if "1u << config->slot" not in module:
+        problems.append("Sdm845UfsNopOut does not ring the slot's doorbell bit")
+    if "0x1u | ((SDM845_UFS_CMD_TYPE_UFS & 0xFu) << 4)" not in module:
+        problems.append("the request descriptor's control byte is not the UFS storage command type")
+    for probe, where in (("SDM845_UFS_UCD_RESPONSE_OFFSET >> 2", "the response UPIU dword offset"),
+                         ("SDM845_UFS_UCD_PRDT_OFFSET >> 2", "the PRDT dword offset")):
+        if probe not in module:
+            problems.append(f"the request descriptor does not carry {where}")
+    if "SDM845_UFS_UTRD_DESC_BASE" not in module:
+        problems.append("the request descriptor has no command descriptor address")
+    if "utrd[SDM845_UFS_UTRD_OCS] = SDM845_UFS_OCS_INVALID_COMMAND_STATUS" not in module:
+        problems.append("the request descriptor is not marked invalid before the doorbell")
+    if "CHECK_EQ(utrd[SDM845_UFS_UTRD_CONTROL], 0x11u)" not in test:
+        problems.append("the test does not pin the control byte the module writes")
+
+
+def node_body(text: str, start: int) -> str:
+    depth = 0
+    index = start
+    while index < len(text):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:index]
+        index += 1
+    return ""
+
+
+def check_tree(problems: list[str]) -> None:
+    text = DTS.read_text(encoding="utf-8")
+    masked = mask_comments(text)
+    controller = re.search(r"\bufshc:\s*ufs@([0-9a-fA-F]+)\s*\{", masked)
+    if controller is None:
+        problems.append("the SoC device tree declares no ufshc node")
+        return
+    body = node_body(masked, controller.end() - 1)
+    if "interrupts = <0x0 265 0x4>;" not in body:
+        problems.append("ufshc's interrupt specifier is not the measured <0 265 4>")
+    if "iommus = <&apps_smmu 0x100 0xf>;" not in body:
+        problems.append("ufshc has no SMMU stream for its own descriptors")
+    if "phys = <&ufsphy>;" not in body:
+        problems.append("ufshc is not linked to the PHY the module's lanes belong to")
+
+
+def check_build(problems: list[str]) -> None:
+    text = BUILD.read_text(encoding="utf-8")
+    if "package/Sdm845Ufs.c" not in text:
+        problems.append("scripts/build-enchilada-gmu.py does not compile package/Sdm845Ufs.c")
+
+
+def main() -> int:
+    problems: list[str] = []
+    header = HEADER.read_text(encoding="utf-8")
+    module = MODULE.read_text(encoding="utf-8")
+    test = TEST.read_text(encoding="utf-8")
+
+    values = defines(header)
+    checked = check_constants(values, problems)
+    check_fatal_mask(values, problems)
+    check_ready_mask(values, problems)
+    check_cap_rule(module, problems)
+    check_no_hce(module, problems)
+    check_polls(module, problems)
+    check_nop(module, test, problems)
+    check_tree(problems)
+    check_build(problems)
+
+    if problems:
+        for problem in problems:
+            print(f"FAIL: {problem}")
+        return 1
+    print(f"ok: package/Sdm845Ufs.h's {checked} register, bit, opcode and geometry constants are "
+          f"ufshci.h's, the module derives the slot count as (CAP & 0x1f) + 1, never writes HCE, "
+          f"rings 1 << slot with a 0x11 control byte and the {UCD_RESPONSE_DWORD}/{UCD_PRDT_DWORD} "
+          f"dword response and PRDT offsets, and the test pins the byte it writes")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

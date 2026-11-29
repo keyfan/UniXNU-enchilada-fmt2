@@ -43,6 +43,7 @@ SOURCES = [
     (ROOT / 'package/Sdm845Rpmpd.c', OUT / 'Sdm845Rpmpd.o'),
     (ROOT / 'package/Sdm845CmdDb.c', OUT / 'Sdm845CmdDb.o'),
     (ROOT / 'package/Sdm845CornerVote.c', OUT / 'Sdm845CornerVote.o'),
+    (ROOT / 'package/Sdm845Ufs.c', OUT / 'Sdm845Ufs.o'),
     (ROOT / 'package/Sdm845DsiLink.c', OUT / 'Sdm845DsiLink.o'),
     (ROOT / 'package/Sdm845DsiPanel.c', OUT / 'Sdm845DsiPanel.o'),
     (ROOT / 'package/Sdm845DisplayBringUp.c', OUT / 'Sdm845DisplayBringUp.o'),

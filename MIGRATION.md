@@ -82,7 +82,10 @@ images until this path resolves and builds.
    rails". Still missing: the UFS LUN table (absent from all 24 overlay
    entries, and now refused by `scripts/check-ufs.py`) and the PMI8998
    `lab`/`ibb` rails the panel would need if its supply table ever switched to
-   `dsi_panel_pwr_supply`.
+   `dsi_panel_pwr_supply`. The controller itself now has a host module
+   (`package/Sdm845Ufs.c`, see "The UFS command path") that can bring the request
+   list up, send one UIC command and submit one NOP OUT; it still has no LUN to
+   name and does not enable the controller.
 3. **Archive plan.** The draft `[kernel] archives` has 8 entries; the
    format 1 plan has 25 builders (storage bindings, boot progress, display,
    touch, CPU frequency, gauge, SMMU survey, …). `ARCHIVES.md` maps all 25 to
@@ -254,7 +257,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: thirty-one checks, `all-checks True`, and a fifteen-step
+Measured on this host: thirty-two checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ### Publish readiness is its own state
@@ -304,8 +307,9 @@ hex, two lanes, nine clocks; `ufsphy_mem@1d87000` with `qcom,ufs-phy-qmp-v3`) an
 active area and the three DSI pins on GPIO 6/25/26). What it still does not
 provide: the UFS LUN table — all 24 overlay entries were scanned and none
 carries a `qcom,lun` or `ufs-device` node, so the LUN layout lives in the vendor
-kernel's own DTS — and the PM8998 regulator nodes, so the board file keeps
-placeholder-free gaps rather than invented values.
+kernel's own DTS. (The PM8998 rails are no longer in that list: the board file
+describes the four the display and touch paths consume, taken from the overlay
+and pinned by `scripts/check-regulators.py`.)
 
 What has been taken from it so far, all `[LOCAL]`:
 
@@ -1124,6 +1128,82 @@ The LUN table stays missing on purpose: all 24 overlay entries were searched and
 none carries `qcom,lun` or a `ufs-device` node, so the storage layout lives in
 the vendor kernel, not in anything this board can read. When a payload needs a
 root filesystem it will have to be told the layout by other means.
+
+## The UFS command path
+
+`package/Sdm845Ufs.c` is the first code in this port that talks to a controller
+this board actually has on a bus this board actually shares, and it does three
+things: it brings the host controller's request list up, it sends one UIC
+command and reads its answer, and it submits one NOP OUT through the ring and
+reads the response UPIU. Nothing above that: no interrupt handler (every wait is
+a poll with a budget), no task management, no PRDT, no crypto engine.
+
+Six facts from `ufshcd.c` shape it, and each one is a way to write a driver that
+looks right and never completes:
+
+- **CAP holds the slot count minus one.** `ufshcd_init()` computes
+  `hba->nutrs = (hba->capabilities & MASK_TRANSFER_REQUESTS_SLOTS) + 1;`
+  This module's first version read the field as a count, so a controller
+  reporting 32 slots (`0x1f`) would have been refused as a one-slot part. The
+  host test is what exposed it, because its fake declares 32 slots and the
+  module said `Argument`.
+- **The UIC handshake is two polls, not one.** `ufshcd_ready_for_uic_cmd()`
+  waits for `UIC_COMMAND_READY` in HCS, `ufshcd_dispatch_uic_cmd()` writes
+  ARG1, ARG2, ARG3 and then the opcode, and `ufshcd_wait_for_uic_cmd()` polls
+  `IS.UIC_COMMAND_COMPLETE` and returns `argument2 & 0xff`. A DME GET puts its
+  result in ARG3; a DME SET puts the attribute-set selector in ARG2 and the
+  value in ARG3.
+- **A completion bit is not a success bit.** The module polls with
+  `completion | fatal_mask` and checks the fatal bits before accepting the
+  completion. Its own fatal mask was wrong at first — `0x10604` includes
+  `0x400`, the UIC completion bit itself, so every UIC command "failed" after
+  succeeding. The mask is now `0x70804`: `UIC_ERROR 0x4`, `DEVICE_FATAL 0x800`,
+  `CONTROLLER_FATAL 0x10000`, `SYSTEM_BUS_FATAL 0x20000`, `CRYPTO_FATAL
+  0x40000`, and never a completion bit. `check-ufs-host.py` refuses a mask that
+  either swallows a completion or forgets a fatal.
+- **The request descriptor is a byte layout, not a struct.** The control byte is
+  `interrupt:1 | data_direction:2 | command_type:4` and the module writes
+  `0x11` (interrupt, no data, UFS storage type); OCS starts at `0xF`
+  (`OCS_INVALID_COMMAND_STATUS`) so a descriptor nobody completed cannot be read
+  as a success; the command descriptor address sits at +16 as a little-endian
+  u64; the response UPIU length and offset are the *dword* offset `512 >> 2` and
+  the PRDT length/offset are `0` and `1024 >> 2`.
+- **The doorbell is the slot, not the queue.** `ufshcd_send_command()` writes
+  `1 << task_tag` to `REG_UTRL_DOORBELL`; a driver that writes `1` for every
+  command only ever uses slot 0.
+- **The response is a UPIU, not a status word.** A NOP OUT is answered with
+  transaction code `0x20` (`NOP_IN`); the module requires that plus
+  `response = 0` and `status = 0`, and reports `BadResponse` otherwise.
+
+**HCE is not written here on purpose.** `REG_CONTROLLER_ENABLE` starts the
+controller's own clock and PHY accounting, and the driver's next step after
+enabling is `ufshcd_make_hba_operational()` — a sequence with a link-startup UIC
+command and an error path that resets the link. A module that flips HCE and walks
+away leaves a controller running with a PHY nobody turned on. `Init` instead
+checks the bits someone else set, programs the request-list base, enables
+run-stop and confirms `HCS.UTP_TRANSFER_REQ_LIST_READY`.
+
+`python scripts/check-ufs-host.py` exits 0 with `ok: package/Sdm845Ufs.h's 54
+register, bit, opcode and geometry constants are ufshci.h's, the module derives
+the slot count as (CAP & 0x1f) + 1, never writes HCE, rings 1 << slot with a 0x11
+control byte and the 128/256 dword response and PRDT offsets, and the test pins
+the byte it writes`. Eighteen mutations under `work/tmp/ufs_host_negatives.py`
+exit 1: a register one word down, the completion bit named as the transfer's, a
+ready mask that forgets the task-manager list, a fatal mask that swallows the
+completion bit, a fatal mask without the device fatal, a UIC opcode the driver
+does not have, a UTRD field two bytes off, a UPIU request that is not 32 bytes, a
+slot count read without the plus one, a slot bound that lets the last slot
+through, an HCE write smuggled into init, a doorbell that never names the slot, a
+descriptor without the storage command type, a descriptor left marked
+successful, a test that stops pinning the control byte, the interrupt moved one
+line, the controller's own SMMU stream removed, and a source the board archive
+forgets.
+
+What the module still cannot do, on purpose or for want of a measurement: it
+uses one slot, submits no data, has no interrupt handler (so it always pays the
+poll budget), checks only the response header and not the sense data, and cannot
+find a LUN because the device tree has no LUN table — the storage layout is a
+firmware fact, like the RPMh resource address.
 
 ## IOMMU cells
 

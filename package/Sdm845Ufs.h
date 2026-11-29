@@ -1,0 +1,212 @@
+/* Copyright (c) 2026 The UniXNU authors. SPDX-License-Identifier: BSD-2-Clause-Patent */
+/*
+ * Sdm845Ufs.h - the UFS host controller's command path, the part that does not
+ * need the device to answer.
+ *
+ * WHAT THIS IS
+ *
+ *   A UFS host controller (UFSHCI) takes two kinds of work: UIC commands that
+ *   talk to the UniPro link, and UTP transfer requests that carry a UPIU to the
+ *   device through a descriptor list in host memory.  This module implements the
+ *   pieces a bring-up needs first:
+ *
+ *     - the UIC command handshake (wait for HCS.UIC_COMMAND_READY, write the
+ *       three argument registers, write UICCMD, poll the interrupt status for
+ *       UIC_COMMAND_COMPL, read the result code out of argument 2),
+ *     - the UIC command encodings for DME_GET / DME_SET and their peer forms,
+ *     - one UTP transfer request: compose the request UPIU in the command
+ *       descriptor, fill the UTRD around it, ring the doorbell, wait for the
+ *       completion bit, then read back the overall command status and the
+ *       response UPIU.
+ *
+ *   The first request is a NOP OUT, because it needs no LUN, no capability
+ *   query and no data segment: if the controller and the link are alive, the
+ *   device answers NOP_IN, and if either is not, the status word says which.
+ *
+ * MEASURED ON THE DEVICE
+ *
+ *   The controller is at 0x1d84000 (0x2500 bytes), its interrupt is SPI 265,
+ *   its SMMU stream is <&apps_smmu 0x100 0xf>, and its register window carries
+ *   no deviation from the UFSHCI 2.1 layout below: the vendor device tree
+ *   describes the same nine clocks and the same reset that this board's tree
+ *   does, and the driver's register table (drivers/ufs/core/ufshcd.c, v6.6) is
+ *   the source for every offset here.
+ *
+ * DELIBERATE LIMITS
+ *
+ *   - No interrupt handler.  Every wait is a poll with a budget, so the module
+ *     works before the kernel has an interrupt controller for this device.
+ *   - No task management, no MCQ, no crypto stream: the controller's task
+ *     request list, the MCQ queues and the ICE keys are left to their own
+ *     rounds.
+ *   - HCE (REG_CONTROLLER_ENABLE) is NOT written here.  Enabling the host
+ *     controller also starts the reference clock's accounting inside the PHY
+ *     and the controller will not come back from a UIC error until the link is
+ *     reset; that sequencing belongs to whoever owns the clocks, which is
+ *     Sdm845Gcc plus the UFS PHY's two gates, not this module.  Init checks the
+ *     bits someone else has to have set.
+ */
+#ifndef SDM845_UFS_H
+#define SDM845_UFS_H
+
+#include <stdint.h>
+
+/* UFSHCI register offsets, from ufshci.h's REG_* names (UFSHCI 2.1). */
+#define SDM845_UFS_REG_CAPABILITIES 0x00u
+#define SDM845_UFS_REG_INTERRUPT_STATUS 0x20u
+#define SDM845_UFS_REG_INTERRUPT_ENABLE 0x24u
+#define SDM845_UFS_REG_CONTROLLER_STATUS 0x30u
+#define SDM845_UFS_REG_CONTROLLER_ENABLE 0x34u
+#define SDM845_UFS_REG_UTRL_BASE_L 0x50u
+#define SDM845_UFS_REG_UTRL_BASE_H 0x54u
+#define SDM845_UFS_REG_UTRL_DOORBELL 0x58u
+#define SDM845_UFS_REG_UTRL_CLEAR 0x5Cu
+#define SDM845_UFS_REG_UTRL_RUN_STOP 0x60u
+#define SDM845_UFS_REG_UIC_COMMAND 0x90u
+#define SDM845_UFS_REG_UIC_ARG_1 0x94u
+#define SDM845_UFS_REG_UIC_ARG_2 0x98u
+#define SDM845_UFS_REG_UIC_ARG_3 0x9Cu
+
+/* CAP: the low five bits are the number of transfer request slots. */
+#define SDM845_UFS_CAP_SLOTS_MASK 0x1Fu
+
+/* HCS bits (REG_CONTROLLER_STATUS). */
+#define SDM845_UFS_HCS_DEVICE_PRESENT 0x1u
+#define SDM845_UFS_HCS_UTRL_READY 0x2u
+#define SDM845_UFS_HCS_UTMRL_READY 0x4u
+#define SDM845_UFS_HCS_UIC_COMMAND_READY 0x8u
+#define SDM845_UFS_HCS_READY_MASK \
+    (SDM845_UFS_HCS_UTRL_READY | SDM845_UFS_HCS_UTMRL_READY | SDM845_UFS_HCS_UIC_COMMAND_READY)
+
+/* HCE bits (REG_CONTROLLER_ENABLE). */
+#define SDM845_UFS_HCE_ENABLE 0x1u
+
+/* IS bits (REG_INTERRUPT_STATUS).  A write of ones clears them. */
+#define SDM845_UFS_IS_UTP_TRANSFER_COMPLETE 0x1u
+#define SDM845_UFS_IS_UIC_ERROR 0x4u
+#define SDM845_UFS_IS_UIC_COMMAND_COMPLETE 0x400u
+#define SDM845_UFS_IS_FATAL_MASK 0x70804u /* UIC error and the device, controller and crypto fatals */
+
+/* UTRLRSR: bit 0 runs the list. */
+#define SDM845_UFS_RUN_STOP_ENABLE 0x1u
+
+/* UIC command opcodes, from ufshci.h's enum uic_cmd_dme. */
+#define SDM845_UFS_UIC_DME_GET 0x01u
+#define SDM845_UFS_UIC_DME_SET 0x02u
+#define SDM845_UFS_UIC_DME_PEER_GET 0x03u
+#define SDM845_UFS_UIC_DME_PEER_SET 0x04u
+#define SDM845_UFS_UIC_LINK_STARTUP 0x16u
+
+/* UIC argument helpers, from ufshci.h. */
+#define SDM845_UFS_UIC_ARG_MIB_SEL(attr, selector) \
+    ((((uint32_t)(attr) & 0xFFFFu) << 16) | ((uint32_t)(selector) & 0xFFFFu))
+#define SDM845_UFS_UIC_ARG_ATTR_TYPE(type) (((uint32_t)(type) & 0xFFu) << 16)
+#define SDM845_UFS_UIC_RESULT_MASK 0xFFu
+
+/* UPIU transaction codes, from ufs.h's enums. */
+#define SDM845_UFS_UPIU_TRANSACTION_NOP_OUT 0x00u
+#define SDM845_UFS_UPIU_TRANSACTION_NOP_IN 0x20u
+
+/* Descriptor geometry, from ufshci.h / ufs.h. */
+#define SDM845_UFS_UPIU_HEADER_SIZE 12u
+#define SDM845_UFS_UPIU_REQUEST_SIZE 32u
+#define SDM845_UFS_UTRD_SIZE 32u
+#define SDM845_UFS_UCD_COMMAND_OFFSET 0u
+#define SDM845_UFS_UCD_RESPONSE_OFFSET 512u
+#define SDM845_UFS_UCD_PRDT_OFFSET 1024u
+#define SDM845_UFS_UCD_SIZE 2048u
+/* Offsets inside a UTRD (struct utp_transfer_req_desc). */
+#define SDM845_UFS_UTRD_CCI 0u
+#define SDM845_UFS_UTRD_EHS_LENGTH 1u
+#define SDM845_UFS_UTRD_CONTROL 3u /* interrupt | data direction | command type */
+#define SDM845_UFS_UTRD_DESC_BASE 16u /* u64, little endian */
+#define SDM845_UFS_UTRD_RESPONSE_LENGTH 24u /* u16, little endian, dwords */
+#define SDM845_UFS_UTRD_RESPONSE_OFFSET 26u /* u16, little endian, dwords */
+#define SDM845_UFS_UTRD_PRDT_LENGTH 28u
+#define SDM845_UFS_UTRD_PRDT_OFFSET 30u
+#define SDM845_UFS_UTRD_OCS 8u
+/* Command types (bits 4..7 of the UTRD control byte). */
+#define SDM845_UFS_CMD_TYPE_SCSI 0x0u
+#define SDM845_UFS_CMD_TYPE_UFS 0x1u
+/* OCS values (ufshci.h enum utp_ocs). */
+#define SDM845_UFS_OCS_SUCCESS 0x0u
+#define SDM845_UFS_OCS_INVALID_COMMAND_STATUS 0x0Fu
+
+typedef enum {
+    Sdm845UfsSuccess = 0,
+    Sdm845UfsArgument,
+    Sdm845UfsNotReady,
+    Sdm845UfsTimeout,
+    Sdm845UfsUicFailed,
+    Sdm845UfsTransferFailed,
+    Sdm845UfsBadResponse,
+    Sdm845UfsStatusCount
+} Sdm845UfsStatus;
+
+/* The host's side of the contract: MMIO plus a window of descriptor memory. */
+typedef struct {
+    void *cookie;
+    int (*read32)(void *cookie, uint32_t address, uint32_t *value);
+    int (*write32)(void *cookie, uint32_t address, uint32_t value);
+    int (*write_bytes)(void *cookie, uint32_t address, const uint8_t *bytes, uint32_t length);
+    int (*read_bytes)(void *cookie, uint32_t address, uint8_t *bytes, uint32_t length);
+    int (*delay_us)(void *cookie, uint32_t microseconds);
+} Sdm845UfsIo;
+
+typedef struct {
+    Sdm845UfsIo io;
+    uint32_t base;        /* UFSHCI register base, 0x1d84000 on this board */
+    uint32_t utrd_base;   /* UTRD list, 32 bytes per slot */
+    uint32_t ucd_base;    /* command descriptors, 2048 bytes per slot */
+    uint32_t slots;       /* transfer request slots, from CAP */
+    uint32_t slot;        /* the slot this module owns */
+    uint32_t poll_budget; /* iterations for every wait */
+    uint32_t delay_us;    /* pause between iterations */
+} Sdm845UfsConfig;
+
+typedef struct {
+    uint32_t reads;
+    uint32_t writes;
+    uint32_t polls;
+    uint32_t elapsed_us;
+    uint32_t hcs;       /* the last REG_CONTROLLER_STATUS read */
+    uint32_t uic_result; /* argument 2's low byte after a UIC command */
+    uint32_t ocs;       /* the UTRD's overall command status */
+    uint32_t transaction; /* the response UPIU's transaction code */
+} Sdm845UfsResult;
+
+/* Fill a default configuration for the board's controller window. */
+void Sdm845UfsDefaultConfig(Sdm845UfsConfig *config, Sdm845UfsIo io, uint32_t base,
+                            uint32_t utrd_base, uint32_t ucd_base);
+
+/* Read CAP, check the three ready bits, program the transfer request list base
+ * address and start the list.  Returns NotReady if someone else has not yet
+ * enabled the controller (HCE and the clocks are not this module's work). */
+Sdm845UfsStatus Sdm845UfsInit(const Sdm845UfsConfig *config, Sdm845UfsResult *result);
+
+/* One UIC command.  Returns UicFailed when the device answered with a non-zero
+ * result code; the code itself is left in result->uic_result. */
+Sdm845UfsStatus Sdm845UfsUicCommand(const Sdm845UfsConfig *config, uint32_t opcode,
+                                    uint32_t argument1, uint32_t argument2, uint32_t argument3,
+                                    Sdm845UfsResult *result);
+
+/* DME_GET (peer selects DME_PEER_GET); the attribute's value lands in *value. */
+Sdm845UfsStatus Sdm845UfsUicRead(const Sdm845UfsConfig *config, uint32_t attribute,
+                                 uint32_t selector, int peer, uint32_t *value,
+                                 Sdm845UfsResult *result);
+
+/* DME_SET (peer selects DME_PEER_SET); attr_set is the UIC attribute set type. */
+Sdm845UfsStatus Sdm845UfsUicWrite(const Sdm845UfsConfig *config, uint32_t attribute,
+                                  uint32_t selector, uint32_t attr_set, uint32_t value, int peer,
+                                  Sdm845UfsResult *result);
+
+/* Compose one NOP OUT, submit it on the module's slot, and read the answer. */
+Sdm845UfsStatus Sdm845UfsNopOut(const Sdm845UfsConfig *config, Sdm845UfsResult *result);
+
+/* Fill a 32-byte request UPIU with a NOP OUT carrying this task tag.  Exposed
+ * because the test pins its bytes and a later submit path will reuse it. */
+void Sdm845UfsNopUpiu(uint8_t upiu[SDM845_UFS_UPIU_REQUEST_SIZE], uint32_t task_tag);
+
+const char *Sdm845UfsStatusName(Sdm845UfsStatus status);
+
+#endif /* SDM845_UFS_H */
