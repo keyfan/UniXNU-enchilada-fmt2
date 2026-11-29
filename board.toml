@@ -86,6 +86,7 @@ archives = [
   "build-mockfs-fixture.py",
   "component:RamBlock",
   "component:Adreno650",
+  "build-enchilada-gmu.py"
 ]
 
 [kernel.prelink]
@@ -375,3 +376,4 @@ unixnu = "../UniXNU-fmt2"
 [package.defconfig]
 "ipados-17.7.11-21H461" = "enchilada_defconfig"
 "ios-16.7.16-20H392" = "enchilada_defconfig"
+
