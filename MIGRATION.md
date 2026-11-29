@@ -47,9 +47,10 @@ images until this path resolves and builds.
    (`enchilada-facts/`, `scripts/make-enchilada-adt.py`). The reference DTS
    does not describe this board's UFS LUNs, display, touch or GPU wiring.
 3. **Archive plan.** The draft `[kernel] archives` has 7 entries; the
-   format 1 plan has ~40 builders (storage bindings, boot progress, display,
-   touch, CPU frequency, gauge, SMMU survey, …). Each must map to a catalog
-   component or a private script.
+   format 1 plan has 25 builders (storage bindings, boot progress, display,
+   touch, CPU frequency, gauge, SMMU survey, …). `ARCHIVES.md` maps all 25 to
+   `component:` / `port` / `drop` and lists what must happen first (two
+   missing components, twelve scripts to port).
 4. **GPU cold start.** `package/A650Gmu.c` must be adapted: SDM845 clock tree
    (PLL1 → `gpu_cc_gmu_clk_src` 220 MHz → `hub_clk_src` 200 MHz → CXO_AON /
    DEMET → 7 DT branches), the 19-entry RSCC/PDC setup table, RSCC wake-up
