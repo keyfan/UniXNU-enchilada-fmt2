@@ -54,7 +54,8 @@ resolution step.
 
 `package/Sdm845Gcc.c`, `package/Sdm845Gpucc.c`, `package/Sdm845Gmu.c`,
 `package/Sdm845GmuSmmu.c`, `package/Sdm845GmuBoardConfig.c`,
-`package/Sdm845GmuPlatform.c`, `package/Sdm845GpuBringUp.c` and
+`package/Sdm845GmuPlatform.c`, `package/Sdm845GpuWindows.c`,
+`package/Sdm845GpuBringUp.c` and
 `package/Sdm845GpuProbe.c` are board code, not
 components: they need an archive entry of their own, `build-enchilada-gmu.py`,
 which compiles
@@ -65,6 +66,7 @@ which compiles
     package/Sdm845GmuSmmu.c
     package/Sdm845GmuBoardConfig.c
     package/Sdm845GmuPlatform.c
+    package/Sdm845GpuWindows.c
     package/Sdm845GpuBringUp.c
     package/Sdm845GpuProbe.c
     kits/AdrenoFirmware/AdrenoFirmware.c

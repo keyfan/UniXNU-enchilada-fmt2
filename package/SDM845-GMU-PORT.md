@@ -118,6 +118,13 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       takes, refuses a null, short or misaligned window, bounds every access, counts reads, writes and
       barriers, and wraps the caller's clock into `Sdm845GmuServices`. Host-tested by
       `package/test_sdm845gmupplatform.c`; the GPU and CX windows stay with the driver.
+- [x] The kernel-side window adapters — `package/Sdm845GpuWindows.c` joins the six windows a probe owns
+      (GCC, GPUCC, the Adreno SMMU and the GMU's core/RSCC/PDC) into the four callback tables the modules
+      take, plus the `Sdm845GmuServices` clock wrapper, so the board entry can be called with device-tree
+      mappings only. Each window is checked for alignment, the multiple-of-four byte count and a pinned
+      minimum (GCC `0x7101c`, GPUCC `0x1544`, SMMU `0x2000`), every access is bounds-checked inside its
+      own window and counted per window. The callbacks keep the modules' convention: zero means the
+      access happened, non-zero is an I/O error. Host-tested by `package/test_sdm845gpuwindows.c`.
 - [ ] Build the tree and the payload on Linux CI (the local Windows host has no dtc, no XNU build
       records and no Linux toolchain; `unixnu tree` itself now runs here through the junction fallback).
 
@@ -131,6 +138,7 @@ Host-test coverage, one line per module:
 | `package/test_sdm845gmusmmu.c` | SMMU geometry, the measured defaults, the install path, the refusals, the fault decode |
 | `package/test_sdm845gmuboardconfig.c` | The four-window layout, the arena carve, the firmware and poll-budget checks, the alignment/IOVA/window/aliasing refusals |
 | `package/test_sdm845gmupplatform.c` | The three pinned windows, the byte-size/alignment/bounds refusals, the read/write/barrier counters, the clock wrapper |
+| `package/test_sdm845gpuwindows.c` | The six window adapters, the per-window counters, the pinned minimums, the bounds checks at the last word, the clock cookie and wait accounting |
 | `package/test_sdm845gpubringup.c` | The GCC → GPUCC → SMMU → GMU order, the stop-at-first-failure rule, the completed mask, the stage names, argument and partial-table refusals |
 | `package/test_sdm845gpuprobe.c` | The plan joins, the SMMU defaults, the zeroed device, the plan/board/SMMU refusals that precede every stage, the stop-at-first-failure order, the default-ops fallback |
 

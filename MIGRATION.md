@@ -157,10 +157,11 @@ the kernel toolchain are not on this host. The workflow in
 `.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
 tree → porting-record check); before that it compares `scripts/package.sh`
 against the upstream template (it must stay byte-identical), before the network
-steps it compiles the eight board GPU modules with the runner's clang and runs
+steps it compiles the nine board GPU modules with the runner's clang and runs
 their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gpucc`, `test_sdm845gmusmmu`, `test_sdm845gmu`,
-`test_sdm845gmupplatform`, `test_sdm845gpubringup`, `test_sdm845gpuprobe`),
+`test_sdm845gmupplatform`, `test_sdm845gpuwindows`,
+`test_sdm845gpubringup`, `test_sdm845gpuprobe`),
 and it runs the two cross-repo
 checks that stand in for `dtc`/the kernel build (`check-opp-tables.py`,
 `check-dts-phandles.py`), so a source regression fails before a fetch can mask
@@ -304,6 +305,21 @@ access inside its window, counts reads, writes and barriers, and wraps the calle
 `now_us`/`wait_us` into `Sdm845GmuServices`. The GPU and CX windows stay with the
 driver, which has its own mapping. `package/test_sdm845gmupplatform.c` pins the
 binding, the access and size refusals, the counters and the clock wrapper.
+
+`package/Sdm845GpuWindows.c` / `.h` sit one level above that binder and are what a
+probe actually calls: a kernel probe owns six windows — GCC, GPUCC, the Adreno SMMU
+and the GMU's core, RSCC and PDC — while the modules each take a different callback
+table, so this module validates all six windows (non-null, 4-byte aligned base, a
+byte count that is a multiple of four, and a pinned minimum: `0x7101c` for GCC,
+`0x1544` for GPUCC, `0x2000` for the SMMU, the platform binder's `0x30000`/`0x10000`/
+`0x10000` for the GMU) and fills `Sdm845GccIo`, `Sdm845GpuccIo`, `Sdm845GmuSmmuIo` and
+`Sdm845GmuIo` plus the `Sdm845GmuServices` clock wrapper. Every access is
+bounds-checked inside its own window and counted per window, so a refusal names the
+block; the callbacks follow the modules' convention (zero = the access happened,
+non-zero = I/O error), and the caller's clock cookie is required. A refusal leaves
+the caller's set untouched. `package/test_sdm845gpuwindows.c` pins the six windows,
+the three adapters, the bounds at the last word of each window, the minimum-size and
+alignment refusals and the wait accounting.
 
 ## GMU host tests
 
