@@ -108,12 +108,17 @@ Sdm845GmuStatus Sdm845GmuColdStart(Sdm845GmuDevice *, const Sdm845GmuConfig *, c
 typedef struct {
     uint32_t vote_status, vote_error, oob_polls, oob_info, gx_before, gx_after;
     uint32_t gx_on;
+    /* The legacy frequency path's GMU_DCVS_RETURN, which Linux logs rather than fails on; 0 when it accepted the level and
+     * unused by the non-legacy path and by Sdm845GmuPowerGx. */
+    uint32_t dcvs_return;
 } Sdm845GmuGxResult;
 /* Nonzero: the bandwidth table gets a top DDR level and GX power votes it (Sdm845Gmu.c). Set before Sdm845GmuBuildStartup. */
 extern unsigned Sdm845GmuDdrVote;
 Sdm845GmuStatus Sdm845GmuPowerGx(Sdm845GmuDevice *, unsigned perf_index, Sdm845GmuGxResult *);
-/* A frequency change with GX already up: sends only HFI_H2F_MSG_GX_BW_PERF_VOTE {ack_type 1 (blocking), perf_index,
- * bandwidth}, as Linux's a6xx_hfi_set_freq does; the OOB handshake is PowerGx's (GMU_OOB_GPU_SET). */
+/* A frequency change with GX already up, in the mechanism the chip has. A legacy GMU (a630, HFI v1) is driven through the
+ * DCVS registers plus the GMU_OOB_DCVS_SET handshake and answers with GMU_DCVS_RETURN, which a6xx_gmu_set_freq logs rather
+ * than fails on; a non-legacy one gets HFI_H2F_MSG_GX_BW_PERF_VOTE {ack_type 1 (blocking), perf_index, bandwidth} and
+ * nothing else. The OOB handshake here is DCVS's, not GMU_OOB_GPU_SET's (that one is power-on and belongs to PowerGx). */
 Sdm845GmuStatus Sdm845GmuSetFreq(Sdm845GmuDevice *, unsigned perf_index, Sdm845GmuGxResult *);
 /* The HFI tables for enchilada: the GPU levels of sdm845.dtsi's gpu_opp_table (257 to 710 MHz, RPMh levels 64 to 416) and
  * the GMU's 200 MHz at MIN_SVS (48), each with an off entry, voted from the command DB's gfx/mx and cx/mx level lists

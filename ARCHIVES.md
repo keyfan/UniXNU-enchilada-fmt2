@@ -114,6 +114,11 @@ call against one fake board with the real image, so the order and the register
 handoff between them are exercised without hardware. It is the closest thing to a
 boot this repository can run on Windows.
 
+The frequency change has the same shape as the setup above: `a6xx_gmu_set_freq`
+splits by family, and this a630 takes the DCVS registers plus the
+`GMU_OOB_DCVS_SET` handshake rather than HFI message 30, which its HFI v1 firmware
+has no handler for (`scripts/check-gmu-dcvs-writes.py`).
+
 The RSC and PDC setup that precedes the image is not the 19-entry table it once
 was. `a6xx_gmu_rpmh_init` only skips the PDC block for a650/a660, whose PDC lives in
 the AOP; an a630 owns its own, so the board writes the five-word sequencer

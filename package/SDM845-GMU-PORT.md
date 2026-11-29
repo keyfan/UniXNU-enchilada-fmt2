@@ -186,6 +186,14 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       word back, plans no blocks, and needs neither of the a650's icache and dummy windows.
       `scripts/check-gmu-firmware.py` holds the file's form and the loader's path together; the real image
       is driven through `package/test_sdm845gmu.c`.
+- [x] The frequency change in the mechanism the chip has: `Sdm845GmuSetFreq` writes
+      `GMU_DCVS_ACK_OPTION` (`0x23fc`) = 0, `GMU_DCVS_PERF_SETTING` (`0x23fd`) =
+      `(3 << 28) | index`, `GMU_DCVS_BW_SETTING` (`0x23fe`) = `0xff`, runs
+      `GMU_OOB_DCVS_SET` on 23/31, clears it through `HOST2GMU_INTR_SET` and leaves
+      `GMU_DCVS_RETURN` (`0x23ff`) to the caller (`a6xx_gmu.c:107-161`'s legacy
+      branch); HFI message 30 is a newer GMU's path only, because HFI v1 has no
+      `GX_BW_PERF_VOTE` handler. `scripts/check-gmu-dcvs-writes.py` and
+      `test_sdm845gmu.c`'s `expect_set_freq_legacy` hold both halves.
 - [x] The legacy boot tail, run in phase 6 between the firmware's release and the HFI start, in upstream's
       order (`a6xx_gmu.c:818-829`): `a6xx_gmu_gfx_rail_on` clears `BOOT_SLUMBER_OPTION` (`0x23f8`), splits
       the highest level's arc vote into `GX_VOTE_IDX` (`0x23f9`, low byte) and `MX_VOTE_IDX` (`0x23fa`,

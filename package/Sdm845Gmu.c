@@ -53,6 +53,10 @@ enum {
     GMU_BOOT_SLUMBER_OPTION = 0x23f8,
     GMU_GX_VOTE_IDX = 0x23f9,
     GMU_MX_VOTE_IDX = 0x23fa,
+    GMU_DCVS_ACK_OPTION = 0x23fc,
+    GMU_DCVS_PERF_SETTING = 0x23fd,
+    GMU_DCVS_BW_SETTING = 0x23fe,
+    GMU_DCVS_RETURN = 0x23ff,
     GMU_SPTPRAC_PWR_CLK_STATUS = 0x50d0,
 };
 /* a6xx_gmu_oob_bits (a6xx_gmu.c:259-293) and the legacy branch of a6xx_gmu_set_oob (:307): the GFX rail request answers on
@@ -63,6 +67,12 @@ enum {
 #define OOB_GPU_SET_ACK_LEGACY 24
 #define OOB_BOOT_SLUMBER_REQUEST 22
 #define OOB_BOOT_SLUMBER_ACK 30
+/* GMU_OOB_DCVS_SET: 23/31 with a 31 clear, both families alike (a6xx_gmu_oob_bits). The legacy frequency path below hands
+ * its level over through these words instead of an HFI command, because HFI v1 has no GX_BW_PERF_VOTE handler. */
+#define OOB_DCVS_SET_REQUEST_LEGACY 23
+#define OOB_DCVS_SET_ACK_LEGACY 31
+#define DCVS_PERF_SETTING_MODE (3u << 28)   /* a6xx_gmu_set_freq: ((3 & 0xf) << 28) | perf_index */
+#define DCVS_BW_INVALID 0xffu               /* no bandwidth index: let the firmware pick */
 #define SPTPRAC_POWER_ON 0x00778000u   /* a6xx_sptprac_enable's GX_SPTPRAC_POWER_CONTROL value */
 #define SPTPRAC_READY_MASK 0x38u       /* GMU_UP_POWER_STATE | SPTPRAC_GDSC_POWER_ON */
 #define SPTPRAC_READY 0x28u
@@ -477,11 +487,13 @@ static int hfi_wait(void *cookie) {Sdm845GmuDevice *d = cookie; return d->servic
  * copy moved 41 MB in 2.6 ms, about 16 GB/s, where the LPDDR5 reaches twice that). kgsl lets the GMU vote the same BCMs. 0 by default
  * (the host tests' table), the board sets it. */
 unsigned Sdm845GmuDdrVote;
-/* A frequency change with GX already up. Linux sends only HFI_H2F_MSG_GX_BW_PERF_VOTE here (a6xx_hfi.c:1003-1013, ack_type 1
- * blocking, the frequency index and the bandwidth index) and does NOT touch the out-of-band handshake: GMU_OOB_GPU_SET is the
- * power-on request (a6xx_gmu.c:255-300). Sdm845GmuPowerGx bundles the two, so a re-vote sent the HFI message -- which the GMU
- * accepted, fix149 read hfi=0 -- and then waited 100 polls on an OOB ack nothing was going to raise (oob=101), returning
- * Sdm845GmuTimeout. That is why the level never left 7. This sends the vote alone, exactly as Linux does. */
+/* A frequency change with GX already up, in the mechanism the chip itself has. Linux splits by family: the legacy branch of
+ * a6xx_gmu_set_freq (a6xx_gmu.c:107-161) writes GMU_DCVS_ACK_OPTION = 0, GMU_DCVS_PERF_SETTING = (3 << 28) | perf_index and
+ * GMU_DCVS_BW_SETTING = 0xff, then runs the GMU_OOB_DCVS_SET handshake (23 set, 31 ack) and clears it, and finally reads
+ * GMU_DCVS_RETURN and only LOGS a non-zero answer. The non-legacy branch sends HFI_H2F_MSG_GX_BW_PERF_VOTE {ack_type 1
+ * (blocking), perf_index, bandwidth} and nothing else (a6xx_hfi_set_freq). An a630 is legacy -- its firmware is HFI v1 and
+ * has no GX_BW_PERF_VOTE handler -- so the vote alone, which is what this function used to send for every chip, would ask the
+ * firmware for a command it does not implement. GMU_OOB_GPU_SET is the power-on request and is not part of either path. */
 Sdm845GmuStatus Sdm845GmuSetFreq(Sdm845GmuDevice *d, unsigned perf_index, Sdm845GmuGxResult *r)
 {
     if (!r) return Sdm845GmuArgument;
@@ -489,10 +501,30 @@ Sdm845GmuStatus Sdm845GmuSetFreq(Sdm845GmuDevice *d, unsigned perf_index, Sdm845
     if (!d || perf_index < 1 || perf_index > 7) return Sdm845GmuArgument;
     if (d->poisoned || d->hfi.poisoned) return Sdm845GmuPoisoned;
     if (!d->startup.completed) return Sdm845GmuStateMismatch;
+    r->gx_on = 1;                    /* this path does not touch GX */
+    if (d->legacy) {
+        Sdm845GmuResult io = {0};
+        if (core_write(d, GMU_DCVS_ACK_OPTION, 0, &io) ||
+            core_write(d, GMU_DCVS_PERF_SETTING, DCVS_PERF_SETTING_MODE | (perf_index & 0xfu), &io) ||
+            core_write(d, GMU_DCVS_BW_SETTING, DCVS_BW_INVALID, &io) || d->io.barrier(d->io.cookie))
+            return Sdm845GmuIoError;
+        const Sdm845GmuStatus waited = set_oob(d, OOB_DCVS_SET_REQUEST_LEGACY, OOB_DCVS_SET_ACK_LEGACY, &r->oob_info,
+                                               &r->oob_polls, &io);
+        /* a6xx_gmu_clear_oob writes the CLEAR bit through HOST2GMU_INTR_SET -- the request register, not the ack one the
+         * set_oob path uses -- and it does so whatever the wait returned, so a failed handshake still drops the request. */
+        if (core_write(d, GMU_HOST2GMU_INTR_SET, 1u << OOB_DCVS_SET_ACK_LEGACY, &io) || d->io.barrier(d->io.cookie))
+            return Sdm845GmuIoError;
+        if (waited != Sdm845GmuSuccess) return waited;
+        if (core_read(d, GMU_DCVS_RETURN, &r->dcvs_return, &io)) return Sdm845GmuIoError;
+        /* Linux logs a non-zero GMU_DCVS_RETURN and carries on, so the status stays Success and the raw answer is the caller's
+         * to read -- devfreq treats the change as applied, exactly as it would there. */
+        r->vote_status = AdrenoHfiSuccess;
+        r->vote_error = 0;
+        return Sdm845GmuSuccess;
+    }
     const uint32_t vote[3] = {1, perf_index, Sdm845GmuDdrVote ? 1u : 0u};
     uint32_t out[16]; size_t count = 0;
     r->vote_status = AdrenoHfiExchange(&d->hfi, 30, vote, 3, 1000, hfi_wait, out, 16, &count, &r->vote_error);
-    r->gx_on = 1;                    /* this path does not touch GX */
     if (r->vote_status == AdrenoHfiSuccess) return Sdm845GmuSuccess;
     return r->vote_status == AdrenoHfiFirmwareError ? Sdm845GmuProtocolError : Sdm845GmuTimeout;
 }

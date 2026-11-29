@@ -35,6 +35,7 @@ enum {
     GMU_ICACHE_CONFIG = 0x4c00, GMU_DCACHE_CONFIG = 0x4c01, GMU_SYS_BUS_CONFIG = 0x4c0f,
     GMU_CM3_SYSRESET = 0x5000, GMU_CM3_BOOT_CONFIG = 0x5001, GMU_CM3_FW_INIT_RESULT = 0x501c, GMU_CM3_CFG = 0x502d,
     GMU_GX_SPTPRAC_POWER_CONTROL = 0x81, GMU_BOOT_SLUMBER_OPTION = 0x23f8, GMU_GX_VOTE_IDX = 0x23f9, GMU_MX_VOTE_IDX = 0x23fa,
+    GMU_DCVS_ACK_OPTION = 0x23fc, GMU_DCVS_PERF_SETTING = 0x23fd, GMU_DCVS_BW_SETTING = 0x23fe, GMU_DCVS_RETURN = 0x23ff,
     GMU_SPTPRAC_PWR_CLK_STATUS = 0x50d0,
     GMU_PWR_COL_INTER_FRAME_CTRL = 0x50c0, GMU_RPMH_CTRL = 0x50e8, GMU_CX_FAL_INTF = 0x50f0,
     GMU_CX_FALNEXT_INTF = 0x50f1, GMU_PWR_COL_CP_MSG = 0x5100, GMU_PWR_COL_CP_RESP = 0x5101,
@@ -71,6 +72,11 @@ enum {
 #define OOB_GPU_SET_REQUEST_LEGACY 16u
 #define OOB_BOOT_SLUMBER_ACK 30u
 #define OOB_BOOT_SLUMBER_REQUEST 22u
+/* GMU_OOB_DCVS_SET: the legacy frequency path's request/ack pair and the three register values it writes. */
+#define OOB_DCVS_SET_REQUEST_LEGACY 23u
+#define OOB_DCVS_SET_ACK_LEGACY 31u
+#define DCVS_PERF_SETTING_MODE (3u << 28)
+#define DCVS_BW_INVALID 0xffu
 
 #define ICACHE_IOVA 0x4000u
 #define DUMMY_IOVA 0x60000000u
@@ -92,6 +98,10 @@ typedef struct {
     unsigned gx_never_on;                  /* the GX domain stays off after the OOB request: StateMismatch */
     unsigned boot_slumber_never_ack;       /* the legacy boot tail's GMU_OOB_BOOT_SLUMBER goes unanswered */
     unsigned sptprac_never_ready;          /* SPTPRAC never reports ready: upstream logs it and carries on */
+    /* HOST2GMU_INTR_SET is write-one-to-set, so one word cannot hold the request and the clear at once: count the
+     * writes that carried each bit instead of reading the word back. */
+    unsigned dcvs_request_seen;
+    unsigned dcvs_clear_seen;
 } Fake;
 
 static Fake fake;
@@ -175,6 +185,13 @@ static int fake_write(void *cookie, unsigned window, size_t offset, uint32_t val
             f->core[GMU_GMU2HOST_INTR_INFO] |= 1u << OOB_GPU_SET_ACK;
             if (!f->gx_never_on) f->core[GMU_SPTPRAC_PWR_CLK_STATUS] &= ~GX_OFF_BITS;
         }
+        /* The legacy frequency path asks for GMU_OOB_DCVS_SET on bit 23 and then clears it by writing bit 31 to this same
+         * register (a6xx_gmu_clear_oob writes CLEAR through HOST2GMU_INTR_SET). Only the request raises the answer; the clear
+         * leaves GMU_DCVS_RETURN alone, which the test seeds. */
+        if (value & (1u << OOB_DCVS_SET_REQUEST_LEGACY)) ++f->dcvs_request_seen;
+        if (value & (1u << OOB_DCVS_SET_ACK_LEGACY)) ++f->dcvs_clear_seen;
+        if ((value & (1u << OOB_DCVS_SET_REQUEST_LEGACY)) && !f->oob_never_ack)
+            f->core[GMU_GMU2HOST_INTR_INFO] |= 1u << OOB_DCVS_SET_ACK_LEGACY;
     } else if (dword == GMU_GX_SPTPRAC_POWER_CONTROL) {
         f->core[dword] = value;
         /* a6xx_sptprac_enable's 0x778000 brings up GMU_UP_POWER_STATE and the SPTPRAC domain; the GX headswitch is not part
@@ -733,6 +750,48 @@ static void expect_set_freq(void)
     assert(Sdm845GmuSetFreq(&device, 7, &gx) == Sdm845GmuTimeout);
     assert(gx.vote_status == AdrenoHfiTimeout && device.hfi.poisoned == 1);
     assert(Sdm845GmuSetFreq(&device, 3, &gx) == Sdm845GmuPoisoned);
+    /* The non-legacy path is the HFI command alone: none of the four DCVS words may move on this chip's sibling. */
+    assert(fake.core[GMU_DCVS_ACK_OPTION] == 0u && fake.core[GMU_DCVS_PERF_SETTING] == 0u &&
+           fake.core[GMU_DCVS_BW_SETTING] == 0u && fake.core[GMU_DCVS_RETURN] == 0u);
+}
+
+/* An a630's frequency change: the DCVS registers and the GMU_OOB_DCVS_SET handshake, with the answer left in the return word
+ * rather than an HFI reply (a6xx_gmu_set_freq's legacy branch). */
+static void expect_set_freq_legacy(void)
+{
+    reset_fake();
+    Sdm845GmuDevice device = new_device();
+    Sdm845GmuConfig config = legacy_config();
+    AdrenoHfiStartupConfig startup = new_startup();
+    Sdm845GmuStartupResult started;
+    Sdm845GmuGxResult gx;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    assert(device.legacy == 1);
+    assert(Sdm845GmuSetFreq(&device, 5, &gx) == Sdm845GmuSuccess);
+    assert(gx.gx_on == 1 && gx.vote_status == AdrenoHfiSuccess && gx.vote_error == 0);
+    assert(gx.dcvs_return == 0u);
+    /* The three settings a6xx_gmu_set_freq writes: no ack option, mode 3 with the level in the low nibble, no bw index. */
+    assert(fake.core[GMU_DCVS_ACK_OPTION] == 0u);
+    assert(fake.core[GMU_DCVS_PERF_SETTING] == (DCVS_PERF_SETTING_MODE | 5u));
+    assert(fake.core[GMU_DCVS_BW_SETTING] == DCVS_BW_INVALID);
+    /* The handshake asked on bit 23, was answered on bit 31, and was cleared by writing bit 31 to the request register. */
+    assert(fake.dcvs_request_seen == 1u && fake.dcvs_clear_seen == 1u);
+    assert((gx.oob_info & (1u << OOB_DCVS_SET_ACK_LEGACY)) != 0u && gx.oob_polls == 1u);
+    /* No HFI traffic beyond the four startup messages: this chip's firmware has no GX_BW_PERF_VOTE handler to answer. */
+    assert(TestHfiIdCount == 4u);
+    /* A non-zero GMU_DCVS_RETURN is Linux's log line, not a failure: the status stays Success and the word is visible. */
+    fake.core[GMU_DCVS_RETURN] = 0x77u;
+    assert(Sdm845GmuSetFreq(&device, 3, &gx) == Sdm845GmuSuccess);
+    assert(gx.dcvs_return == 0x77u && fake.core[GMU_DCVS_PERF_SETTING] == (DCVS_PERF_SETTING_MODE | 3u));
+    /* A GMU that never answers the request is the one failure: the level was written and nothing confirmed it. */
+    reset_fake();
+    Sdm845GmuDevice mute = new_device();
+    assert(Sdm845GmuColdStart(&mute, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    fake.oob_never_ack = 1;
+    assert(Sdm845GmuSetFreq(&mute, 6, &gx) == Sdm845GmuTimeout);
+    assert(gx.oob_polls == 100u && fake.core[GMU_DCVS_PERF_SETTING] == (DCVS_PERF_SETTING_MODE | 6u));
+    /* The clear still went out after the failed wait, so the request does not stay pending. */
+    assert(fake.dcvs_clear_seen == 1u && fake.dcvs_request_seen == 1u);
 }
 
 /* 0: the normal answer; 1: the GMU never answers the out-of-band request; 2: it answers but GX never leaves its off
@@ -822,9 +881,10 @@ int main(void)
     expect_cold_start_health_fault();
     expect_cold_start_argument();
     expect_set_freq();
+    expect_set_freq_legacy();
     expect_power_gx(0); expect_power_gx(1); expect_power_gx(2);
     expect_power_gx_legacy();
     puts("sdm845-gmu: load-and-start phases 1-8, the a630 bulk copy of the real image, the 4/3/14/10 cold start, and the "
-         "frequency and GX votes passed");
+         "frequency and GX votes passed, in both frequency paths -- HFI on a newer GMU, DCVS on this one");
     return 0;
 }

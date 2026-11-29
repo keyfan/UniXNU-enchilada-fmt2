@@ -733,6 +733,38 @@ worth recording as a non-mutation: changing `gpu_level[7]` from 416 to 415 does
 values land on the `0x1a0` rail -- only the frequency field moves the payload,
 which is why the case mutates `gpu_hz` instead.
 
+### The frequency path is the chip's own
+
+`Sdm845GmuSetFreq` sent `HFI_H2F_MSG_GX_BW_PERF_VOTE` for every chip. That is only
+half of `a6xx_gmu_set_freq` (`a6xx_gmu.c:107-161`), which splits by family: a
+non-legacy GMU gets `a6xx_hfi_set_freq` and nothing else, while a legacy one has its
+level written through the DCVS registers and handed over with an out-of-band
+handshake, and the HFI command never appears:
+
+    gmu_write(gmu, REG_A6XX_GMU_DCVS_ACK_OPTION, 0);
+    gmu_write(gmu, REG_A6XX_GMU_DCVS_PERF_SETTING, ((3 & 0xf) << 28) | perf_index);
+    gmu_write(gmu, REG_A6XX_GMU_DCVS_BW_SETTING, 0xff);
+    a6xx_gmu_set_oob(gmu, GMU_OOB_DCVS_SET);
+    a6xx_gmu_clear_oob(gmu, GMU_OOB_DCVS_SET);
+    ret = gmu_read(gmu, REG_A6XX_GMU_DCVS_RETURN);
+
+The four words are dwords `0x23fc`..`0x23ff` and `GMU_OOB_DCVS_SET` is 23/31 with a
+31 clear. This phone is an a630, so `gmu->legacy` is true and its firmware is HFI v1:
+sending it message 30 asks for a command it has no handler for, which is exactly the
+kind of defect a composition test cannot see -- the double answers whatever id it is
+given. `Sdm845GmuSetFreq` now takes `d->legacy`'s branch, and the clear bit goes to
+`HOST2GMU_INTR_SET` because that is what `a6xx_gmu_clear_oob` writes, not to the ack
+register `set_oob` uses.
+
+Two details are worth keeping: a non-zero `GMU_DCVS_RETURN` is *logged* by Linux and
+does not fail the change, so the board reports `Sdm845GmuSuccess` with the word in
+`Sdm845GmuGxResult.dcvs_return`; and the handshake is still cleared when the wait
+times out, so the request does not stay pending. `scripts/check-gmu-dcvs-writes.py`
+holds the four identities, the order of the three writes, the pair, the clear
+register, the legacy/non-legacy split (no DCVS register after the HFI command and no
+`dcvs_return` in a return expression) and the host test's pins; its ten mutations,
+listed in `work/tmp/dcvs_writes_negatives.py`, were all caught.
+
 ## Board memory spans
 
 The cold start's config is a board decision, not a driver one: four windows have

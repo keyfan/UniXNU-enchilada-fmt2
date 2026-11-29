@@ -6,7 +6,8 @@ Board-level GPU power and GMU cold-start code.
 `A650Gmu.c` / `A650Gmu.h` (kept verbatim as the reference) with the board constants changed — chip id
 `0x06030001`, the a630 RSC sequencer microcode, and the SDM845 windows (GMU core `0x0506a000+0x30000`,
 RSCC at `+0x23000`, PDC `0x0b280000+0x10000`, PDC sequence `0x0b480000+0x10000`). The API is the
-load-and-start of the HFI queues, the cold start's startup messages, the frequency vote, the GX power
+load-and-start of the HFI queues, the cold start's startup messages, the frequency change in the two forms the chip has (DCVS
+registers on this a630, HFI message 30 on a newer GMU), the GX power
 request and the startup tables built from the command DB. The image is loaded the way an a630 loads
 one: `Sdm845GmuConfig.legacy` (set by `Sdm845GmuBoardConfigInit`) selects the legacy branch
 (`a6xx_gmu.c:1640`, `:704`), which copies all 32 KiB into `GMU_CM3_ITCM_START` — the file continues
