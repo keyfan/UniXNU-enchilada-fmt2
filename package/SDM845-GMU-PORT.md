@@ -164,6 +164,12 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       minimum (GCC `0x7101c`, GPUCC `0x1544`, SMMU `0x2000`), every access is bounds-checked inside its
       own window and counted per window. The callbacks keep the modules' convention: zero means the
       access happened, non-zero is an I/O error. Host-tested by `package/test_sdm845gpuwindows.c`.
+- [x] The firmware image — `package/Sdm845GmuFirmware.c` is generated from `firmware/a630_gmu.bin` by
+      `scripts/gen-gmu-firmware.py` before every archive build, so the cold start's `(const void *,
+      uint32_t)` pair can be filled without a file system. The blob is committed once, its size and
+      SHA-256 are pinned in the generator, and `scripts/check-gmu-firmware.py` parses the generated C back
+      into bytes and re-hashes them. `firmware/README.md` records the extraction and why the SQE and ZAP
+      images are deliberately not carried yet. Host-tested by `package/test_sdm845gmufirmware.c`.
 - [ ] Build the tree and the payload on Linux CI (the local Windows host has no dtc, no XNU build
       records and no Linux toolchain; `unixnu tree` itself now runs here through the junction fallback).
 
@@ -180,6 +186,7 @@ Host-test coverage, one line per module:
 | `package/test_sdm845gmu.c` | Load-and-start phases 1-8, the 4/3/14/10 cold start, `SetFreq`, `PowerGx`, ten refusal/fault/timeout/mismatch controls |
 | `package/test_sdm845gmusmmu.c` | SMMU geometry, the measured defaults, the install path, the refusals, the fault decode |
 | `package/test_sdm845gmuboardconfig.c` | The four-window layout, the arena carve, the firmware and poll-budget checks, the alignment/IOVA/window/aliasing refusals |
+| `package/test_sdm845gmufirmware.c` | The 32768-byte image, its SHA-256, the FNV-1a check over all of it, the first sixteen bytes and the zeroed tail, the four-byte alignment, the arena carve accepting it, and the 16-byte / 1-MiB / missing-pointer refusals |
 | `package/test_sdm845gmupplatform.c` | The three pinned windows, the byte-size/alignment/bounds refusals, the read/write/barrier counters, the clock wrapper |
 | `package/test_sdm845gpuwindows.c` | The six window adapters, the per-window counters, the pinned minimums, the bounds checks at the last word, the clock cookie and wait accounting |
 | `package/test_sdm845gpubringup.c` | The GCC → GPUCC → SMMU → GMU order, the stop-at-first-failure rule, the completed mask, the stage names, argument and partial-table refusals |

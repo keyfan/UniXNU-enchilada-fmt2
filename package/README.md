@@ -132,6 +132,16 @@ constraints:
 2. The GMU blocks (core, RSCC, CX_MISC) are readable only when CX is on and both the GPUCC AHB clock
    and `gpu_cc_cx_gmu_clk` run.
 
+`Sdm845GmuFirmware.c` is not a hand-written module: it is generated from `firmware/a630_gmu.bin` by
+`scripts/gen-gmu-firmware.py` at the start of every archive build, and it is the image
+`Sdm845GmuColdStart` copies and reads back. A kernel payload has no file system, so the archive has to
+carry the bytes; carrying them twice — a committed array plus a hand-copied hash — is how the copies
+drift, so the blob is committed once and everything else is derived and checked. The generator refuses a
+blob whose size or SHA-256 differs from the pinned `b07f9029…`, and `scripts/check-gmu-firmware.py`
+parses the generated C back into bytes and re-hashes it, which is what catches a generator bug rather
+than a hand edit. The blob's provenance and the reason the SQE and ZAP images are not here are in
+`firmware/README.md`.
+
 Host tests (they build and run on any host, no device needed):
 
 - `test_sdm845gmu.c`, with the documented transport double in `test_sdm845gmu_hfi.c`: the load-and-start
@@ -163,6 +173,11 @@ Host tests (they build and run on any host, no device needed):
   board device tree and compares them to the arrays here, so a retimed panel cannot leave a green test
   against stale bytes.
 - `test_sdm845gmusmmu.c`: the geometry checks, the install path, the refusals and the fault decode.
+- `test_sdm845gmufirmware.c`: the image the archive now carries — the 32768-byte size, the SHA-256 the
+  generator printed, the 32-bit FNV-1a check over all 32 KiB, the first sixteen bytes and the zeroed
+  tail, the four-byte alignment the cold start's word copies need, and then the image handed to the real
+  arena carve, so the firmware and the four windows are proven not to overlap. The refusals are the
+  cold start's own window: 16 bytes, 1 MiB, and a missing pointer.
 - `test_sdm845gmuboardconfig.c`: the four-window layout and its refusals — a wrong IOVA, a short
   window, an unaligned span, the firmware sizes, the poll budget, CPU and IOVA aliasing, a firmware
   image that shares a span, and the arena carve at its minimum size.
@@ -180,7 +195,7 @@ Host tests (they build and run on any host, no device needed):
   board-config and SMMU refusals that must happen before any stage, the stop-at-first-failure order,
   and the default-ops fallback.
 
-Build entries: `scripts/build-enchilada-gmu.py` archives these thirteen sources for the kernel link, and
+Build entries: `scripts/build-enchilada-gmu.py` archives these fourteen sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is
 `Sdm845GccEnableGpu` → `Sdm845GpuccBringUp` → `Sdm845GmuSmmu` → `Sdm845GmuColdStart`: the GPLL0 gates
 feed the RCG the GPUCC step programs, and the GMU is only touched once both are live. The display side

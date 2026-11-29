@@ -58,17 +58,22 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The thirteen board GPU and display modules are plain C: compile them with the runner's clang and
+      # The fourteen board GPU and display modules are plain C: compile them with the runner's clang and
       # run the host tests before the network steps, so a source regression fails here and not after a fetch.
+      # Sdm845GmuFirmware.c is generated from firmware/a630_gmu.bin first, because it is data, not source.
       - name: Build and run the board GPU host tests
         working-directory: device
         run: |
           mkdir -p build/host
+          python scripts/gen-gmu-firmware.py
           clang -std=c11 -Wall -Wextra -Werror -I package \
             package/Sdm845Gcc.c package/test_sdm845gcc.c -o build/host/test_sdm845gcc
           clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware \
             package/Sdm845GmuBoardConfig.c package/test_sdm845gmuboardconfig.c \
             -o build/host/test_sdm845gmuboardconfig
+          clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware -I build/enchilada-gmu \
+            package/Sdm845GmuBoardConfig.c build/enchilada-gmu/Sdm845GmuFirmware.c \
+            package/test_sdm845gmufirmware.c -o build/host/test_sdm845gmufirmware
           clang -std=c11 -Wall -Wextra -Werror -I package \
             package/Sdm845Gpucc.c package/test_sdm845gpucc.c -o build/host/test_sdm845gpucc
           clang -std=c11 -Wall -Wextra -Werror -I package \
@@ -106,9 +111,9 @@ jobs:
           clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware \
             package/Sdm845GpuWindows.c package/Sdm845GmuPlatform.c \
             package/test_sdm845gpuwindows.c -o build/host/test_sdm845gpuwindows
-          for test in test_sdm845gcc test_sdm845gmuboardconfig test_sdm845gpucc \
-                      test_sdm845dispcc test_sdm845panelpower test_sdm845dsilink \
-                      test_sdm845dsipanel test_sdm845gmusmmu test_sdm845gmu \
+          for test in test_sdm845gcc test_sdm845gmuboardconfig test_sdm845gmufirmware \
+                      test_sdm845gpucc test_sdm845dispcc test_sdm845panelpower \
+                      test_sdm845dsilink test_sdm845dsipanel test_sdm845gmusmmu test_sdm845gmu \
                       test_sdm845gmupplatform test_sdm845gpubringup test_sdm845gpuprobe \
                       test_sdm845gpuwindows; do
             echo "== $test"
@@ -147,6 +152,13 @@ jobs:
         working-directory: device
         run: |
           python scripts/check-dsi-command-blobs.py
+
+      # The cold start copies the GMU image and reads every word back, so the bytes have to be right and no
+      # diff shows when they are not: this re-hashes the blob and parses the generated C back into bytes.
+      - name: Check the GMU firmware image
+        working-directory: device
+        run: |
+          python scripts/check-gmu-firmware.py
 
       - name: Resolve feeds, components and patches
         working-directory: device

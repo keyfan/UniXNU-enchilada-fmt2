@@ -173,16 +173,17 @@ the kernel toolchain are not on this host. The workflow in
 `.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
 tree → porting-record check); before that it compares `scripts/package.sh`
 against the upstream template (it must stay byte-identical), before the network
-steps it compiles the thirteen board GPU and display modules with the runner's clang
+steps it compiles the fourteen board GPU and display modules with the runner's clang
 and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
-`test_sdm845gpucc`, `test_sdm845dispcc`, `test_sdm845panelpower`,
-`test_sdm845dsilink`, `test_sdm845dsipanel`, `test_sdm845gmusmmu`,
-`test_sdm845gmu`, `test_sdm845gmupplatform`, `test_sdm845gpuwindows`,
-`test_sdm845gpubringup`, `test_sdm845gpuprobe`),
-and it runs the five cross-repo
-checks that stand in for `dtc`/the kernel build (`check-opp-tables.py`,
-`check-dts-phandles.py`, `check-dts-structure.py`, `check-board-memory.py`,
-`check-dsi-command-blobs.py`), plus
+`test_sdm845gmufirmware`, `test_sdm845gpucc`, `test_sdm845dispcc`,
+`test_sdm845panelpower`, `test_sdm845dsilink`, `test_sdm845dsipanel`,
+`test_sdm845gmusmmu`, `test_sdm845gmu`, `test_sdm845gmupplatform`,
+`test_sdm845gpuwindows`, `test_sdm845gpubringup`, `test_sdm845gpuprobe`);
+the firmware test compiles the array the generator derives from
+`firmware/a630_gmu.bin` first, which is why the generator runs at the top of that
+step. It then runs the six cross-repo checks that stand in for `dtc`/the kernel
+build (`check-opp-tables.py`, `check-dts-phandles.py`, `check-dts-structure.py`,
+`check-board-memory.py`, `check-dsi-command-blobs.py`, `check-gmu-firmware.py`), plus
 `check-archives-linked.py`, so a source regression fails before a fetch can mask it. The workflow needs the
 fork and the SoC layer published under the two repository names it names.
 
@@ -608,6 +609,35 @@ link. `package/test_sdm845dsipanel.c` pins both blobs, the packed bytes, the pad
 a poll that never clears and the partial counters after injected I/O errors; since the test carries its
 own hand copy of the blobs, `scripts/check-dsi-command-blobs.py` re-reads them from
 `dts/enchilada.dts` and compares byte for byte, so a retimed panel cannot leave a green test behind.
+
+## GMU firmware image
+
+The cold start takes the image as a `(const void *, uint32_t)` pair, which left the board with nothing
+to pass: a payload has no file system and the kernel has no `/vendor/firmware` of its own. Round 12
+closes that by carrying the image in the archive, derived rather than hand-written.
+
+`firmware/a630_gmu.bin` is committed once, extracted from the device's `/vendor/firmware` on the
+`vendor_a` mount (device 27f4f45d, recovery, `uid=0`); provenance is in `firmware/README.md`. It is
+32,768 bytes, SHA-256 `b07f90299ff2ae33948fcfd6ed67f53fbd287b5bf85ff2d43db11d4d32c1621f`, starts
+`80 3f 04 00 09 00 00 00 05 48 80 f3 08 88 05 48` and ends in sixteen zero bytes — a raw image with no
+container header, which is what `A6XX_GMU_IMAGE_VER` and the word-for-word copy expect.
+
+`scripts/gen-gmu-firmware.py` turns the blob into `build/enchilada-gmu/Sdm845GmuFirmware.c` and `.h` at
+the start of every archive build (`scripts/build-enchilada-gmu.py` calls it before it compiles). The
+generated header names the size, a 32-bit FNV-1a check over all 32 KiB (`0xfb94b4db`) and the SHA-256
+string, so a device log can print which image it booted. The generated source is never committed:
+committing both the blob and an array means two copies of the data, and the hand-copied hash beside them
+is exactly the constant that goes stale.
+
+Two checks stand behind it. The generator refuses a blob whose size or hash differs from the pinned
+values. `scripts/check-gmu-firmware.py` regenerates the C, parses the array back into bytes and re-hashes
+them against the blob, then confirms the header constants and the test's edge pin agree — which is the
+direction a generator bug takes (a dropped final line parses back as 32760 bytes in the negative control).
+`package/test_sdm845gmufirmware.c` pins the size, the hash string, the FNV check, the first sixteen and
+the zeroed tail, the four-byte alignment the word copies need, and then hands the image to the real
+`Sdm845GmuBoardArenaInit`, so the image and the four windows are proven not to overlap. The SQE and ZAP
+blobs are deliberately absent: they are only needed once the ring is submitted or the secure processor is
+brought up, and carrying them now would be unused data in the link.
 
 ## GPUCC bring-up
 

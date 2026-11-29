@@ -28,6 +28,9 @@ __pycache__/
 *.dtb
 *.bc
 *.bin
+# Except the one firmware blob the archive cannot do without: the GMU cold start copies it and the
+# kernel has no file system to read it from. See firmware/README.md for why it is the only one.
+!firmware/a630_gmu.bin
 *.fw
 *.pem
 *.key
