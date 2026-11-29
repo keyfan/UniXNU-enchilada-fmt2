@@ -18,6 +18,6 @@ the two hard constraints:
 2. The GMU blocks (core, RSCC, CX_MISC) are readable only when CX is on and
    both the GPUCC AHB clock and `gpu_cc_cx_gmu_clk` run.
 
-Adaptation still required: SDM845 clock tree (PLL1, `gpu_cc_gmu_clk_src`
-220 MHz, `hub_clk_src` 200 MHz, CXO_AON/DEMET), the SDM845 GPU/GMU OPP tables,
-and the GMU SMMU context programming.
+`Sdm845Gpucc.c` implements the CX GDSC and GPUCC branch half of the clock tree with a host test
+(`test_sdm845gpucc.c`). Still required: PLL1 and the `gmu_clk_src` divider, the SDM845 GPU/GMU OPP
+tables, and the GMU SMMU context programming.

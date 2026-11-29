@@ -28,7 +28,10 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
 `Sdm845GmuLoadAndStartHfi` deliberately does no clock, power, SMMU or GX work. Before calling it:
 
 1. **CX on** — `GPUCC_CX_GDSCR` (`0x0509106c`) bit 0 cleared, poll `0x05091540` bit 31.
-2. **GPUCC clocks** — not just the branch enables. The GMU register blocks may only be touched while
+2. **GPUCC clocks** — `package/Sdm845Gpucc.c` implements the ordered bring-up (CX GDSC, then
+   `0x1098` wake/sleep fields written while disabled, then the branch enables, then a
+   `gmu_clk_src` read-back). Unit-tested against a fake register file: `package/test_sdm845gpucc.c`.
+   The full tree (PLL1/RCG) is still not programmed: The GMU register blocks may only be touched while
    `gpu_cc_cx_gmu_clk` and the GPUCC AHB clock are actually running, which means the full tree:
    PLL1 configure + enable → `hub_clk_src` 200 MHz → `gmu_clk_src` 220 MHz → CXO_AON/DEMET → the seven
    DT branches. Our format-1 probe only set `0x1098`/`0x109c` bit 0 and never configured `0x1120`.
@@ -45,7 +48,8 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
 ## Still missing before a device boot
 
 - [ ] SDM845 OPP tables (GPU and GMU) in `Sdm845GmuBuildStartup`.
-- [ ] The GPUCC clock tree (PLL1 / RCG) — currently only branch enables exist.
+- [ ] The GPUCC clock tree (PLL1 / RCG) — the branch/GDSC half is in `Sdm845Gpucc.c`; PLL1 and the
+      `gmu_clk_src` divider still need the measured encoding.
 - [ ] The GMU SMMU context (ArmSmmu4K) programming: SID 4 stream match, CB0 page tables for the four
       regions, and the stage-1 attributes. Format-1 findings that carry over: `S2CR0.TYPE` must be 0
       (translation), `CBAR` type 1 (S1 translate / S2 bypass), `CB_SCTLR.M` set, `TCR.EAE` optional;

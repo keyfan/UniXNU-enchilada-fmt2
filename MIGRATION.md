@@ -168,3 +168,13 @@ It compiles clean against the vendored `kits/AdrenoFirmware` headers
 difference and the remaining work: SDM845 GPU/GMU OPP tables, the GPUCC clock
 tree (PLL1/RCG, not just branch enables), the GMU SMMU context, and a host test
 in the style of the kit's `test_gmu.c`.
+
+## GPUCC bring-up
+
+`package/Sdm845Gpucc.c` / `.h` implement the CX-domain and GPUCC branch bring-up the GMU needs
+before its first register access: clear `GPU_CX_GDSCR.SW_COLLAPSE` and poll `PWR_ON`, write the
+`0x1098` wake/sleep fields (mask `0xff0`, value `0xff0`) while the branch is disabled and only then
+enable it, enable `0x109c`, and read `gmu_clk_src` back. The R350 death is explained by that value:
+the probe wrote `0x00000f0f`, which reaches the enable bit and the reserved low nibble, not just the
+wake/sleep fields. `package/test_sdm845gpucc.c` runs three scenarios against a fake register file and
+passes.
