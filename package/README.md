@@ -197,6 +197,11 @@ Host tests (they build and run on any host, no device needed):
   request, against a fake GMU/RSCC/PDC register file. The HFI peer stands in for the GMU firmware
   because `AdrenoHfi.c` is little-endian AArch64 only; the kit's `test_hfi.c` and `test_startup.c`
   remain the authority on the wire format.
+  That double is only worth anything while it agrees with the transport, which is why
+  `scripts/check-hfi-wire.py` cross-compiles the four kit objects for
+  `--target=aarch64-unknown-none-elf`, requires the host target to keep failing on the transport's
+  own `#error`, and compares the 168-byte / three-queue descriptor and the `0xa00 | q` queue ids in
+  both copies. Nothing else in this repository builds the real transport on this host.
 - `test_sdm845gcc.c`: the six GPU branch votes against a fake GCC register file — cold and warm boards,
   hardware-gated and NOC-FSM halt reporting, the shared `0x52004` read-modify-write, a stuck branch,
   injected I/O errors and the argument checks.

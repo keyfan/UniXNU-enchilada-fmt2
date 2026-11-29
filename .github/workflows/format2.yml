@@ -199,6 +199,13 @@ jobs:
         run: |
           python scripts/check-driver-symbols.py
 
+      # The kit refuses to compile anywhere but little-endian AArch64, and every host test
+      # links a double instead, so this step is the only place the real transport is built.
+      - name: Check the HFI transport builds for the kernel and keeps its wire facts
+        working-directory: device
+        run: |
+          python scripts/check-hfi-wire.py --clang "$(command -v clang)"
+
       - name: Resolve feeds, components and patches
         working-directory: device
         run: |

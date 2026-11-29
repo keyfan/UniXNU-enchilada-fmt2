@@ -128,7 +128,10 @@ half: the driver's own objects, the three kits (ArmSmmu4K, AdrenoPM4 and the
 four `kits/AdrenoFirmware` files) and no alioth board package, probe, firmware
 arrays or staged accelerator that this repository does not carry. The board
 archive therefore compiles no kit source at all — an earlier revision did, and
-since both archives are force-loaded that would have defined `AdrenoHfi*` twice.
+since both archives are force-loaded that would have defined `AdrenoHfi*` twice. The kit's
+`AdrenoHfi.c` only compiles for little-endian AArch64, so `scripts/check-hfi-wire.py` cross-builds
+it for the kernel's target and holds the host double in `package/test_sdm845gmu_hfi.c` to the same
+168-byte queue header and queue ids.
 The split is board code here, component code there, and
 `check-archives-linked.py` enforces it.
 

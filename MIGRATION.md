@@ -186,10 +186,11 @@ and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gpuwindows`, `test_sdm845gpubringup`, `test_sdm845gpuprobe`);
 the firmware test compiles the array the generator derives from
 `firmware/a630_gmu.bin` first, which is why the generator runs at the top of that
-step. It then runs the seven cross-repo checks that stand in for `dtc`/the kernel
+step. It then runs the ten cross-repo checks that stand in for `dtc`/the kernel
 build (`check-opp-tables.py`, `check-dts-phandles.py`, `check-clock-cells.py`,
 `check-dts-structure.py`, `check-board-memory.py`, `check-dsi-command-blobs.py`,
-`check-gmu-firmware.py`), plus
+`check-gmu-firmware.py`, `check-gpu-windows.py`, `check-driver-symbols.py`,
+`check-hfi-wire.py`), plus
 `check-archives-linked.py`, so a source regression fails before a fetch can mask it. The
 `Check the selected configuration` step sits right after `Select the defconfig` and runs
 `check-selected-config.py --require-config`, because the kernel step reads the assembled
@@ -773,6 +774,49 @@ which is safe because the driver computes `sqe_bytes` from it and guards the cop
 `scripts/check-driver-symbols.py` reads the driver's declarations, requires every weak
 `native_adreno_*` global to be classified as supplied or absent, and holds the two sides to the same
 types and definitions, so a rename on either side fails a check instead of failing on the phone.
+
+## The HFI transport's real target
+
+`kits/AdrenoFirmware/AdrenoHfi.c` is the only executable statement of the HFI wire facts this port
+has: a 168-byte queue, three queues of 1024 words, the initialise-stopped descriptor
+`(1, iova + (q + 1) * 4096, 0xa00 | q, 1024, 0)` at word `6 + 12q`, four-word-aligned read and write
+indices at `v[10]`/`v[11]`, and the message header `(sequence << 20) | (count << 8) | id` with
+`sequence` taken modulo 4095 and a `0xfafafafa` pad. It also opens with
+
+```c
+#if !defined(__aarch64__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error Modern GMU HFI transport requires little-endian AArch64
+#endif
+```
+
+which means the file has never been compiled by this repository on this host. Every host test links
+`package/test_sdm845gmu_hfi.c` instead - a double that models the protocol at the API level and keeps
+its ring bookkeeping in a side structure - so a change that broke the real transport would compile
+and pass here and only fail on the Linux CI, which is exactly the failure mode the board tests exist
+to remove.
+
+`python scripts/check-hfi-wire.py` closes that gap twice. It cross-compiles all four kit objects
+(`AdrenoHfi.c`, `AdrenoFirmware.c`, `AdrenoHfiStartup.c`, `AdrenoHfiVotes.c`) for
+`--target=aarch64-unknown-none-elf -ffreestanding -std=c11 -Wall -Wextra -Werror`, which is close
+enough to what XNU's build does to catch a broken intrinsic or a stray host-only assumption, and it
+*requires the host target to keep failing with that guard message* - turning the `#error` into a check
+that the guard is load-bearing rather than a comment. It then parses the wire facts out of the
+transport and out of the host double and holds them to each other, and holds both to the board:
+`HFI_BYTES 0x4000` in `package/Sdm845GmuBoardConfig.h`, the same `0x4000` in `Sdm845Gmu.c`'s
+`validate()`, and the `0x20000000` HFI iova. A double that quietly disagrees with the transport makes
+every other host test meaningless, which is why the two copies are compared instead of trusted.
+
+The check prints
+
+    ok    both copies carry the 168-byte / 6-word / 3-queue header (kits\AdrenoFirmware\AdrenoHfi.c)
+    ok    all 4 kit objects compile for aarch64-unknown-none-elf (kits\AdrenoFirmware\AdrenoHfi.c)
+    ok    the transport still refuses x86_64-pc-windows-msvc (kits\AdrenoFirmware\AdrenoHfi.c)
+    ok: the HFI transport compiles for little-endian AArch64, still refuses the host target, and both copies carry the 168-byte queue, 3 queues and the 0xa00|q queue ids
+
+Eight mutations in `work/tmp/hfi_wire_negatives.py` confirm it fails for the right reasons: a 160-byte
+queue seed in the transport or in the double, a dropped `v[6] = 1` enable word, a `0xa01` control queue
+id in the double, a `0x2000` HFI extent in the board header, an `0x8000` extent check in `Sdm845Gmu.c`,
+a `16383` shared-extent limit in the transport, and a transport with the `#error` deleted.
 
 ## The a630 legacy load path
 
