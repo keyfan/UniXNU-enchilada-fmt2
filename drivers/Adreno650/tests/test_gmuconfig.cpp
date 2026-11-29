@@ -12,7 +12,7 @@ IOReturn NativeAdrenoMaintainOwnedPages(void *mapping,size_t bytes,NativeAdrenoC
 int main()
 {
     NativeAdrenoGmuAllocator allocator;
-    CHECK(allocator.allocate(NativeAdrenoGmuDefaultSizes(0x10000))==kIOReturnSuccess);
+    CHECK(allocator.allocate(NativeAdrenoGmuDefaultSizes())==kIOReturnSuccess);
     uint8_t image[16]={1,2,3};
     NativeAdrenoFirmwareView firmware{image,sizeof(image),{}};
     ShengGmuConfig config{};
@@ -37,14 +37,22 @@ int main()
     NativeAdrenoFirmwareView missing{};
     CHECK(NativeAdrenoAssembleGmuConfig(&missing,&allocator,1,100,&empty)==kIOReturnBadArgument);
     CHECK(empty.chip_id==0 && empty.firmware==nullptr);
-    /* A profile with non-startup payload sizes is refused, not assembled. */
-    NativeAdrenoGmuAllocator small;
-    CHECK(small.allocate({0x4000,0x1000,0x2000,0x1000,0x1000,0x10000})==kIOReturnSuccess);
-    CHECK(NativeAdrenoAssembleGmuConfig(&firmware,&small,1,100,&empty)==kIOReturnBadArgument);
-    CHECK(empty.firmware==nullptr);
-    CHECK(small.release()==kIOReturnSuccess && allocator.release()==kIOReturnSuccess);
+    /* The assembler describes the allocation it was handed instead of demanding the a650 numbers.
+     * It used to hold its own copy of them (icache 0xffc000, debug 0x7000 at 0x60400000), which
+     * refused every a630 profile here before the board could see it. A legacy allocation now
+     * assembles with the legacy spans; the board's validate() is what decides whether a profile is
+     * one this chip can boot. */
+    NativeAdrenoGmuAllocator legacy;
+    CHECK(legacy.allocate(NativeAdrenoGmuLegacySizes())==kIOReturnSuccess);
+    ShengGmuConfig legacy_config{};
+    CHECK(NativeAdrenoAssembleGmuConfig(&firmware,&legacy,0x06030001u,100,&legacy_config)==kIOReturnSuccess);
+    CHECK(legacy_config.icache.bytes==0x10000 && legacy_config.icache.iova==0x4000);
+    CHECK(legacy_config.debug.bytes==0x4000 && legacy_config.debug.iova==GmuLegacyDebugIova);
+    CHECK(legacy_config.log.bytes==0x4000 && legacy_config.hfi.bytes==0x4000);
+    CHECK(legacy_config.chip_id==0x06030001u);
+    CHECK(legacy.release()==kIOReturnSuccess && allocator.release()==kIOReturnSuccess);
     CHECK(fixture.live.empty());
-    std::printf("PASS: 1 assembled GMU config, 7 argument refusals and 1 non-startup-profile refusal over host doubles\n");
+    std::printf("PASS: 2 assembled GMU configs (the a650 profile and the a630 one) and 7 argument refusals over host doubles\n");
 }
 /* Physical-page maintenance (imported BOs): record it; no host page is touched. */
 /* Host double: the page attribute change of user BOs has no host equivalent (no host page is touched). */

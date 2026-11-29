@@ -2397,15 +2397,74 @@ and assigns `gmu_device_.io`/`.services`. Measured: `ok: drivers/Adreno650's 5 s
 23 ShengGmu names the driver uses, the five-window order with 3 mapped, the eleven statuses and both
 entry points, report complete_hash_verified = 0 and legacy = 1, and carry this board's numbers
 (32768 bytes, digest b0..1f, chip id 0x06030001, command DB 0x861e0000+0x20000 inside
-removed_region)`. Eighteen mutations under `work/tmp/shim_negatives.py` fail it, including the three
-that would have made this round's work cosmetic: a firmware length copied from the SM8550 kit, a
-window enum in the board's order, and the device left empty before the cold start.
+removed_region); the allocator offers both memory profiles (a650 icache 0xffc000/debug 0x7000 at
+0x60400000, a630 icache 0x10000/debug 0x4000 at 0x6000c000), picks one from the chip id's major 6
+minor 3, the assembler reads the layout instead of a second copy of the numbers, and the service
+passes 0x06030001 into it`. Twenty-nine mutations under `work/tmp/shim_negatives.py` fail it,
+including the three that would have made this round's work cosmetic: a firmware length copied from the
+SM8550 kit, a window enum in the board's order, and the device left empty before the cold start.
 
 What this does not prove: the three `.cpp` files were never compiled here. They need
 `IOKit/IOTypes.h` and `.cache/xnu-work`, neither of which exists on this host -- that build is the
 Linux CI's. The local evidence is `work/tmp/shim_smoke.c`, which links the shim against the real
 `Sdm845Gmu.c`, `Sdm845CmdDb.c` and `Sdm845GmuBoardConfig.c` and runs as both C11 and C++17 under
 `-Wall -Wextra -Werror`.
+
+### The memory profile is the family's, not the driver's
+
+Making the GPU half compile exposed a second mismatch, and this one would have stopped the first real
+cold start on a size check rather than a link error. `NativeAdrenoGmuDefaultSizes()` returned the
+**a650/a660** layout -- icache `0xffc000`, dummy `0x4000`, debug `0x7000`, log and HFI `0x4000` -- with
+five fixed IOVAs, debug at `0x60400000`. `NativeAdrenoGmuConfig.cpp` then held its own second copy of
+those five numbers in a local `enum` and refused to assemble anything that did not match them. But an
+a630 allocates neither an icache payload nor a dummy: `a6xx_gmu_memory_alloc(gmu, &gmu->debug, SZ_16K,
+0, "debug")` at `a6xx_gmu.c:1644-1645` is the only payload a legacy port gets, 16 KiB with **no fixed
+address**, and `Sdm845Gmu.c:200` refuses a legacy boot whose debug span is not exactly `0x4000` bytes
+with a nonzero IOVA, while `Sdm845GmuBoardConfig.c:77` serves the debug buffer by aliasing the dummy
+span. So the driver would have assembled a config the board rejects, and the assembler would have
+rejected the a630 layout first anyway.
+
+The fix is three changes and one principle. `NativeAdrenoGmuSizes` now carries `debug_iova`, because
+the address is a property of the family rather than of the caller; `NativeAdrenoGmuLegacySizes()`
+returns `{0x10000, 0x4000, 0x4000, 0x4000, 0x4000, GmuLegacyDebugIova}` and
+`NativeAdrenoGmuSizesForChip(chip_id)` picks between the two with `adreno_is_a630_family`'s test
+(`major==6 && minor==3`); and `NativeAdrenoGmuMemoryLayout` now records the five sizes it actually
+reserved, so `NativeAdrenoGmuConfig.cpp` reads `layout.debug_bytes` instead of owning a copy. The
+principle is the lesson: **a second copy of a number is a second place for it to be wrong**, and that
+copy is precisely what made the a630 profile invisible -- the driver would have refused it before the
+board ever saw it, and the refusal would have looked like a board bug.
+
+Two honest differences from Linux, both written down rather than hidden. This port keeps all five
+spans where a6xx keeps three, because `Sdm845Gmu.c`'s `validate()` requires four page-aligned
+non-overlapping spans with nonzero IOVAs and the cold start zeroes them; a legacy image never writes a
+firmware block into the icache, so its `0x10000` is inert. And because the allocation order here is
+dummy, log, HFI, debug rather than a6xx's icache, dummy, debug, log, HFI, the legacy debug span lands
+at `0x6000c000` where Linux would place it at `0x60004000`. Only the address differs: every span is
+still inside the aperture, page aligned and disjoint, which is all the firmware is told. Whether INIT's
+debug address must be nonzero at all on this chip is **not measured**; the board's comment claims INIT
+tells the firmware where its log is, and this port keeps that claim rather than quietly dropping the
+span.
+
+`NativeAdrenoGmuContext` grew a chip-id overload (`bringUp(..., uint32_t chip_id, ...)` plus
+`NativeAdrenoGmuContextBringupChip`/`...RoutesChip`), and `NativeAdrenoService.cpp` now passes
+`SHENG_GMU_VOTES_CHIP_ID` into it with a comment saying that without the id this board would map a
+layout its own cold start refuses. `chip_id == 0` keeps the a650 profile, which is what the driver's
+own host tests pin.
+
+Those tests were updated with the code: `test_gmuconfig.cpp` lost a stale `NativeAdrenoGmuDefaultSizes(0x10000)`
+argument (the function never took one) and gained a legacy assembly case; `test_gmumem.cpp` gained a
+legacy layout block pinning `0x6000c000`/`end_iova == 0x6000d000` and a `NativeAdrenoGmuSizesForChip`
+case for both families; `test_gmumap.cpp` gained the sixth initializer its brace list needed. They
+**cannot be run here** -- `NativeAdrenoMemory.cpp` needs `IOKit/IOBufferMemoryDescriptor.h` and the
+fixture needs `posix_memalign` -- but they do **parse**, which is more than round 54 could claim.
+`work/tmp/host_syntax.py` syntax-checks the seven GMU files (the four driver sources and the three
+tests) against two dozen lines of stand-in headers in `work/tmp/stub/`, under `-Wall -Wextra`; the
+check is deliberately not wired into `scripts/run-checks.py`, because it proves only that the code
+still parses, not that it links or runs. The evidence for this section's *values* is
+`scripts/check-gmu-abi-shim.py`'s new `check_memory_profile`, which pins both profiles' numbers, the
+`major==6 && minor==3` test, the `debug_iova` threading into the debug selection and `end_iova`, the
+absence of the `0xffc000`/`0x7000` literals in `NativeAdrenoGmuConfig.cpp`, and the chip id reaching
+`bringUp`. Eleven mutations cover it, all caught.
 
 ## The composition
 

@@ -28,6 +28,9 @@ What this checks:
      command-DB window inside the board's removed@85fc0000 carve-out.
   6. The driver side of the join: NativeAdrenoService.cpp copies the bound I/O and services into the device before the
      cold start, which is the one line whose absence made every cold start refuse with Argument.
+  7. The memory profile: the allocator offers the a650 and the a630 layouts, picks one from the chip id, ends the
+     reservation at the debug span's own address, and the assembler reads `layout.*_bytes` instead of keeping a second
+     copy of the a650 numbers (that copy is what refused every a630 profile before the board could accept it).
 
 Usage: python scripts/check-gmu-abi-shim.py [--driver PATH]
 """
@@ -304,6 +307,66 @@ def check_command_db_header(header: str, problems: list[str]) -> None:
                         "in nothing")
 
 
+# The two memory profiles a6xx_gmu_memory_probe allocates, by family. A profile the assembler cannot describe is a
+# profile this board never boots: NativeAdrenoGmuConfig.cpp used to hold its own copy of the a650 numbers, so an
+# a630 allocation was refused inside the driver before Sdm845Gmu.c's validate() could accept it.
+PROFILE_FILES = ("NativeAdrenoGmuMemory.h", "NativeAdrenoGmuMemory.cpp", "NativeAdrenoGmuConfig.cpp",
+                 "NativeAdrenoService.cpp")
+LEGACY_DEBUG_IOVA = 0x6000C000
+A650_SIZES = "{0xffc000,0x4000,0x7000,0x4000,0x4000,GmuDebugIova}"
+A630_SIZES = "{0x10000,0x4000,0x4000,0x4000,0x4000,GmuLegacyDebugIova}"
+LAYOUT_SIZES = ("icache_bytes", "dummy_bytes", "debug_bytes", "log_bytes", "hfi_bytes")
+
+
+def check_memory_profile(files: dict[str, str], problems: list[str]) -> None:
+    header = mask_comments(files["NativeAdrenoGmuMemory.h"])
+    memory = mask_comments(files["NativeAdrenoGmuMemory.cpp"])
+    config = mask_comments(files["NativeAdrenoGmuConfig.cpp"])
+    service = mask_comments(files["NativeAdrenoService.cpp"])
+
+    if f"GmuLegacyDebugIova=0x{LEGACY_DEBUG_IOVA:x}" not in header.replace(" ", ""):
+        problems.append(f"NativeAdrenoGmuMemory.h does not define GmuLegacyDebugIova=0x{LEGACY_DEBUG_IOVA:x}, so the "
+                        f"legacy debug span has no address of its own")
+    for name in ("NativeAdrenoGmuLegacySizes", "NativeAdrenoGmuSizesForChip"):
+        if name not in header:
+            problems.append(f"NativeAdrenoGmuMemory.h does not declare {name}()")
+    if not re.search(r"struct\s+NativeAdrenoGmuSizes\s*\{[^}]*debug_iova", header, re.S):
+        problems.append("NativeAdrenoGmuSizes carries no debug_iova, so the debug address cannot be the family's")
+    for name in LAYOUT_SIZES:
+        if name not in header:
+            problems.append(f"NativeAdrenoGmuMemoryLayout does not record {name}, so a consumer has to keep its own "
+                            f"copy of the numbers")
+
+    if A650_SIZES not in memory.replace(" ", ""):
+        problems.append(f"NativeAdrenoGmuDefaultSizes() does not return the a650 profile {A650_SIZES}")
+    if A630_SIZES not in memory.replace(" ", ""):
+        problems.append(f"NativeAdrenoGmuLegacySizes() does not return the a630 profile {A630_SIZES}")
+    if not re.search(r"major==6\s*&&\s*minor==3", memory):
+        problems.append("NativeAdrenoGmuSizesForChip() does not test adreno_is_a630_family's major 6, minor 3")
+    if "sizes.debug_iova" not in memory:
+        problems.append("NativeAdrenoGmuMemory.cpp ignores sizes.debug_iova, so every family keeps the a650 address")
+    elif not re.search(r"\{\s*&debug_\s*,\s*sizes\.debug\s*,\s*&layout_\.debug_iova\s*,\s*sizes\.debug_iova\s*\}", memory):
+        problems.append("NativeAdrenoGmuMemory.cpp does not take the debug span's address from sizes.debug_iova")
+    if "end_iova=sizes.debug_iova+sizes.debug" not in memory.replace(" ", ""):
+        problems.append("NativeAdrenoGmuMemory.cpp does not end the reservation at the debug span's own address")
+    for name in LAYOUT_SIZES:
+        if f"layout_.{name}=sizes." not in memory.replace(" ", ""):
+            problems.append(f"NativeAdrenoGmuMemory.cpp never records layout_.{name}")
+
+    for name in LAYOUT_SIZES:
+        if f"layout.{name}" not in config:
+            problems.append(f"NativeAdrenoGmuConfig.cpp does not read layout.{name}, so it must be holding a second "
+                            f"copy of the sizes")
+    for literal in ("0xffc000", "0x7000"):
+        if literal in config:
+            problems.append(f"NativeAdrenoGmuConfig.cpp still contains the a650 literal {literal}, which refuses every "
+                            f"a630 profile before the board sees it")
+
+    if not re.search(r"bringUp\([^;]*SHENG_GMU_VOTES_CHIP_ID", service, re.S):
+        problems.append("NativeAdrenoService.cpp does not pass SHENG_GMU_VOTES_CHIP_ID into the GMU context, so the "
+                        "context allocates the a650 layout that this board's cold start refuses")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--driver", type=pathlib.Path, default=ROOT / "drivers" / "Adreno650")
@@ -324,6 +387,7 @@ def main() -> int:
     headers = {name: (args.driver / name).read_text(encoding="utf-8") for name in SHIM_HEADERS}
     driver_text = "\0".join((args.driver / name).read_text(encoding="utf-8") for name in DRIVER_FILES)
     service = (args.driver / "NativeAdrenoService.cpp").read_text(encoding="utf-8")
+    profile_files = {name: (args.driver / name).read_text(encoding="utf-8") for name in PROFILE_FILES}
 
     problems: list[str] = []
     wanted = check_coverage(driver_text, headers, problems)
@@ -336,6 +400,7 @@ def main() -> int:
     check_command_db(headers["ShengGmuCommandDbSource.h"], problems)
     check_command_db_header(headers["ShengGmuCommandDb.h"], problems)
     check_driver_join(service, problems)
+    check_memory_profile(profile_files, problems)
 
     if problems:
         for problem in problems:
@@ -346,7 +411,10 @@ def main() -> int:
           f"driver uses, the five-window order with {MAPPED} mapped, the eleven statuses and both entry points, "
           f"report complete_hash_verified = 0 and legacy = 1, and carry this board's numbers "
           f"({FIRMWARE_BYTES} bytes, digest {SHA256_FIRST:02x}..{SHA256_LAST:02x}, chip id {CHIP_ID:#010x}, command DB "
-          f"{COMMAND_DB_BASE:#x}+{COMMAND_DB_BYTES:#x} inside removed_region)")
+          f"{COMMAND_DB_BASE:#x}+{COMMAND_DB_BYTES:#x} inside removed_region); the allocator offers both memory "
+          f"profiles (a650 icache {0xffc000:#x}/debug {0x7000:#x} at {0x60400000:#x}, a630 icache {0x10000:#x}/debug "
+          f"{0x4000:#x} at {LEGACY_DEBUG_IOVA:#x}), picks one from the chip id's major 6 minor 3, the assembler reads "
+          f"the layout instead of a second copy of the numbers, and the service passes {CHIP_ID:#010x} into it")
     return 0
 
 

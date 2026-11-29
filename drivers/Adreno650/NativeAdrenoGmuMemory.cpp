@@ -4,7 +4,20 @@
 enum : size_t { PageBytes=0x1000 };
 NativeAdrenoGmuSizes NativeAdrenoGmuDefaultSizes()
 {
-    return {0xffc000,0x4000,0x7000,0x4000,0x4000};
+    return {0xffc000,0x4000,0x7000,0x4000,0x4000,GmuDebugIova};
+}
+NativeAdrenoGmuSizes NativeAdrenoGmuLegacySizes()
+{
+    /* a6xx_gmu.c:1644 for the debug span and :1651/:1656 for the log and the queues. The icache and
+     * the dummy are kept because the board's validate() wants four spans and the cold start zeroes
+     * them; a legacy image never writes a firmware block into either. */
+    return {0x10000,0x4000,0x4000,0x4000,0x4000,GmuLegacyDebugIova};
+}
+NativeAdrenoGmuSizes NativeAdrenoGmuSizesForChip(uint32_t chip_id)
+{
+    /* adreno_is_a630_family(): major 6, minor 3 (ADRENO_GPU_HW_VER_MAJOR/MINOR of the chip id). */
+    const uint32_t major=chip_id>>24,minor=(chip_id>>16)&0xff;
+    return major==6 && minor==3?NativeAdrenoGmuLegacySizes():NativeAdrenoGmuDefaultSizes();
 }
 IOReturn NativeAdrenoGmuAllocator::allocate(const NativeAdrenoGmuSizes &sizes,unsigned address_bits)
 {
@@ -13,17 +26,19 @@ IOReturn NativeAdrenoGmuAllocator::allocate(const NativeAdrenoGmuSizes &sizes,un
     for(uint64_t value:requested)
         if(!value || (value&(PageBytes-1)) || value>uint64_t(SIZE_MAX))
             return kIOReturnBadArgument;
-    /* The fixed addresses of a6xx_gmu.c at the pinned tree: icache at 0x4000 below the uncached range, dummy and
-     * debug at 0x60000000/0x60400000. Log and HFI have no fixed address there; drm_mm gives them the lowest free
-     * pages after the dummy, which is where they are put here. */
-    if(sizes.icache>GmuUncachedBase-GmuIcacheIova ||
-        sizes.dummy+sizes.log+sizes.hfi>GmuDebugIova-GmuUncachedBase ||
-        sizes.debug>GmuApertureBytes-GmuDebugIova)return kIOReturnBadArgument;
+    /* The fixed addresses of a6xx_gmu.c at the pinned tree: icache at 0x4000 below the uncached range, dummy at
+     * 0x60000000. The debug span's address is the family's (the sizes carry it): 0x60400000 for the a650 family,
+     * the first free page after dummy+log+hfi for an a630. Log and HFI have no fixed address there; drm_mm gives
+     * them the lowest free pages after the dummy, which is where they are put here. */
+    if(sizes.debug_iova<GmuUncachedBase || (sizes.debug_iova&(PageBytes-1)) ||
+        sizes.icache>GmuUncachedBase-GmuIcacheIova ||
+        sizes.dummy+sizes.log+sizes.hfi>sizes.debug_iova-GmuUncachedBase ||
+        sizes.debug>GmuApertureBytes-sizes.debug_iova)return kIOReturnBadArgument;
     struct Selection {NativeAdrenoMemory *memory;uint64_t bytes;uint64_t *iova;uint64_t at;};
     const Selection selections[]={
         {&icache_,sizes.icache,&layout_.icache_iova,GmuIcacheIova},
         {&dummy_,sizes.dummy,&layout_.dummy_iova,GmuUncachedBase},
-        {&debug_,sizes.debug,&layout_.debug_iova,GmuDebugIova},
+        {&debug_,sizes.debug,&layout_.debug_iova,sizes.debug_iova},
         {&log_,sizes.log,&layout_.log_iova,GmuUncachedBase+sizes.dummy},
         {&hfi_,sizes.hfi,&layout_.hfi_iova,GmuUncachedBase+sizes.dummy+sizes.log}};
     for(const Selection &selection:selections) {
@@ -35,7 +50,12 @@ IOReturn NativeAdrenoGmuAllocator::allocate(const NativeAdrenoGmuSizes &sizes,un
         }
         *selection.iova=selection.at;
     }
-    layout_.end_iova=GmuDebugIova+sizes.debug;
+    layout_.end_iova=sizes.debug_iova+sizes.debug;
+    layout_.icache_bytes=sizes.icache;
+    layout_.dummy_bytes=sizes.dummy;
+    layout_.debug_bytes=sizes.debug;
+    layout_.log_bytes=sizes.log;
+    layout_.hfi_bytes=sizes.hfi;
     ready_=true;
     return kIOReturnSuccess;
 }

@@ -33,6 +33,30 @@ int main()
         CHECK(allocator.release()==kIOReturnSuccess && !allocator.ready());
         CHECK(fixture.live.empty());
     }
+    /* The legacy profile: a6xx_gmu.c:1644 gives the debug span 16 KiB at no fixed address, so this port
+     * places it after the dummy, log and HFI spans instead of at the a650 family's 0x60400000. The icache
+     * shrinks to one page because a legacy image never writes a firmware block into it (:1624-1629). */
+    {
+        NativeAdrenoGmuAllocator allocator;
+        CHECK(allocator.allocate(NativeAdrenoGmuLegacySizes())==kIOReturnSuccess && allocator.ready());
+        const NativeAdrenoGmuMemoryLayout &layout=allocator.layout();
+        CHECK(layout.icache_iova==0x4000 && layout.icache_bytes==0x10000);
+        CHECK(layout.dummy_iova==0x60000000 && layout.dummy_bytes==0x4000);
+        CHECK(layout.log_iova==0x60004000 && layout.log_bytes==0x4000);
+        CHECK(layout.hfi_iova==0x60008000 && layout.hfi_bytes==0x4000);
+        CHECK(layout.debug_iova==GmuLegacyDebugIova && layout.debug_bytes==0x4000);
+        CHECK(layout.end_iova==0x6000d000);
+        CHECK(allocator.icache().bytes()==0x10000 && allocator.debug().bytes()==0x4000);
+        CHECK(allocator.release()==kIOReturnSuccess && fixture.live.empty());
+    }
+    /* The chip id picks the family, so a caller that knows the part does not have to know the profile:
+     * adreno_is_a630_family() is major 6, minor 3. */
+    {
+        const NativeAdrenoGmuSizes legacy=NativeAdrenoGmuSizesForChip(0x06030001u);
+        CHECK(legacy.icache==0x10000 && legacy.debug==0x4000 && legacy.debug_iova==GmuLegacyDebugIova);
+        const NativeAdrenoGmuSizes startup=NativeAdrenoGmuSizesForChip(0x06060001u);
+        CHECK(startup.icache==0xffc000 && startup.debug==0x7000 && startup.debug_iova==GmuDebugIova);
+    }
     /* Bad sizes, payloads that leave their fixed range, and allocation failure leave nothing behind. */
     {
         NativeAdrenoGmuAllocator allocator;
@@ -45,6 +69,9 @@ int main()
         big=NativeAdrenoGmuDefaultSizes();
         big.debug=0x20000000;             /* past the 2 GiB GMU space */
         CHECK(allocator.allocate(big)==kIOReturnBadArgument);
+        big=NativeAdrenoGmuLegacySizes();
+        big.debug_iova=0x60003000;        /* the debug span would overlap the log and HFI queues */
+        CHECK(allocator.allocate(big)==kIOReturnBadArgument);
         CHECK(!allocator.ready() && fixture.live.empty());
     }
     {
@@ -55,7 +82,7 @@ int main()
         CHECK(!allocator.ready() && fixture.live.empty());
         fixture.allocation_fail=false;
     }
-    std::printf("PASS: 1 fixed a6xx GMU layout allocation and release, 3 size/range refusals, 1 allocation failure and 1 repeat-allocation refusal over host doubles\n");
+    std::printf("PASS: 2 fixed GMU layout allocations (a650 and legacy) and releases, 1 chip-id profile selection, 4 size/range refusals, 1 allocation failure and 1 repeat-allocation refusal over host doubles\n");
 }
 /* Physical-page maintenance (imported BOs): record it; no host page is touched. */
 /* Host double: the page attribute change of user BOs has no host equivalent (no host page is touched). */

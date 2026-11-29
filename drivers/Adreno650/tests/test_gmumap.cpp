@@ -66,7 +66,7 @@ int main()
     CHECK(vm.attach(&io,&context,&streams,&lower,nullptr,64,2000)==kIOReturnSuccess);
     CHECK(vm.spanCount()==0 && vm.objectCount()==0);
 
-    NativeAdrenoGmuSizes sizes{0x4000,0x1000,0x2000,0x1000,0x1000};
+    NativeAdrenoGmuSizes sizes{0x4000,0x1000,0x2000,0x1000,0x1000,0x60400000};
     NativeAdrenoGmuAllocator allocator;
     CHECK(allocator.mapInto(&vm)==kIOReturnBadArgument); /* not allocated yet */
     CHECK(allocator.allocate(sizes)==kIOReturnSuccess);

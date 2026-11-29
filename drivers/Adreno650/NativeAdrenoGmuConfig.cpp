@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 #include "NativeAdrenoGmuConfig.h"
 #include <IOKit/IOLib.h>
-enum : uint64_t {
-    IcacheBytes=0xffc000, DummyBytes=0x4000, DebugBytes=0x7000,
-    LogBytes=0x4000, HfiBytes=0x4000
-};
+/* The sizes come from the layout the allocator recorded, not from a second copy of the numbers here.
+ *
+ * That copy is what made the a650 profile invisible: this file used to demand DebugBytes=0x7000 and
+ * icache 0xffc000 no matter which family had been allocated, so an a630 profile would have been
+ * refused here before the board ever saw it. The allocator now owns the profile and the layout
+ * reports what it actually reserved. */
 static bool matches(const NativeAdrenoMemory &memory,uint64_t bytes,uint64_t iova,
     ShengGmuMemory *out)
 {
@@ -26,11 +28,11 @@ IOReturn NativeAdrenoAssembleGmuConfig(const NativeAdrenoFirmwareView *firmware,
         return kIOReturnBadArgument;
     const NativeAdrenoGmuMemoryLayout &layout=allocator->layout();
     ShengGmuConfig built{};
-    if(!matches(allocator->icache(),IcacheBytes,layout.icache_iova,&built.icache) ||
-        !matches(allocator->dummy(),DummyBytes,layout.dummy_iova,&built.dummy) ||
-        !matches(allocator->debug(),DebugBytes,layout.debug_iova,&built.debug) ||
-        !matches(allocator->log(),LogBytes,layout.log_iova,&built.log) ||
-        !matches(allocator->hfi(),HfiBytes,layout.hfi_iova,&built.hfi))
+    if(!matches(allocator->icache(),layout.icache_bytes,layout.icache_iova,&built.icache) ||
+        !matches(allocator->dummy(),layout.dummy_bytes,layout.dummy_iova,&built.dummy) ||
+        !matches(allocator->debug(),layout.debug_bytes,layout.debug_iova,&built.debug) ||
+        !matches(allocator->log(),layout.log_bytes,layout.log_iova,&built.log) ||
+        !matches(allocator->hfi(),layout.hfi_bytes,layout.hfi_iova,&built.hfi))
         return kIOReturnBadArgument;
     built.chip_id=chip_id;
     built.firmware=firmware->bytes;

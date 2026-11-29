@@ -340,7 +340,11 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                 ArmSmmu4KIo smmu_io{&window,smmu_bytes,smmu_read32,smmu_read64,
                     smmu_write32,smmu_write64,smmu_barrier};
                 NativeAdrenoGmuContextReport report{};
-                IOReturn status=gmu_ctx_.bringUp(&smmu_io,bank,asid,slot,uint16_t(sid),nullptr,&report);
+                /* The chip id goes in, not a zero: it is what tells the allocator whether to reserve the
+                 * a650's 28 KiB debug span at 0x60400000 or an a630's 16 KiB one after the dummy. Without
+                 * it this board would map a layout its own cold start refuses. */
+                IOReturn status=gmu_ctx_.bringUp(&smmu_io,bank,asid,slot,uint16_t(sid),
+                    SHENG_GMU_VOTES_CHIP_ID,nullptr,&report);
                 [[maybe_unused]] NativeAdrenoGmuAllocator &gmu_=gmu_ctx_.allocator();
                 [[maybe_unused]] NativeAdrenoVm &vm_=gmu_ctx_.vm();
                 if(status) {

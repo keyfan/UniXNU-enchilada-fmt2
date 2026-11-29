@@ -15,16 +15,44 @@
  * releases what it allocated and leaves no layout. */
 enum : uint64_t {
     GmuIcacheIova=0x4000, GmuUncachedBase=0x60000000, GmuDebugIova=0x60400000,
-    GmuApertureBytes=0x80000000
+    GmuLegacyDebugIova=0x6000c000, GmuApertureBytes=0x80000000
 };
 struct NativeAdrenoGmuSizes {
     uint64_t icache,dummy,debug,log,hfi;
+    /* Where the debug buffer starts. A fixed address is a property of the family, not of the caller:
+     * the a650 family puts 28 KiB at 0x60400000, an a630 allocates 16 KiB at the first free page after
+     * the dummy, log and HFI spans. */
+    uint64_t debug_iova;
 };
-/* Exact sizes of the qualified startup. */
+/* The two profiles a6xx_gmu_memory_probe allocates, by family.
+ *
+ * a650/a660 (NativeAdrenoGmuDefaultSizes): icache SZ_16M-SZ_16K at 0x04000, dummy SZ_4K at
+ * 0x60000000, debug SZ_4K*7 at 0x60400000, log and HFI SZ_16K each. Sizes here are the 16 KiB
+ * this port uses for log and HFI rather than SZ_16K's exact value, which is the same number.
+ *
+ * a630 (NativeAdrenoGmuLegacySizes): a6xx_gmu.c:1644-1645 allocates only the debug buffer for the
+ * legacy family, SZ_16K at no fixed address, so drm_mm hands it the first free page of the
+ * 0x60000000+0x1000..0x80000000 range; :1651 and :1656 still allocate the log and the HFI queues,
+ * and :1624-1629 notes the icache and dcache "may not actually be necessary" for a legacy port.
+ *
+ * This port keeps all five spans, because Sdm845Gmu.c's validate() requires four page-aligned,
+ * non-overlapping spans with nonzero IOVAs and rejects a legacy boot whose debug span is not exactly
+ * 16 KiB. It also allocates them in a different order than a6xx_gmu_memory_probe does (dummy, log,
+ * HFI, debug rather than icache, dummy, debug, log, HFI), so the legacy debug span lands at
+ * GmuLegacyDebugIova = 0x6000c000 where Linux would place it at 0x60004000. The difference is only
+ * the address; every span is still inside the aperture, page aligned and disjoint, which is all the
+ * firmware is told. */
 NativeAdrenoGmuSizes NativeAdrenoGmuDefaultSizes();
+NativeAdrenoGmuSizes NativeAdrenoGmuLegacySizes();
+/* The profile for a chip id, so a caller that has the id does not have to know the families. The
+ * a630 test is adreno_is_a630_family's: major 6, minor 3. */
+NativeAdrenoGmuSizes NativeAdrenoGmuSizesForChip(uint32_t chip_id);
 struct NativeAdrenoGmuMemoryLayout {
     uint64_t icache_iova,dummy_iova,debug_iova,log_iova,hfi_iova;
     uint64_t end_iova;            /* first address after the whole reservation */
+    /* The sizes that produced the layout, so a consumer can verify the objects it is handed
+     * against the allocation instead of against a second copy of the numbers. */
+    uint64_t icache_bytes,dummy_bytes,debug_bytes,log_bytes,hfi_bytes;
 };
 class NativeAdrenoGmuAllocator final {
     NativeAdrenoMemory icache_,dummy_,debug_,log_,hfi_;

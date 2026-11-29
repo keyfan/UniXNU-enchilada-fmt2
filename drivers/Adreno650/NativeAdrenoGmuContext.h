@@ -26,6 +26,10 @@ struct NativeAdrenoGmuContextReport {
      * 1 CBA2R, 2 TCR, 3 TCR2, 4 MAIR0, 5 MAIR1, 6 TTBR0, 7 TTBR1, 8 SCTLR (SCTLR is 0 before enable). */
     ArmSmmu4KContextImage image;
     uint32_t mismatch;
+    /* The memory profile the allocate step chose, so a caller can see which family's layout it got. */
+    uint32_t chip_id;
+    uint32_t debug_bytes;
+    uint64_t debug_iova;
 };
 class NativeAdrenoGmuContext final {
     NativeAdrenoGmuAllocator gmu_;
@@ -41,9 +45,18 @@ public:
     /* One attempt per object. progress (may be null) is called before each step. Every route (an SMR slot and its
      * exact stream ID, at most 8) points at the bank, so a board whose GMU stream carries a mask (SM8250's
      * gmu_kernel iommus = <&kgsl_smmu 0x5 0x400>: stream 5 through either GPU TBU) gives each stream the mask
-     * matches its own route. The one-route form below delegates here. */
+     * matches its own route. The one-route form below delegates here.
+     *
+     * chip_id picks the memory profile: an a630 allocates 16 KiB of debug at the first free page after
+     * dummy+log+hfi, every later family 28 KiB at 0x60400000 (a6xx_gmu.c:1603 vs :1644). Passing 0 keeps
+     * the qualified a650 profile, which is what the host tests pin; a caller that knows the id should pass
+     * it, because the two profiles are not interchangeable to the board that boots the image. */
+    IOReturn bringUp(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,const ArmSmmu4KStream *routes,
+        size_t route_count,uint32_t chip_id,void (*progress)(uint32_t step),NativeAdrenoGmuContextReport *report);
     IOReturn bringUp(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,const ArmSmmu4KStream *routes,
         size_t route_count,void (*progress)(uint32_t step),NativeAdrenoGmuContextReport *report);
+    IOReturn bringUp(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,unsigned slot,
+        uint16_t sid,uint32_t chip_id,void (*progress)(uint32_t step),NativeAdrenoGmuContextReport *report);
     IOReturn bringUp(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,unsigned slot,
         uint16_t sid,void (*progress)(uint32_t step),NativeAdrenoGmuContextReport *report);
     bool ready() const {return ready_;}
@@ -59,6 +72,14 @@ extern "C" IOReturn NativeAdrenoGmuContextBringup(volatile uint8_t *smmu,size_t 
 extern "C" IOReturn NativeAdrenoGmuContextBringupRoutes(volatile uint8_t *smmu,size_t bytes,
     unsigned bank,unsigned asid,const unsigned *slots,const unsigned *sids,unsigned count,
     void (*progress)(uint32_t),NativeAdrenoGmuContextReport *report);
+/* The board entries that know the chip: chip_id selects the memory profile (see bringUp), 0 keeps the
+ * qualified a650 one. These are what the service should call. */
+extern "C" IOReturn NativeAdrenoGmuContextBringupChip(volatile uint8_t *smmu,size_t bytes,
+    unsigned bank,unsigned asid,unsigned slot,unsigned sid,uint32_t chip_id,
+    void (*progress)(uint32_t),NativeAdrenoGmuContextReport *report);
+extern "C" IOReturn NativeAdrenoGmuContextBringupRoutesChip(volatile uint8_t *smmu,size_t bytes,
+    unsigned bank,unsigned asid,const unsigned *slots,const unsigned *sids,unsigned count,
+    uint32_t chip_id,void (*progress)(uint32_t),NativeAdrenoGmuContextReport *report);
 /* The payloads of the context the board entry built, in ShengGmuConfig order (icache, dummy, debug,
  * log, hfi): physical base, size and GMU address of each physically contiguous object. Only after
  * that context reached Ready. The GMU maps them Normal non-cacheable (MAIR index 0), as Linux maps

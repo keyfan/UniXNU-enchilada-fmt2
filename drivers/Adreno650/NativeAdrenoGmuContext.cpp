@@ -16,7 +16,8 @@ static void readBack(const ArmSmmu4KIo *io,const ArmSmmu4KProgramResult *program
     io->read64(io->cookie,size_t(program->context_offset)+0x20,&r->ttbr0);
 }
 IOReturn NativeAdrenoGmuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,
-    const ArmSmmu4KStream *routes,size_t route_count,void (*progress)(uint32_t),NativeAdrenoGmuContextReport *report)
+    const ArmSmmu4KStream *routes,size_t route_count,uint32_t chip_id,void (*progress)(uint32_t),
+    NativeAdrenoGmuContextReport *report)
 {
     if(!report)return kIOReturnBadArgument;
     *report={};
@@ -41,7 +42,12 @@ IOReturn NativeAdrenoGmuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,uns
         if(report->output_bits>40)report->output_bits=40;
         if(!report->output_bits)status=kIOReturnUnsupported;
     }
-    if(!status)status=gmu_.allocate(NativeAdrenoGmuDefaultSizes(),report->output_bits);
+    /* The profile is the family's, not a constant: chip_id 0 keeps the qualified a650 layout. */
+    const NativeAdrenoGmuSizes sizes=chip_id?NativeAdrenoGmuSizesForChip(chip_id):NativeAdrenoGmuDefaultSizes();
+    report->chip_id=chip_id;
+    report->debug_bytes=uint32_t(sizes.debug);
+    if(!status)status=gmu_.allocate(sizes,report->output_bits);
+    if(!status)report->debug_iova=gmu_.layout().debug_iova;
     if(!status) {
         step(Prepare);
         /* The GMU's own space is 0..2 GiB (a6xx_gmu_memory_probe: msm_gem_vm_create(drm, mmu, "gmu", 0x0, 0x80000000, true)), a 32-bit input. */
@@ -93,16 +99,28 @@ IOReturn NativeAdrenoGmuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,uns
     return status;
 }
 IOReturn NativeAdrenoGmuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,
-    unsigned slot,uint16_t sid,void (*progress)(uint32_t),NativeAdrenoGmuContextReport *report)
+    const ArmSmmu4KStream *routes,size_t route_count,void (*progress)(uint32_t),
+    NativeAdrenoGmuContextReport *report)
+{
+    return bringUp(io,bank,asid,routes,route_count,0u,progress,report);
+}
+IOReturn NativeAdrenoGmuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,
+    unsigned slot,uint16_t sid,uint32_t chip_id,void (*progress)(uint32_t),
+    NativeAdrenoGmuContextReport *report)
 {
     const ArmSmmu4KStream route{slot,sid};
-    return bringUp(io,bank,asid,&route,1u,progress,report);
+    return bringUp(io,bank,asid,&route,1u,chip_id,progress,report);
+}
+IOReturn NativeAdrenoGmuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,
+    unsigned slot,uint16_t sid,void (*progress)(uint32_t),NativeAdrenoGmuContextReport *report)
+{
+    return bringUp(io,bank,asid,slot,sid,0u,progress,report);
 }
 /* Lives for the rest of the boot: the context bank points at its tables. */
 static NativeAdrenoGmuContext *board_context;
-extern "C" IOReturn NativeAdrenoGmuContextBringupRoutes(volatile uint8_t *smmu,size_t bytes,
+extern "C" IOReturn NativeAdrenoGmuContextBringupRoutesChip(volatile uint8_t *smmu,size_t bytes,
     unsigned bank,unsigned asid,const unsigned *slots,const unsigned *sids,unsigned count,
-    void (*progress)(uint32_t),NativeAdrenoGmuContextReport *report)
+    uint32_t chip_id,void (*progress)(uint32_t),NativeAdrenoGmuContextReport *report)
 {
     static ArmSmmu4KMmio mmio;
     static ArmSmmu4KIo io;
@@ -118,7 +136,19 @@ extern "C" IOReturn NativeAdrenoGmuContextBringupRoutes(volatile uint8_t *smmu,s
     if(ArmSmmu4KBindMmio(&mmio,&io)!=ArmSmmu4KSuccess)return kIOReturnBadArgument;
     context=new NativeAdrenoGmuContext;
     if(!context)return kIOReturnNoMemory;
-    return context->bringUp(&io,bank,asid,routes,count,progress,report);
+    return context->bringUp(&io,bank,asid,routes,count,chip_id,progress,report);
+}
+extern "C" IOReturn NativeAdrenoGmuContextBringupRoutes(volatile uint8_t *smmu,size_t bytes,
+    unsigned bank,unsigned asid,const unsigned *slots,const unsigned *sids,unsigned count,
+    void (*progress)(uint32_t),NativeAdrenoGmuContextReport *report)
+{
+    return NativeAdrenoGmuContextBringupRoutesChip(smmu,bytes,bank,asid,slots,sids,count,0u,progress,report);
+}
+extern "C" IOReturn NativeAdrenoGmuContextBringupChip(volatile uint8_t *smmu,size_t bytes,
+    unsigned bank,unsigned asid,unsigned slot,unsigned sid,uint32_t chip_id,
+    void (*progress)(uint32_t),NativeAdrenoGmuContextReport *report)
+{
+    return NativeAdrenoGmuContextBringupRoutesChip(smmu,bytes,bank,asid,&slot,&sid,1,chip_id,progress,report);
 }
 extern "C" IOReturn NativeAdrenoGmuContextBringup(volatile uint8_t *smmu,size_t bytes,
     unsigned bank,unsigned asid,unsigned slot,unsigned sid,void (*progress)(uint32_t),

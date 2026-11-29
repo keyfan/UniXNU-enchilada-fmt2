@@ -213,5 +213,14 @@ the driver's own cold-start service without a second GMU implementation. The thr
 `work/tmp/shim_smoke.c` (C11 and C++17) against the board's real modules, plus
 `scripts/check-gmu-abi-shim.py` holding the translation to its claims.
 
+Compiling it was not enough: the driver also assembled the wrong numbers. `NativeAdrenoGmuDefaultSizes()`
+returned the a650 layout — a 28 KiB debug span at `0x60400000`, an icache payload — and
+`NativeAdrenoGmuConfig.cpp` kept its own copy of those five sizes, so an a630 allocation would have
+been refused inside the driver before `Sdm845Gmu.c`'s `validate()` could accept it. The allocator now
+offers both profiles (`NativeAdrenoGmuLegacySizes()`, picked from the chip id by
+`NativeAdrenoGmuSizesForChip()`), carries the debug address in the sizes rather than in a constant, and
+records what it reserved in the layout so the assembler reads it instead of a second copy of the
+numbers. `NativeAdrenoService.cpp` passes the chip id into the GMU context for the same reason.
+
 What remains for both is the XNU build record each script reads, which only
 exists after a kernel build on Linux.
