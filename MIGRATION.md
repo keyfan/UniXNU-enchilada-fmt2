@@ -234,7 +234,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: twenty-one checks, `all-checks True`, and a fifteen-step
+Measured on this host: twenty-two checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -462,6 +462,58 @@ under any `clocks` property".
 One thing is still deliberately absent. `dsi1`/`dp` do not exist in this draft,
 so the four DISPCC parents they would add are left out; their absence is a true
 statement about the tree, not an oversight.
+
+## Interrupt specs
+
+The interrupt properties have the same defect class as the clock cells: a specifier
+is a run of numbers whose length is the *parent's* `#interrupt-cells`, and nothing
+in a device tree checks the length.  The three controllers here disagree on purpose
+-- the GIC takes 3 (`type`, `number`, `flags`), `mdss` takes 1, the TLMM GPIO bank
+takes 2 (`gpio`, `flags`) -- so the same two numbers mean a different number of
+interrupts depending on who reads them.
+
+The measurement came from the device's own FDT again, and `python
+scripts/check-interrupts.py --soc ../UniXNU-sdm845-common` now prints `ok: 9
+interrupt consumers pass whole specifiers to their controllers (intc 3, mdss 1,
+tlmm 2 cells), 3 controllers declare the count, and 8 measured line(s) match the
+device's own FDT (gmu 304/305, gpu 300, mdss 83, ufshc 109, adreno_smmu 10 lines,
+dsi0 -> mdss 4, touch 125 -> tlmm)`.  What it pins, all of it read out of
+`/soc/qcom,gmu` (304 `kgsl_hfi_irq`, 305 `kgsl_gmu_irq`), `/soc/qcom,kgsl-3d0@5000000`
+(300), `/soc/qcom,mdss_mdp@ae00000` (83), `/soc/qcom,ufshc` (109),
+`/soc/qcom,kgsl-iommu` (ten lines: 229, 231, 364-371), the apps SMMU (65 lines
+starting at 65, the first one global) and the touch node (125, off the GPIO bank).
+
+The checker found two things the tree had wrong, both inherited from the vendor
+overlay that describes the same hardware:
+
+`dsi0` passed **two** cells to a **one**-cell controller.  The vendor DTS itself
+writes `interrupts = <0x4 0x0>` under `interrupt-parent = <&mdss_mdp>` while
+declaring `#interrupt-cells = 0x1` on that controller, so the vendor kernel reads it
+as *two* interrupts -- SPI 36 and SPI 32, the second one a phantom line nobody
+requested -- and the driver only ever asks for the first.  Ours now says `<4>` and a
+`[PORT]` comment records why the overlay's second number is not evidence.
+
+The TLMM bank was not described as an interrupt controller at all: the SoC node had
+`gpio-controller` and `#gpio-cells = <2>` but no `interrupt-controller` and no
+`#interrupt-cells`, while the board's `touchscreen@20` hangs its interrupt off it
+(`interrupt-parent = <&tlmm>; interrupts = <125 0x2008>;`).  A GPIO used as an
+interrupt parent is normal on this SoC; the vendor FDT's `/soc/pinctrl@03400000`
+declares both properties, and the two lines were simply missing here.
+
+The checker resolves each specifier the way the kernel would: the node's own
+`interrupt-parent` if it has one, otherwise the nearest ancestor that declares one,
+otherwise the GIC (which is the root's `interrupt-parent` in the reference tree).
+It then splits the specifiers by the parent's cell count and applies the GIC's own
+rules to the numbers (`type` 0 or 1, SPI in 32..1020, PPI in 0..15, `flags` one of
+0/1/4/8), requires `interrupt-names` to have one entry per specifier, and requires
+every controller it knows to declare `interrupt-controller` plus its cell count.
+Fifteen mutations under `work/tmp/interrupt_negatives.py` exit 1 and restore the
+file byte for byte: the DSI controller back to two cells, its `interrupt-parent`
+removed, each of the six SPI numbers moved by one (GMU, GPU, mdss, UFS, Adreno
+SMMU's first line, apps SMMU's global line), the TLMM losing `#interrupt-cells`,
+the TLMM losing `interrupt-controller`, a PPI index outside 0..15, a specifier
+losing its flags cell, an `interrupt-names` list shorter than its specifier count,
+the touch controller moved to the GIC, and the touch GPIO number moved.
 
 ## IOMMU cells
 
