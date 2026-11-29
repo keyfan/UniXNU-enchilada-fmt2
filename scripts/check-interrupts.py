@@ -29,8 +29,9 @@ and dumped with work/tmp/fdt_nodes.py):
     /soc/qcom,kgsl-3d0@5000000       interrupts = 0x0 0x12c 0x0
     /soc/qcom,mdss_mdp@ae00000       interrupts = 0x0 0x53 0x0
     /soc/qcom,mdss_dsi_ctrl0@ae94000 interrupts = 0x4 0x0   (parent: mdss_mdp)
-    /soc/qcom,ufshc                  interrupts = 0x0 0x109 0x0   (SPI 265)
-    /soc/mailbox@af20000             interrupts = 0x0 0x81 0x0    (SPI 129)
+    /soc/qcom,ufshc                  interrupts = 0x0 0x109 0x0   (SPI index 265)
+    /soc/mailbox@179e0000            interrupts = 0x0 0x5 0x0     (SPI index 5)
+    /soc/mailbox@af20000             interrupts = 0x0 0x81 0x0    (SPI index 129)
     /soc/qcom,kgsl-iommu             ten lines, 0xe5/0xe7/0x16c..0x173
     apps SMMU                        sixty-five lines, the first 0x41
     /soc/.../synaptics-rmi-ts@20     interrupts = 0x7d 0x2008 (parent: tlmm)
@@ -71,6 +72,9 @@ MEASURED = {
     # fourteenth context bank, which the shape below passes through.
     "ufshc": ("intc", (265,)),
     "disp_rsc": ("intc", (129,)),
+    # The cell carries the SPI's index, not the line's number: arm-gic.h defines
+    # GIC_SPI as 0 and irq-gic.c adds 32, so 5 is hwirq 37.
+    "rsc": ("intc", (5,)),
     "adreno_smmu": ("intc", (229, 231, 364, 365, 366, 367, 368, 369, 370, 371)),
     "dsi0": ("mdss", (4,)),
 }
@@ -262,8 +266,9 @@ def check_consumer(text, path, name, body_start, body_end):
             kind, number, flags = int(group[0], 0), int(group[1], 0), int(group[2], 0)
             if kind not in (0, 1):
                 fail(f"{path}:{line}: {name} specifier type {kind} is neither SPI (0) nor PPI (1)")
-            elif kind == 0 and not 32 <= number <= 1020:
-                fail(f"{path}:{line}: {name} claims SPI {number}, and SPIs are 32..1020")
+            elif kind == 0 and not 0 <= number <= 987:
+                fail(f"{path}:{line}: {name} claims SPI index {number}, and the binding's SPI "
+                     f"indices run 0..987 (gic_irq_domain_translate adds 32 for the hwirq)")
             elif kind == 1 and not 0 <= number <= 15:
                 fail(f"{path}:{line}: {name} claims PPI {number}, and DT PPIs are 0..15 "
                      f"(the architected PPI numbers 16..31 minus 16)")
@@ -360,7 +365,7 @@ def main(argv=None):
         print(f"ok: {consumers} interrupt consumers pass whole specifiers to their controllers "
               f"({widths} cells), {sum(controllers.values())} controllers declare the count, "
               f"and {measured} measured line(s) match the device's own FDT "
-              f"(gmu 304/305, gpu 300, mdss 83, ufshc 265, disp_rsc 129, "
+              f"(gmu 304/305, gpu 300, mdss 83, ufshc 265, disp_rsc 129, rsc 5 = hwirq 37, "
               f"adreno_smmu 10 lines, dsi0 -> mdss 4, touch 125 -> tlmm)")
     return 0
 

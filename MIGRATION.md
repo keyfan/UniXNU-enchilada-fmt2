@@ -488,16 +488,24 @@ takes 2 (`gpio`, `flags`) -- so the same two numbers mean a different number of
 interrupts depending on who reads them.
 
 The measurement came from the device's own FDT again, and `python
-scripts/check-interrupts.py --soc ../UniXNU-sdm845-common` now prints `ok: 10
+scripts/check-interrupts.py --soc ../UniXNU-sdm845-common` now prints `ok: 11
 interrupt consumers pass whole specifiers to their controllers (intc 3, mdss 1,
-tlmm 2 cells), 3 controllers declare the count, and 9 measured line(s) match the
-device's own FDT (gmu 304/305, gpu 300, mdss 83, ufshc 265, disp_rsc 129,
-adreno_smmu 10 lines, dsi0 -> mdss 4, touch 125 -> tlmm)`.  What it pins, all of
-it read out of `/soc/qcom,gmu` (304 `kgsl_hfi_irq`, 305 `kgsl_gmu_irq`),
+tlmm 2 cells), 3 controllers declare the count, and 10 measured line(s) match the
+device's own FDT (gmu 304/305, gpu 300, mdss 83, ufshc 265, disp_rsc 129, rsc 5 =
+hwirq 37, adreno_smmu 10 lines, dsi0 -> mdss 4, touch 125 -> tlmm)`.  What it pins,
+all of it read out of `/soc/qcom,gmu` (304 `kgsl_hfi_irq`, 305 `kgsl_gmu_irq`),
 `/soc/qcom,kgsl-3d0@5000000` (300), `/soc/qcom,mdss_mdp@ae00000` (83),
-`/soc/qcom,ufshc` (265), `/soc/mailbox@af20000` (129, the display RSC),
-`/soc/qcom,kgsl-iommu` (ten lines: 229, 231, 364-371), the apps SMMU (65 lines
-starting at 65, the first one global) and the touch node (125, off the GPIO bank).
+`/soc/qcom,ufshc` (265), `/soc/mailbox@179e0000` (5, the apps RSC),
+`/soc/mailbox@af20000` (129, the display RSC), `/soc/qcom,kgsl-iommu` (ten lines:
+229, 231, 364-371), the apps SMMU (65 lines starting at 65, the first one global)
+and the touch node (125, off the GPIO bank).
+
+Those numbers are **indices**, not interrupt ids: `arm-gic.h` defines `GIC_SPI` as
+0 and `gic_irq_domain_translate()` in `irq-gic.c` adds 32 for an SPI and 16 for a
+PPI, so 304 above is hwirq 336.  The checker's SPI range is 0..987 for that reason
+(an index above 987 names a line above 1019), and the 265 line is the UFS's
+`0x109` -- hex, read as a decimal 109 it collides with the apps SMMU's fourteenth
+context bank, which is the defect below.
 
 The checker found three things the tree had wrong, all inherited from the vendor
 overlay that describes the same hardware:
@@ -535,14 +543,14 @@ It then splits the specifiers by the parent's cell count and applies the GIC's o
 rules to the numbers (`type` 0 or 1, SPI in 32..1020, PPI in 0..15, `flags` one of
 0/1/4/8), requires `interrupt-names` to have one entry per specifier, and requires
 every controller it knows to declare `interrupt-controller` plus its cell count.
-Sixteen mutations under `work/tmp/interrupt_negatives.py` exit 1 and restore the
+Eighteen mutations under `work/tmp/interrupt_negatives.py` exit 1 and restore the
 file byte for byte: the DSI controller back to two cells, its `interrupt-parent`
-removed, each of the seven SPI numbers moved by one (GMU, GPU, mdss, UFS, the
-display RSC, Adreno SMMU's first line, apps SMMU's global line), the TLMM losing
-`#interrupt-cells`, the TLMM losing `interrupt-controller`, a PPI index outside
-0..15, a specifier losing its flags cell, an `interrupt-names` list shorter than
-its specifier count, the touch controller moved to the GIC, and the touch GPIO
-number moved.
+removed, each of the eight SPI indices moved by one (GMU, GPU, mdss, UFS, the
+display RSC, the apps RSC, Adreno SMMU's first line, apps SMMU's global line), an
+index past the binding's 987 range, the TLMM losing `#interrupt-cells`, the TLMM
+losing `interrupt-controller`, a PPI index outside 0..15, a specifier losing its
+flags cell, an `interrupt-names` list shorter than its specifier count, the touch
+controller moved to the GIC, and the touch GPIO number moved.
 
 ## PM8998 rails
 
@@ -779,14 +787,36 @@ The tree's `rsc` node now spells the same geometry: both windows, `qcom,tcs-offs
 = <0xd00>`, `qcom,drv-id = <2>`, `#mbox-cells = <1>` and the vendor's numeric
 `qcom,tcs-config = <2 2 0 3 1 3 3 1>`, whose first pair is the two active TCSes
 (upstream spells the same thing `<ACTIVE_TCS 2>, <SLEEP_TCS 3>, <WAKE_TCS 3>,
-<CONTROL_TCS 1>`). It deliberately carries **no** `interrupts`: the vendor overlay
-writes `<0x0 0x5 0x0>` for this mailbox and 5 is an ADT SPI index, not a GIC
-interrupt ID -- upstream's `<GIC_SPI 5>` compiles to 37, because `GIC_SPI` is 32.
-Every other interrupt number in this tree has the same problem (the GMU's 304, the
-GPU's 300, mdss's 83 are all indices), so the whole map sits 32 below the IDs the
-binding wants; that sweep is its own change, and until it lands an `interrupts`
-property here would encode a number this repository could not agree with itself
-about. Nothing reads the line today: the module polls.
+<CONTROL_TCS 1>`). Its interrupt is `interrupts = <0x0 5 0x4>;`.
+
+That line was retracted once before it was right. This section used to argue that
+the vendor's `<0x0 0x5 0x0>` was an "ADT SPI index" 32 below the GIC's interrupt
+id, that `<GIC_SPI 5>` "compiles to 37 because `GIC_SPI` is 32", and that the whole
+map (the GMU's 304, the GPU's 300, mdss's 83) sat 32 low and needed a sweep. The
+two files that decide what a cell means say otherwise, both fetched v6.6 into
+`work/tmp/gic/`:
+
+    include/dt-bindings/interrupt-controller/arm-gic.h
+    #define GIC_SPI 0
+    #define GIC_PPI 1
+
+    drivers/irqchip/irq-gic.c, gic_irq_domain_translate()
+    case 0:  /* SPI */  *hwirq = fwspec->param[1] + 32;  break;
+    case 1:  /* PPI */  *hwirq = fwspec->param[1] + 16;  break;
+
+`GIC_SPI` is **zero**, not thirty-two: it names the specifier's *type*, and the
+driver adds the offset itself. So `param[1]` is the SPI's zero-based index, 5 means
+index 5, and the hardware line is 37. Every number this tree and the vendor overlay
+carry is such an index -- 304 is hwirq 336, 300 is 332, 83 is 115 -- and they are
+correct; there was never a sweep to make. The third cell is the trigger type, and
+the vendor's `0x0` is `IRQ_TYPE_NONE`, which `gic_irq_domain_translate()` catches
+with `WARN(*type == IRQ_TYPE_NONE, "HW irq %ld has invalid type\n", *hwirq)`; this
+tree writes 4 (level high) exactly as upstream does.
+
+One consequence is folded into `scripts/check-interrupts.py`: its SPI range rule
+used to demand `32 <= number <= 1020`, which *enforced* the wrong reading, and now
+demands `0 <= number <= 987` (an index above 987 would name a line above 1019).
+Nothing reads the line today either way -- the module polls `IRQ_STATUS`.
 
 `package/test_sdm845rsc.c` runs the sequence against a fake mailbox with two
 windows, a 0x3000-byte TCS block and a 0x100-byte DRV block, logging every access so

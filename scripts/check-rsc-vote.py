@@ -304,11 +304,14 @@ def check_tree(text: str, problems: list[str]) -> Node | None:
         problems.append(
             f"dts/sdm845.dtsi: qcom,tcs-config is {config}, expected {list(TCS_CONFIG)}"
         )
+    # arm-gic.h defines GIC_SPI as 0 and irq-gic.c adds 32 to param[1], so the cell carries the
+    # SPI's index; the hardware line is index + 32. The vendor overlay writes index 5 with
+    # IRQ_TYPE_NONE, which the driver warns about, so this tree writes 4 (level high).
     interrupts = node.cells("interrupts")
-    if interrupts is not None:
+    if interrupts != [0, IRQ_SPI, 4]:
         problems.append(
-            "dts/sdm845.dtsi: the rsc node claims an interrupt again; its measured cell is an ADT"
-            " SPI index (5), and the GIC id is 37, a sweep this tree has not made yet"
+            f"dts/sdm845.dtsi: the rsc interrupt is {interrupts}, expected"
+            f" <0 0x{IRQ_SPI:x} 0x4> (SPI index {IRQ_SPI} = hwirq {IRQ_SPI + 32}, level high)"
         )
 
     if "qcom,rpmh-rsc" in node.body or "qcom,tcs-drv" in node.body:
@@ -397,7 +400,8 @@ def main() -> int:
         f" byte geometry and the 0x{DRV_BASE:x}+0x{TCS_OFFSET:x} windows match the driver's"
         f" ver-2.7 table and the tree's rsc node (qcom,drv-id = {DRV_ID},"
         f" tcs-offset 0x{TCS_OFFSET:x}, tcs-config <{' '.join(str(value) for value in TCS_CONFIG)}>,"
-        f" no interrupt yet), and the test pins the three derived addresses"
+        f" SPI index {IRQ_SPI} = hwirq {IRQ_SPI + 32}), and the test pins the three derived"
+        f" addresses"
     )
     return 0
 
