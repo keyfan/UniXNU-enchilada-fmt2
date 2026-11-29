@@ -89,6 +89,7 @@ paths = [
 ]
 inputs = [
     "Live FDT /memory (work/tmp/live-fdt/enchilada-live.dtb): two banks, 0x80000000+0xc0000000 and 0x140000000+0xbd4a0000, contiguous, folded to 0x80000000+0x17d4a0000.",
+    "Live FDT /reserved-memory: 27 nodes, 21 of them carrying a reg (the other six allocate their extent at boot), 360017920 bytes in all.",
     "ArmSmmu4K kit for the apps SMMU.",
 ]
 configuration = [
@@ -98,7 +99,7 @@ configuration = [
 procedure = [
     "Boot and read the ADT memory map from the payload.",
     "Verify that the owned memory window does not overlap the firmware or the payload.",
-    "Fold the two banks the way scripts/check-board-memory.py does: the node and board.toml's payload.dram_size must both be 0x80000000+0x17d4a0000, and the 21 carve-outs must stay inside it.",
+    "Fold the two banks the way scripts/check-board-memory.py does: the node and board.toml's payload.dram_size must both be 0x80000000+0x17d4a0000, and the 21 carve-outs must match the FDT's table name by name (343.3 MiB), not merely sit inside the window.",
     "Check the IOMMU cell counts with scripts/check-iommu-cells.py, which holds every iommus group to its provider and exits 0 on this tree.",
     "Program the GMU stream that dts/sdm845.dtsi gives the gmu node: package/Sdm845GpuAttach.c defaults to that cell and check-iommu-cells.py fails if the two drift apart.",
 ]
@@ -108,20 +109,21 @@ findings = [
     "The Apps SMMU was copied from the vendor overlay with one iommu cell and no interrupts, while mdss alone passes two numbers to it (0x880 0x8, 0xc80 0x8): the mask would have been parsed as another phandle. It is now generated from upstream v6.6 (qcom,sdm845-smmu-500 plus arm,mmu-500, two cells, one global interrupt and 64 context-bank interrupts), and scripts/check-iommu-cells.py refuses to let the count drift back.",
     "The GMU's stream id was two numbers in two places: dts/sdm845.dtsi gives the gmu node `iommus = <&adreno_smmu 5>` (upstream v6.6 sdm845.dtsi:4885), while package/Sdm845GpuAttach.c defaulted the SID it programs into the SMMU to 4, justified by SMR0 reading 0x80000004 on hardware -- a measurement of what the previous programmer left in the first stream-match register, not of which stream the GMU's transactions carry. The vendor's own qcom,gpu-gmu node (phandle 0x9d) declares `iommus = <&adreno_smmu 2>, <&adreno_smmu 1>`, a third answer again. A call site that did not override the default steered a stream the tree does not describe. The default is now the tree's cell, both alternatives are recorded in the dtsi comment, the attach comment and the header field, and check-iommu-cells.py fails when the two numbers drift apart.",
     "The DRAM fold was 133 MiB too generous and the framework check could not see it. The live FDT declares two contiguous banks, 0x80000000+0xc0000000 and 0x140000000+0xbd4a0000, whose exact fold is 0x80000000+0x17d4a0000 (5.96 GiB, the 6 GB SKU); the board node and board.toml's payload.dram_size both said 0x1fc8a0000 (7.94 GiB). devicetree.py:302-307 compares the two files and refuses the build when they disagree, so two files carrying the same wrong number passed. scripts/check-board-memory.py now pins the banks with the dump as provenance, folds them itself and compares both files against that arithmetic; eight mutations in work/tmp/board_memory_negatives.py are all caught.",
+    "Four reserved-memory carve-outs were a MiB off the FDT. cdsp claimed 0x95d00000+0x900000 where the dump has +0x800000, and mba, slpi and pil-spss had each been shifted up a MiB so the enlarged cdsp would not overlap them -- which is why the map looked consistent and every earlier rule (inside DRAM, no overlap, 4 KiB alignment) passed. On hardware the shift left the real slpi's first MiB (0x96700000..0x96800000) unprotected while protecting a MiB of pil-spss instead. The four regions now carry the dump's numbers, the chain is contiguous again, scripts/check-board-memory.py pins all 21 regions with their bases and sizes, and four more mutations (cdsp growing again, mba shifting, a region missing, a region the FDT does not declare) bring the total to twelve, all caught.",
 ]
 completion = [
     "The ADT memory map matches the physical DRAM and userdata writes stay inside the last LBA.",
 ]
 limits = [
     "SMMU context installation has only been exercised by the format-1 probe, not by the Adreno650 path.",
-    "The reserved-memory map and the DRAM fold are checked offline (21 regions, 344.3 MiB, no overlap; 5.96 GiB over two banks), but neither has been compared against /proc/iomem on this device.",
+    "The reserved-memory map and the DRAM fold are checked offline (21 regions matching the FDT, 343.3 MiB, no overlap; 5.96 GiB over two banks), but neither has been compared against /proc/iomem on this device.",
 ]
 next_action = [
     "Compare the folded DRAM window and the 21 carve-outs against /proc/iomem on the device, then port the SMMU context path to the Adreno650 driver.",
 ]
 evidence = [
     { kind = "source", reference = "MIGRATION.md", result = "Records the measured 50.41 GiB userdata window and the 128 GB reference-board correction." },
-    { kind = "source", reference = "scripts/check-board-memory.py", result = "Measured ok: the memory node folds the live FDT's 2 banks (0x80000000+0xc0000000, 0x140000000+0xbd4a0000) into 0x80000000+0x17d4a0000 (5.96 GiB), 21 reserved regions inside it, 344.3 MiB reserved, no overlap; eight mutations (the old 133 MiB overclaim, a disagreeing dram_size, the banks kept apart, a lost device_type, a region above the second bank, an overlap, a misaligned base, a moved gpu_region) each exit 1." },
+    { kind = "source", reference = "scripts/check-board-memory.py", result = "Measured ok: the memory node folds the live FDT's 2 banks (0x80000000+0xc0000000, 0x140000000+0xbd4a0000) into 0x80000000+0x17d4a0000 (5.96 GiB), 21 reserved regions match the FDT with 343.3 MiB reserved, no overlap; twelve mutations (the old 133 MiB overclaim, a disagreeing dram_size, the banks kept apart, a lost device_type, a region above the second bank, an overlap, a misaligned base, a moved gpu_region, cdsp growing again, mba shifting up, a region the FDT declares going missing, a region the FDT does not declare appearing) each exit 1." },
     { kind = "source", reference = "scripts/check-iommu-cells.py", result = "Measured ok: 2 IOMMU providers declare the cells their consumers pass (adreno_smmu 1, apps_smmu 2), 4 iommus groups carry exactly that many numbers; six mutations (one cell, a lost compatible, three numbers at a consumer, a missing or wrong #global-interrupts, an unknown provider label) each exit 1." },
     { kind = "source", reference = "package/Sdm845GpuAttach.c", result = "ok: the GMU stream id the board defaults to is the cell dts/sdm845.dtsi gives the gmu node, with the vendor and measured alternatives recorded beside both numbers; three mutations (the board defaulting to 4, the tree giving the GMU the vendor 2, a hardcoded default with no fallback) each exit 1." },
 ]

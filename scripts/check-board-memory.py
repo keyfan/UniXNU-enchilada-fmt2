@@ -45,6 +45,38 @@ REGION = re.compile(
 GPU_REGION = (0x8C415000, 0x2000)
 ALIGNMENT = 0x1000
 
+# The reserved-memory nodes the live FDT carries a reg for, name -> (base, size),
+# in address order.  Six more nodes in that dump allocate their extent at boot
+# (adsp, qseecom_ta, secure_sp, secure_display, mem_dump, linux,cma) and have no
+# reg, so there is nothing to pin for them.  The board's four SLPI-chain nodes
+# were off by a MiB until round 34: cdsp claimed 0x900000 (1 MiB more than the
+# dump) and mba/slpi/pil_spss were shifted up to keep the map from overlapping
+# itself, which left the real slpi's first MiB unprotected and reserved a MiB of
+# pil_spss instead.
+RESERVED = (
+    ("hyp_region", 0x085700000, 0x600000),
+    ("xbl_region", 0x085e00000, 0x100000),
+    ("removed_region", 0x085fc0000, 0x4B40000),
+    ("qseecom_region", 0x08ab00000, 0x01400000),
+    ("camera_region", 0x08bf00000, 0x00500000),
+    ("ips_fw_region", 0x08c400000, 0x00010000),
+    ("ipa_gsi_region", 0x08c410000, 0x00005000),
+    ("gpu_region", 0x08c415000, 0x00002000),
+    ("adsp_region", 0x08c500000, 0x01a00000),
+    ("wlan_fw_region", 0x08df00000, 0x00100000),
+    ("modem_region", 0x08e000000, 0x07800000),
+    ("video_region", 0x095800000, 0x00500000),
+    ("cdsp_region", 0x095d00000, 0x00800000),
+    ("mba_region", 0x096500000, 0x00200000),
+    ("slpi_region", 0x096700000, 0x01400000),
+    ("pil_spss_region", 0x097b00000, 0x00100000),
+    ("cont_splash_region", 0x09d400000, 0x02400000),
+    ("bootloader_log_mem", 0x09fff7000, 0x00100000),
+    ("param_mem", 0x0ac200000, 0x00100000),
+    ("ramoops", 0x0ac300000, 0x00400000),
+    ("mtp_mem", 0x0ac700000, 0x00b00000),
+)
+
 
 def fold(banks):
     """The single (base, size) that covers ``banks`` without a gap."""
@@ -129,6 +161,27 @@ def check_dram_size(path, folded_size):
     return []
 
 
+def check_reserved_against_fdt(regions):
+    """Every pinned region, with the dump's numbers, and nothing else."""
+    problems = []
+    found = {name: (base, size) for name, base, size in regions}
+    pinned = {name: (base, size) for name, base, size in RESERVED}
+    for name, base, size in RESERVED:
+        if name not in found:
+            problems.append(
+                f"{name}: the live FDT reserves {base:#x}+{size:#x}, the board does not")
+            continue
+        got_base, got_size = found[name]
+        if (got_base, got_size) != (base, size):
+            problems.append(
+                f"{name}: the board reserves {got_base:#x}+{got_size:#x}, the live FDT "
+                f"{base:#x}+{size:#x}")
+    for name in sorted(set(found) - set(pinned)):
+        base, size = found[name]
+        problems.append(f"{name}: {base:#x}+{size:#x} is not a region the live FDT declares")
+    return problems
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dts", default=str(ROOT / "dts" / "enchilada.dts"))
@@ -173,6 +226,7 @@ def main():
     regions = parse_regions(text)
     if not regions:
         problems.append("no reserved-memory regions found")
+    problems.extend(check_reserved_against_fdt(regions))
 
     for name, base, size in regions:
         if size == 0:
@@ -210,7 +264,7 @@ def main():
     banks = ", ".join(f"{base:#x}+{size:#x}" for base, size in DRAM_BANKS)
     print(f"ok: the memory node folds the live FDT's {len(DRAM_BANKS)} banks ({banks}) into "
           f"{folded_base:#x}+{folded_size:#x} ({folded_size / 2**30:.2f} GiB), "
-          f"{len(regions)} reserved regions inside it, {total / 2**20:.1f} MiB reserved, "
+          f"{len(regions)} reserved regions match the FDT with {total / 2**20:.1f} MiB reserved, "
           f"no overlap")
     return 0
 

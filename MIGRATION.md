@@ -358,18 +358,24 @@ untouched copy still prints the ok line.
 
 `python scripts/check-board-memory.py` exits 0 and prints `ok: the memory node
 folds the live FDT's 2 banks (0x80000000+0xc0000000, 0x140000000+0xbd4a0000)
-into 0x80000000+0x17d4a0000 (5.96 GiB), 21 reserved regions inside it, 344.3
-MiB reserved, no overlap`. It parses the board `memory@` node and every
+into 0x80000000+0x17d4a0000 (5.96 GiB), 21 reserved regions match the FDT with
+343.3 MiB reserved, no overlap`. It parses the board `memory@` node and every
 labelled `reg = <hi lo shi slo>` inside `reserved-memory`, then enforces the
 rules the payload allocator depends on: the node is the fold of the two banks
 the live FDT declares, `board.toml`'s `payload.dram_size` is that same fold,
 each carve-out sits inside it, no two overlap, and every base and size is
 4 KiB aligned. The GMU firmware window is additionally pinned to the measured
 `0x8c415000+0x2000`, because the GPU cold start loads `a630_gmu.bin` from
-there. Eight mutations in `work/tmp/board_memory_negatives.py` exit 1: the
+there. The reserved map itself is pinned name by name: the FDT's 21 regions
+with their bases and sizes live in the checker's `RESERVED` table, so a
+carve-out that moves, grows, disappears or appears is named with both
+numbers. Twelve mutations in `work/tmp/board_memory_negatives.py` exit 1: the
 fold claiming 133 MiB more than the banks hold, `dram_size` disagreeing with
 it, the node keeping the banks apart, a lost `device_type`, a region above the
-second bank, an overlap, a misaligned base and a moved GPU window.
+second bank, an overlap, a misaligned base, a moved GPU window, the cdsp
+carve-out growing by a MiB again, the mba carve-out shifting up a MiB, a
+carve-out the FDT declares going missing, and a carve-out the FDT does not
+declare appearing.
 
 ## Clock and power-domain cells
 
@@ -950,6 +956,36 @@ other file.
 
 The `0x3760000` the old comment mentioned ("deliberately not claimed") was the
 8 GB SKU's tail; this board's last claimable byte is `0x1fd49ffff`.
+
+### The four carve-outs were a MiB off
+
+The reserved map had the same shape of defect one section over, and it was
+harder to see because the map was internally consistent. Read from the phone's
+own `/reserved-memory` (27 nodes, 21 of them carrying a `reg`; the other six
+allocate their extent at boot, so there is nothing to pin), four regions did
+not agree with the board:
+
+| region | live FDT | board said |
+| --- | --- | --- |
+| `cdsp_region` | `0x95d00000+0x800000` | `0x95d00000+0x900000` |
+| `mba_region` | `0x96500000+0x200000` | `0x96600000+0x200000` |
+| `slpi_region` | `0x96700000+0x1400000` | `0x96800000+0x1400000` |
+| `pil_spss_region` | `0x97b00000+0x100000` | `0x97c00000+0x100000` |
+
+The board had made `cdsp` a MiB larger and then shifted the three neighbours
+above it by the same MiB to keep the map from overlapping itself, which is why
+every previous rule (inside the DRAM window, no overlap, 4 KiB alignment) was
+satisfied: the arithmetic was consistent, the addresses were not. The FDT's
+chain is exactly contiguous -- `cdsp` ends where `mba` starts, `mba` where
+`slpi`, `slpi` where `pil_spss` -- and the total is 360,017,920 bytes, 343.34
+MiB, against the 344.3 MiB the board claimed.
+
+On hardware the shift cost one MiB exactly where it matters: the real `slpi`'s
+first MiB (`0x96700000`..`0x96800000`) was unprotected and could have been
+handed to a driver while the SLPI firmware was running in it, and a MiB of
+`pil_spss` was protected instead. The fix restores the four regions, and the
+checker now compares every carve-out against the pinned table, so a future
+edit has to disagree with the dump rather than with the previous edit.
 
 
 ## Board entry

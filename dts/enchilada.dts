@@ -111,19 +111,19 @@
 			no-map;
 		};
 		cdsp_region: cdsp@95d00000 {
-			reg = <0x0 0x95d00000 0x0 0x900000>;
+			reg = <0x0 0x95d00000 0x0 0x800000>;
 			no-map;
 		};
-		mba_region: mba@96600000 {
-			reg = <0x0 0x96600000 0x0 0x200000>;
+		mba_region: mba@96500000 {
+			reg = <0x0 0x96500000 0x0 0x200000>;
 			no-map;
 		};
-		slpi_region: slpi@96800000 {
-			reg = <0x0 0x96800000 0x0 0x1400000>;
+		slpi_region: slpi@96700000 {
+			reg = <0x0 0x96700000 0x0 0x1400000>;
 			no-map;
 		};
-		pil_spss_region: pil-spss@97c00000 {
-			reg = <0x0 0x97c00000 0x0 0x100000>;
+		pil_spss_region: pil-spss@97b00000 {
+			reg = <0x0 0x97b00000 0x0 0x100000>;
 			no-map;
 		};
 		cont_splash_region: splash@9d400000 {
