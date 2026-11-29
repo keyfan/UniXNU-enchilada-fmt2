@@ -1,0 +1,5 @@
+# Copy to local.toml (ignored) and point at the local checkouts.
+[build]
+device = "../UniXNU-enchilada-fmt2"
+uefi = "../Mu-Silicium"
+unique_chip_id = "REQUIRED_DEVICE_SEED"

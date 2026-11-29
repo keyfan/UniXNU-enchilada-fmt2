@@ -1,0 +1,17 @@
+# Module sources for this device repository.
+#
+# [MIGRATE] The upstream catalog has no SDM845 SoC repository and no Adreno 630;
+# the local sources below are drafts that live next to this repository.  They
+# must become pinned git sources before anything is published.
+
+[[source]]
+name = "sdm845"
+kind = "soc"
+git = "REQUIRED_SOC_GIT_URL"
+commit = "REQUIRED_SOC_COMMIT"
+# Active draft: ../UniXNU-sdm845-common next to this repository.
+local = "../UniXNU-sdm845-common"
+
+# The device-local A6xx GPU driver: this repository's fork of the NativeAdreno
+# tree.  It is a directory of this repository, so no feed pin is required; the
+# resolver takes the device repository's directories first.

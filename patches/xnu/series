@@ -1,0 +1,13 @@
+# Board patch series, in application order (filename order is the order).
+# Shared arch/SoC/OS patches come from their own series files.
+
+enchilada-pcpu.patch
+offline-owner-boot-manifest.patch
+offline-owner-systemos-mount.patch
+zzv-native-dwc3-personality.patch
+zzzc-native-exec-mac-label.patch
+zzzd-native-shared-region-probe.patch
+zzze-native-fd2-probe.patch
+zzzz-native-cryptex-preboot.patch
+zzzzz-native-namei-redirect.patch
+zzzzzz-native-mac-allow.patch
