@@ -56,7 +56,11 @@ images until this path resolves and builds.
    address (`0x179e0000`, not upstream's `0x179c0000`), measured from the device's
    mailbox node — see "The RSC is at 0x179e0000, not 0x179c0000" — and the display
    subsystem has a second TCS mailbox of its own at `0xaf20000` (SPI 129) — see
-   "The display path has its own RSC". Still missing:
+   "The display path has its own RSC". Its voltage is spelled as well: `mdss`
+   carries `<&dispcc 0>, <&rpmhpd 3>` (the wrapper's GDSC, then the MDP's CX
+   corner), `dsi0` carries `<&rpmhpd 3>` and links its PHY, and the MDP's four
+   and the DSI controllers' five operating points name the CX corners they need
+   — see "The display path's corners". Still missing:
    the RPMh/PDC driver (the providers are described, nothing programs them), the
    UFS PHY's two gates are spelled but nothing votes them yet, and the SoC-owned
    XNU patches.
@@ -242,7 +246,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: twenty-four checks, `all-checks True`, and a fifteen-step
+Measured on this host: twenty-five checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -343,7 +347,7 @@ script exit 1 with `gpu: 596000000 Hz starts at level 320, the device tree says
 256`.
 
 `python scripts/check-dts-phandles.py --soc ../UniXNU-sdm845-common` exits 0 and
-prints `ok: 63 labels and 79 references resolve across .../dts/enchilada.dts,
+prints `ok: 66 labels and 93 references resolve across .../dts/enchilada.dts,
 .../dts/sdm845.dtsi`. The device tree is split across the two repositories and
 neither host has `dtc`, so a `&label` the other file never defines would only
 fail on a Linux build; the check resolves every reference against both files and
@@ -356,7 +360,7 @@ added are the `&rpmhcc`/`&gcc`/`&gpucc`/`&dispcc`/`&dsi0_phy` parents; the four
 PM8998 rails added the `&rsc` overlay and the `&vreg_*` supplies.
 
 `python scripts/check-dts-structure.py` exits 0 and prints `ok: 2 device trees,
-924 lines, brackets and statements balanced`. It is the gate that replaces the
+999 lines, brackets and statements balanced`. It is the gate that replaces the
 throwaway line filter this draft used earlier: a property value may span lines
 (`<0x0 0x01d84000 0x0 0x2500>`, the 103-byte panel command list), so the
 scanner accumulates text until a `;` with no `<`, `(` or `[` left open, tracks
@@ -398,7 +402,7 @@ wrong cell is invisible until a kernel resolves it.
 
 `python scripts/check-clock-cells.py --soc ../UniXNU-sdm845-common` exits 0 and
 prints `ok: 10 clock consumers name 39 cells (39 parents, 38 ids checked against 4
-controllers), 6 power domains and 2 resets resolve in enchilada.dts,
+controllers), 8 power domains and 2 resets resolve in enchilada.dts,
 sdm845.dtsi`. It carries the Linux v6.6 binding headers by hand
 (`qcom,gcc-sdm845.h`, `qcom,gpucc-sdm845.h`, `qcom,dispcc-sdm845.h`,
 `qcom,rpmh.h`, and the GDSC/reset halves of the same files) and holds every
@@ -670,6 +674,65 @@ display transport has a name, not because a package module writes to it.  The
 distinction matters for the same reason as above -- RPMh and the display RSC are
 two different mailboxes with two different interrupt lines, and a vote sent to the
 wrong one is a silent no-op.
+
+## The display path's corners
+
+The display nodes named their clocks and their GDSC but not the voltage the
+blocks run at.  Upstream splits the same silicon in two: the `mdss` wrapper sits
+in DISPCC's MDSS GDSC (`sdm845.dtsi:4408`) and the MDP inside it sits in the RPMh
+CX corner (`sdm845.dtsi:4505`).  This tree keeps one node, so `mdss` now carries
+both cells in that order -- `<&dispcc 0>, <&rpmhpd 3>` -- and `dsi0`, which
+upstream also puts in CX, carries `<&rpmhpd 3>`.  Until this round only the GDSC
+was named, which would have let the MDP clock run with no voltage vote behind it;
+nothing in a register dump would have shown the difference.
+
+`python scripts/check-display-opps.py --soc ../UniXNU-sdm845-common` exits 0 and
+prints `ok: the display path takes the RPMh CX corner (mdss <&dispcc 0>,
+<&rpmhpd 3>; dsi0 <&rpmhpd 3>), its 4 MDP and 5 DSI operating points name corners
+that exist (48/64/192/256 and 48/64/128/192/256), dsi0 links &dsi0_phy, and 19
+display clock cells match the binding ids (gcc 20/21/22, dispcc
+0/1/2/4/8/12/15/23, rpmhcc 0)`.
+
+Three things it holds:
+
+* the two operating-point tables are the ones upstream publishes, row for row:
+  the MDP's four points (19.2 MHz, 171,428,571, 344,000,000, 430,000,000 Hz) and
+  the DSI controllers' five (19.2 MHz, 180,000,000, 275,000,000, 328,580,000,
+  358,000,000 Hz).  Each row's `required-opps` has to name an `rpmhpd_opp_*` label
+  that exists in the corner table above, and that label's `opp-level` has to be
+  the binding's own number (48/64/128/192/256), so a row cannot quietly ask for a
+  corner nobody declared.
+* the power domains are the pair described above, and `dsi0` links
+  `phys = <&dsi0_phy>` -- the controller gets its byte and pixel clocks from the
+  PHY's PLL, so an unlinked PHY is a display that cannot start.
+* every display clock is the *controller/id pair* the binding names, not merely
+  a cell count that matches: `mdss` gcc-bus is `&gcc 20` (DISP AXI), its iface,
+  bus, core and vsync are `&dispcc 0`, `1`, `12`, `23`; `dsi0`'s byte, byte_intf,
+  pixel, core, iface and bus are `&dispcc 2`, `4`, `15`, `8`, `0`, `1`;
+  `dsi0_phy` takes `&dispcc 0` and `&rpmhcc 0`; and `dispcc` takes the two GCC
+  GPLL0 sources (`&gcc 21`, `&gcc 22`) plus the two DSI0 PHY PLL outputs
+  (`&dsi0_phy 0`, `&dsi0_phy 1`).  A cell naming an existing but wrong branch --
+  the escape clock where the core clock belongs, or the AHB gate where the AXI
+  gate belongs -- is exactly the failure `check-clock-cells.py` cannot see,
+  because both ids are real.
+
+Seventeen mutations under `work/tmp/display_opps_negatives.py` exit 1 and restore
+the file byte for byte: `mdss` losing its CX cell, `mdss` taking the wrong CX id,
+`mdss` pointing at the DSI table, `dsi0` losing the CX corner, `dsi0` losing its
+PHY link, `dsi0` linking the PLL instead, `dsi0` losing its operating points, the
+430 MHz MDP point deleted, the 344 MHz point asking for NOM, the 275 MHz DSI
+point moved by a megahertz, a 500 MHz DSI point appearing, an MDP row naming a
+corner the table lacks, the NOM corner level moved, the SVS corner label renamed,
+`dsi0`'s byte clock moved to the source id `&dispcc 3`, its escape clock renamed
+`core`, and `mdss`'s AXI gate replaced by the AHB one.
+
+What is still missing on this path is the driver side: the tables describe which
+corner a rate needs, but no module in `package/` asks for a rate through an OPP
+table -- `Sdm845Dispcc` writes the 200 MHz row's CFG value directly, and nothing
+votes CX at all.  The `assigned-clocks`/`assigned-clock-parents` pair upstream
+sets on `dsi0` is also deliberately absent, because `package/Sdm845DsiLink.c`
+programs PLL0 and the CNM mux itself and a second owner of that mux would fight
+it.
 
 ## IOMMU cells
 

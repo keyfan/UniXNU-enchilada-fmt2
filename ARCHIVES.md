@@ -58,7 +58,13 @@ and must be adapted to the format 2 tree layout; "drop" means the step is gone.
    would silently corrupt is pinned as data rather than as a length; what a boot
   still needs is the framebuffer path — the MDP pipes
    and the DSI host driver around this transport — which is the port row 20
-   (`build-enchilada-msm-dsi.py`) and not board code.
+   (`build-enchilada-msm-dsi.py`) and not board code. The SoC layer now also
+spells what that path runs at: `mdss` carries the DISPCC MDSS GDSC and the
+RPMh CX corner, `dsi0` the CX corner plus its PHY link, and the MDP's four and
+the DSI controllers' five operating points name the CX corners their rates need
+(`scripts/check-display-opps.py`, "The display path's corners" in MIGRATION.md).
+Nothing votes CX yet, so a display driver asking for a rate still has to bring
+its own corner request through the RPMh provider.
 
 The count that matters for the resolver is the `[kernel] archives` array in
 `board.toml`; today it has 8 entries (2 arch, 3 components, 3 scripts). The
