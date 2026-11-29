@@ -57,6 +57,7 @@ CHECKS = [
     ("dsi-blobs", "check-dsi-command-blobs.py", [], ("pre",), False),
     ("gmu-firmware", "check-gmu-firmware.py", [], ("pre",), False),
     ("gmu-pdc-writes", "check-gmu-pdc-writes.py", [], ("pre",), False),
+    ("gmu-fal-writes", "check-gmu-fal-writes.py", [], ("pre",), False),
     ("driver-symbols", "check-driver-symbols.py", [], ("pre",), False),
     ("gpu-windows", "check-gpu-windows.py", [], ("pre",), True),
     ("hfi-wire", "check-hfi-wire.py", [], ("pre",), False),

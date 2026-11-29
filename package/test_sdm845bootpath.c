@@ -73,6 +73,8 @@ enum {
   GMU_GX_VOTE_IDX = 0x23f9,
   GMU_MX_VOTE_IDX = 0x23fa,
   GMU_SPTPRAC_PWR_CLK_STATUS = 0x50d0,
+  GMU_CX_FAL_INTF = 0x50f0,
+  GMU_CX_FALNEXT_INTF = 0x50f1,
   GMU_HFI_CTRL_STATUS = 0x5180,
   GMU_HFI_CTRL_INIT = 0x5186,
   GMU_GMU2HOST_INTR_CLR = 0x5191,
@@ -670,6 +672,9 @@ static void expect_gpu_then_display(void) {
   CHECK((B.gpucc[Sdm845GpuccGmuRcgCfg / 4u] & SDM845_GPUCC_RCG_CFG_WRITE_MASK) ==
         SDM845_GPUCC_GMU_CFG_200MHZ);
   CHECK(B.core[GMU_HFI_CTRL_STATUS] & 1u);
+  /* A legacy cold start leaves the a650 family's two CX FAL interfaces alone. */
+  CHECK(B.core[GMU_CX_FALNEXT_INTF] == 0u);
+  CHECK(B.core[GMU_CX_FAL_INTF] == 0u);
 }
 
 static void expect_display_then_gpu(void) {

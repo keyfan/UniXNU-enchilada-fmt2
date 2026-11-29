@@ -50,6 +50,7 @@ enum {
     GMU_CM3_SYSRESET = 0x5000, GMU_CM3_FW_INIT_RESULT = 0x501c,
     GMU_GX_SPTPRAC_POWER_CONTROL = 0x81, GMU_BOOT_SLUMBER_OPTION = 0x23f8, GMU_GX_VOTE_IDX = 0x23f9,
     GMU_MX_VOTE_IDX = 0x23fa, GMU_SPTPRAC_PWR_CLK_STATUS = 0x50d0,
+    GMU_CX_FAL_INTF = 0x50f0, GMU_CX_FALNEXT_INTF = 0x50f1,
     GMU_HFI_CTRL_STATUS = 0x5180, GMU_HFI_CTRL_INIT = 0x5186,
     GMU_GMU2HOST_INTR_CLR = 0x5191, GMU_GMU2HOST_INTR_INFO = 0x5192, GMU_GMU2HOST_INTR_MASK = 0x5193,
     GMU_HOST2GMU_INTR_SET = 0x5194,
@@ -432,6 +433,9 @@ static void expect_pipeline(void)
     /* 4. GMU: the image is in TCM, the CM3 was released, the legacy tail ran, the queues are up. */
     CHECK(result.bringup.gmu_status == Sdm845GmuSuccess);
     CHECK(result.device.legacy == 1u);
+    /* The two CX FAL interfaces are an a650 family's registers; a legacy cold start leaves them at zero. */
+    CHECK(g_gmu.core[GMU_CX_FALNEXT_INTF] == 0u);
+    CHECK(g_gmu.core[GMU_CX_FAL_INTF] == 0u);
     CHECK(g_gmu.core[CM3_ITCM_START] == 0x00043f80u);
     CHECK(g_gmu.core[CM3_ITCM_START + 1] == 0x00000009u);
     CHECK(g_gmu.core[CM3_ITCM_START + 8191] == 0u);

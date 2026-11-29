@@ -295,9 +295,14 @@ Sdm845GmuStatus Sdm845GmuLoadAndStartHfi(Sdm845GmuDevice *d, const Sdm845GmuConf
         r->rsc_stop_status = stop;
     }
     if (core_write(d, GMU_RSCC_CONTROL_REQ, 0, r)) {status = Sdm845GmuIoError; goto failed;}
-    /* Phase 3, a6xx_gmu_fw_start (cold): the FAL interfaces, register retention, the RSC wake-up. */
+    /* Phase 3, a6xx_gmu_fw_start (cold): register retention and the RSC wake-up. The two CX FAL
+     * interfaces are written only for the a650 family (a6xx_gmu.c:753-756 guards them with
+     * adreno_is_a650_family): they are that family's interface to the AP, and an a630 has neither
+     * a caller nor a definition for them, so a legacy boot leaves both registers alone rather than
+     * poking a reserved offset. */
     r->phase = 3;
-    if (core_write(d, GMU_CX_FALNEXT_INTF, 1, r) || core_write(d, GMU_CX_FAL_INTF, 1, r) || core_write(d, GMU_GENERAL_7, 1, r) ||
+    if ((!c->legacy && (core_write(d, GMU_CX_FALNEXT_INTF, 1, r) || core_write(d, GMU_CX_FAL_INTF, 1, r))) ||
+        core_write(d, GMU_GENERAL_7, 1, r) ||
         core_write(d, GMU_RSCC_CONTROL_REQ, 1u << 1, r) || d->io.barrier(d->io.cookie)) {status = Sdm845GmuIoError; goto failed;}
     status = poll(d, Sdm845GmuCore, GMU_RSCC_CONTROL_ACK, 1u << 1, 1u << 1, c->poll_budget, 1, &r->rscc_ack, r);
     if (status != Sdm845GmuSuccess) goto failed;

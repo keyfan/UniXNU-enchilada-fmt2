@@ -453,6 +453,9 @@ static void expect_legacy_image(void)
     assert(result.firmware_init_result == 0xbabefaceu && result.hfi_status == 1);
     assert(fake.legacy_ready == 1 && fake.modern_ready == 0);
     assert(result.firmware_ready_observed && result.hfi_ready_observed);
+    /* The two CX FAL interfaces belong to the a650 family (upstream guards them with
+     * adreno_is_a650_family); a legacy boot must leave both registers at zero. */
+    assert(fake.core[GMU_CX_FALNEXT_INTF] == 0u && fake.core[GMU_CX_FAL_INTF] == 0u);
     /* The legacy tail between the release and the HFI start: the rail request (boot slumber option cleared, the arc vote
      * split into the GX and MX indices, the 22/30 handshake) and SPTPRAC's 0x778000, whose 0x38 mask reports ready while
      * the GX headswitch bits stay set until the GPU_SET answer. */

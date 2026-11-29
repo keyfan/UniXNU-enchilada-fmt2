@@ -187,7 +187,7 @@ and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 the firmware test compiles the array the generator derives from
 `firmware/a630_gmu.bin` first, which is why the generator runs at the top of that
 Those checks are not listed here any more. `scripts/run-checks.py` holds the
-table and the workflow calls it twice: `--stage pre` for the thirteen checks that
+table and the workflow calls it twice: `--stage pre` for the fourteen checks that
 need only this repository and the SoC layer (trees and contracts, the memory map,
 the link inputs, the command blobs, the firmware image, the driver's weak globals
 and the HFI wire facts), so a source regression fails before a fetch can mask it,
@@ -231,7 +231,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: sixteen checks, `all-checks True`, and a fifteen-step
+Measured on this host: seventeen checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -635,6 +635,40 @@ under `work/tmp/pdc_writes_negatives.py` are caught: dropping the microcode back
 the two setup writes, swapping TCS1's command data, moving the address offset to
 the a618/a640 `0x30090`, giving TCS3 the a650 `0x2`, and loosening either of the two
 test pins.
+
+### The FAL interfaces are an a650's
+
+`a6xx_gmu_fw_start` writes `REG_A6XX_GPU_GMU_CX_GMU_CX_FALNEXT_INTF` and
+`REG_A6XX_GPU_GMU_CX_GMU_CX_FAL_INTF` only inside
+`if (adreno_is_a650_family(adreno_gpu))` (`a6xx_gmu.c:753-756`). They are that
+family's interface to the application processor; an a630 has no caller and no
+definition for dwords `0x50f0` and `0x50f1`, so a legacy boot writes neither.
+The board's phase 3 wrote both unconditionally, which is the same class of
+difference as the PDC sequence: a stage ported from the a650 kit poking a
+register its own chip does not own. Nothing could see it, because the fake GMU
+window is a plain array that accepts any offset -- and the unit test did not
+assert these registers either way.
+
+The write now sits behind `!c->legacy`, and everything phase 3 still owns --
+register retention (`GMU_GENERAL_7`) and the RSC wake-up request -- stays
+outside the guard, so a legacy boot is shorter by exactly two writes.
+`package/test_sdm845gmu.c` pins both registers at zero on the legacy path and
+at one on the a650 path (the block-image image, which is the only exercise the
+non-legacy path has); the two composition tests pin the zeros again, at 66 and
+124 checks.
+
+`scripts/check-gmu-fal-writes.py` holds the pair from three sides: the two
+constants are `0x50f0`/`0x50f1`, `package/Sdm845Gmu.c` contains the guarded
+write with the upstream citation beside it and no other write to those names
+outside the guard, and the tests keep a *plain* comparison -- a tautology such
+as `== 0u || 1` is not a pin, which is what the first version of this check
+learned when a mutation that loosened the assertion still passed. Measured:
+`ok: the two CX FAL interfaces are 0x50f0 and 0x50f1, the module writes them
+only under `!c->legacy` with the a6xx_gmu.c citation beside it, the legacy path
+pins both at zero in three tests and the a650 path still pins the write`. Six
+mutations under `work/tmp/fal_writes_negatives.py` are caught: dropping the
+guard, inverting it, dropping either the legacy-zero or the a650-one pin from
+the unit test, loosening a composition pin, and moving a register dword.
 
 ## Board memory spans
 
