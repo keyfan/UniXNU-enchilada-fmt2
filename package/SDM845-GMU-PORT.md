@@ -43,9 +43,14 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
    = 499.2 MHz) for the 500 MHz row; the cold start does not need it, and `BringUp` does not touch
    the PLL. Only `gpu_cc_cx_gmu_clk`, `gpu_cc_cxo_clk` and the GPUCC AHB clock are enabled here; the
    CXO_AON/DEMET and seven DT branches are GX-side and stay unused until GX comes up.
-3. **GCC GPU clocks** — `gcc_gpu_cfg_ahb_clk` (`0x71004`), `gcc_gpu_mnoc_gfx_clk` (`0x7100c`),
-   `gcc_gpu_snoc_dvm_gfx_clk` (`0x71018`), `gcc_ddrss_gpu_axi_clk` (`0x44038`). R358 measured all four
-   already enabled on this device; keep the votes anyway.
+3. **GCC GPU clocks** — `gcc_gpu_gpll0_clk_src` (`0x52004` bit 15), `gcc_gpu_gpll0_div_clk_src`
+   (`0x52004` bit 16), `gcc_gpu_cfg_ahb_clk` (`0x71004` bit 0), `gcc_gpu_snoc_dvm_gfx_clk` (`0x71018`
+   bit 0), `gcc_gpu_memnoc_gfx_clk` (`0x7100c` bit 0), `gcc_ddrss_gpu_axi_clk` (`0x44038` bit 0).
+   `package/Sdm845Gcc.c` votes all six in parent-before-child order and honours each branch's halt kind
+   (`BRANCH_HALT`, `BRANCH_VOTED`, `BRANCH_HALT_DELAY`, hardware-gated). The two GPLL0 gates matter most:
+   `gmu_clk_src`'s 200 MHz row selects `GPLL0_OUT_MAIN_DIV`, which reaches GPUCC only through them, and
+   Linux enables them implicitly as clock parents. R358 measured the four interconnect/AHB branches
+   already enabled on this device; a cold board has none of the six.
 4. **Four memory regions** — `icache` (4 KiB at IOVA `0x4000`), `dummy` (4 KiB at `0x60000000`),
    `log`, and `hfi` (16 KiB, 4 KiB aligned). All must be mapped by the GMU's own SMMU context.
    The HFI table must be the kit's 168-byte / 3-queue form; `AdrenoHfiInitializeStopped` enforces it.
@@ -59,8 +64,9 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       is the authority for the wire format.
 - [x] The GPUCC clock tree — `Sdm845Gpucc.c` programs `gmu_clk_src` to 200 MHz through the upstream
       shared-RCG sequence and can bring PLL1 up for the 500 MHz row; both paths are host-tested.
-      The one assumption it cannot verify from GPUCC is that GPLL0 (and `gpll0_out_even`) is running;
-      it always is when the CPU boot chain handed us control.
+      Its parent assumption is no longer implicit: `Sdm845Gcc.c` votes `gcc_gpu_gpll0_clk_src` and
+      `gcc_gpu_gpll0_div_clk_src` before the RCG write, so the 300 MHz `GPLL0_OUT_MAIN_DIV` parent is
+      enabled by this port rather than by the boot chain.
 - [x] GPU core clock switching — not an AP responsibility on SDM845. The `gpu@5000000` node
       declares no clocks at all (upstream `sdm845.dtsi`: "Look ma, no clocks! The GPU clocks and
       power are controlled entirely by the GMU"), and Linux only sets the GMU's `core_clk`
@@ -92,6 +98,15 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       package/Sdm845Gmu.c package/test_sdm845gmu_hfi.c kits/AdrenoFirmware/AdrenoFirmware.c
       kits/AdrenoFirmware/AdrenoHfiStartup.c kits/AdrenoFirmware/AdrenoHfiVotes.c -o test_sdm845gmu`.
 - [ ] Build the tree on Linux CI (`unixnu tree` cannot run on this Windows host — `os.symlink`).
+
+Host-test coverage, one line per module:
+
+| Test | What it pins |
+|---|---|
+| `package/test_sdm845gcc.c` | Six GPU branch votes, the four halt kinds, the shared `0x52004` read-modify-write, a stuck branch, injected I/O errors, argument checks |
+| `package/test_sdm845gpucc.c` | CX GDSC, the shared-RCG `gmu_clk_src` write and its read-back, FABIA PLL1, the 500 MHz row, a dropped CFG write |
+| `package/test_sdm845gmu.c` | Load-and-start phases 1-8, the 4/3/14/10 cold start, `SetFreq`, `PowerGx`, ten refusal/fault/timeout/mismatch controls |
+| `package/test_sdm845gmusmmu.c` | SMMU geometry, the install path, the refusals, the fault decode |
 
 ## Why this file exists
 

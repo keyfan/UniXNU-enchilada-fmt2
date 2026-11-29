@@ -45,17 +45,21 @@ and must be adapted to the format 2 tree layout; "drop" means the step is gone.
    consumers.
 
 The count that matters for the resolver is the `[kernel] archives` array in
-`board.toml`; today it has 7 entries (2 arch, 3 components, 2 scripts). The
-remaining 18 are tracked here rather than silently added, because an archive
+`board.toml`; today it has 8 entries (2 arch, 3 components, 3 scripts). The
+remaining 17 are tracked here rather than silently added, because an archive
 entry that names a missing script fails the tree assembly rather than the
 resolution step.
 
 ## Board GPU cold start
 
-`package/Sdm845Gmu.c` is board code, not a component: it needs an archive entry of
-its own, tentatively `build-enchilada-gmu.py`, which compiles
+`package/Sdm845Gcc.c`, `package/Sdm845Gpucc.c`, `package/Sdm845Gmu.c` and
+`package/Sdm845GmuSmmu.c` are board code, not components: they need an archive
+entry of their own, `build-enchilada-gmu.py`, which compiles
 
+    package/Sdm845Gcc.c
+    package/Sdm845Gpucc.c
     package/Sdm845Gmu.c
+    package/Sdm845GmuSmmu.c
     kits/AdrenoFirmware/AdrenoFirmware.c
     kits/AdrenoFirmware/AdrenoHfi.c
     kits/AdrenoFirmware/AdrenoHfiStartup.c
@@ -63,4 +67,6 @@ its own, tentatively `build-enchilada-gmu.py`, which compiles
 
 into the kernel link. The kit sources are the pinned `kits/AdrenoFirmware` copy, so
 this mirrors how alioth's `build-adreno650.py` folds the same four files into
-`build/adreno740/libAdreno740.a`.
+`build/adreno740/libAdreno740.a`. The entry is already in `board.toml`; what
+remains is the XNU build record the script reads, which only exists after a
+kernel build on Linux.

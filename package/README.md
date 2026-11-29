@@ -10,6 +10,14 @@ load-and-start of the HFI queues, the cold start's startup messages, the frequen
 request and the startup tables built from the command DB. `SDM845-GMU-PORT.md` lists every difference,
 what the caller must supply, and what is still missing before a device boot.
 
+`Sdm845Gcc.c` / `Sdm845Gcc.h` vote the GCC half: `gcc_gpu_gpll0_clk_src` and
+`gcc_gpu_gpll0_div_clk_src` (the 300 MHz GPLL0 divider `gmu_clk_src`'s 200 MHz row stands on) plus the
+GMU's own `gcc_gpu_cfg_ahb_clk`, `gcc_gpu_snoc_dvm_gfx_clk`, `gcc_gpu_memnoc_gfx_clk` and
+`gcc_ddrss_gpu_axi_clk`. Linux gets the two GPLL0 gates for free from the clock framework's parent
+prepare; a bare-metal port has to vote them itself, and a cold board may have none of the six. The
+halt rules are the real ones — `BRANCH_HALT`/`BRANCH_VOTED` poll `CBCR_CLK_OFF`/`NOC_FSM_STATUS`,
+`BRANCH_HALT_DELAY` only delays, and a branch in hardware-gated mode is not polled at all.
+
 `Sdm845Gpucc.c` / `Sdm845Gpucc.h` program the GPUCC half of that bring-up: the CX GDSC, `gmu_clk_src`
 at the 200 MHz row through the upstream shared-RCG sequence, the CX GMU and CXO branch enables, the
 hardware clock-tree read-back, and — only when asked — FABIA `gpu_cc_pll1` for the 500 MHz row.
@@ -31,8 +39,13 @@ Host tests (they build and run on any host, no device needed):
   request, against a fake GMU/RSCC/PDC register file. The HFI peer stands in for the GMU firmware
   because `AdrenoHfi.c` is little-endian AArch64 only; the kit's `test_hfi.c` and `test_startup.c`
   remain the authority on the wire format.
+- `test_sdm845gcc.c`: the six GPU branch votes against a fake GCC register file — cold and warm boards,
+  hardware-gated and NOC-FSM halt reporting, the shared `0x52004` read-modify-write, a stuck branch,
+  injected I/O errors and the argument checks.
 - `test_sdm845gpucc.c`: the CX GDSC, the parked `gmu_clk_src` write, FABIA PLL1 and the 500 MHz row.
 - `test_sdm845gmusmmu.c`: the geometry checks, the install path, the refusals and the fault decode.
 
 Build entries: `scripts/build-enchilada-gmu.py` archives these sources for the kernel link, and
-`scripts/build-adreno650.py` builds the kernel driver archive.
+`scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is
+`Sdm845GccEnableGpu` → `Sdm845GpuccBringUp` → `Sdm845GmuSmmu` → `Sdm845GmuColdStart`: the GPLL0 gates
+feed the RCG the GPUCC step programs, and the GMU is only touched once both are live.

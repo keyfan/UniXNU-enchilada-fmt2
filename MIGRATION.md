@@ -169,10 +169,11 @@ boot registers, `GMU_RPMH_CTRL |= 0x00000f11`, the DTCM version gate, the
 It compiles clean against the vendored `kits/AdrenoFirmware` headers
 (`clang -fsyntax-only -std=c11`) and already carries the GPU and GMU OPP tables.
 `package/SDM845-GMU-PORT.md` records every difference; of the items it listed,
-the GPUCC clock tree (`Sdm845Gpucc.c`), the GMU SMMU context
-(`Sdm845GmuSmmu.c`), the `Sdm845Gmu.c` host test and the GPU-core-clock question
-(it belongs to the GMU firmware, not the AP) are now implemented or resolved,
-leaving the first device boot and the Linux CI tree build.
+the GCC GPU clock votes (`Sdm845Gcc.c`), the GPUCC clock tree
+(`Sdm845Gpucc.c`), the GMU SMMU context (`Sdm845GmuSmmu.c`), the `Sdm845Gmu.c`
+host test and the GPU-core-clock question (it belongs to the GMU firmware, not
+the AP) are now implemented or resolved, leaving the first device boot and the
+Linux CI tree build.
 
 ## GMU host tests
 
@@ -203,6 +204,21 @@ the HFI transport because `AdrenoHfi.c` only compiles for little-endian AArch64;
 the wire format of the startup tables remains the kit's `test_hfi.c` and
 `test_startup.c`. The tests build with LLVM-MinGW clang 23.1.4 and pass.
 
+## GCC GPU clock votes
+
+The 200 MHz `gmu_clk_src` row stands on `GPLL0_OUT_MAIN_DIV`, which reaches GPUCC only through two GCC
+branches: `gcc_gpu_gpll0_clk_src` (`0x52004` bit 15) and `gcc_gpu_gpll0_div_clk_src` (`0x52004` bit 16).
+Linux enables them implicitly, because the clock framework prepares a parent before enabling a child; a
+bare-metal port that only programs the RCG would select a source fed by a gated branch. `Sdm845Gcc.c`
+votes all six GPU branches — those two plus `gcc_gpu_cfg_ahb_clk` (`0x71004`), `gcc_gpu_snoc_dvm_gfx_clk`
+(`0x71018`), `gcc_gpu_memnoc_gfx_clk` (`0x7100c`) and `gcc_ddrss_gpu_axi_clk` (`0x44038`) — in
+parent-before-child order, each a read-modify-write of its own enable bit, because `0x52004` carries
+both GPLL0 gates. The halt rules are not simplified: `BRANCH_HALT`/`BRANCH_VOTED` poll `CBCR_CLK_OFF`
+(bit 31) or `NOC_FSM_STATUS` (bits 30:28) = `FSM_STATUS_ON` up to 200 times, `BRANCH_HALT_DELAY` has no
+status bit and only waits 10 µs, and a branch whose `hwcg` bit is set is not polled at all.
+`package/test_sdm845gcc.c` covers cold and warm boards, the hardware-gated and NOC-FSM halt reports, the
+shared-register write, a stuck branch, injected I/O errors and the argument checks.
+
 ## GPUCC bring-up
 
 `package/Sdm845Gpucc.c` / `.h` implement the CX-domain and GPUCC bring-up the GMU needs before its
@@ -222,6 +238,12 @@ the HFI perf-index vote in `Sdm845GmuSetFreq`.
 500 MHz row, which the SDM845 boot path does not use. The R350 death is explained by the old probe's
 `0x00000f0f`, which reaches the enable bit and the reserved low nibble, not just the wake/sleep
 fields. `package/test_sdm845gpucc.c` runs seven scenarios against a fake register file and passes.
+
+The call order the cold start needs is `Sdm845GccEnableGpu` (parents and GMU interconnect) →
+`Sdm845GpuccBringUp` (CX domain, GMU clock, GPUCC branches) → `Sdm845GmuSmmu` (the GMU's context bank) →
+`Sdm845GmuColdStart` (firmware and the HFI startup messages). Nothing above the first step is safe
+before the GPLL0 gates are voted, and no GMU register may be touched before CX is on and both GPUCC
+branches run.
 
 ## GMU SMMU context
 
