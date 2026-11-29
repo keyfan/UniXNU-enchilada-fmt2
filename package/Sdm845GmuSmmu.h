@@ -1,0 +1,80 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* GMU SMMU (KGSL SMMU, 0x05040000) context programming for SDM845.
+ *
+ * Everything here is pinned by the format-1 probe's measurements on this exact board:
+ *   - ID1 = 0x20008005 -> NUMCB 5, NUMS2CB 0, NUMPAGENDXB 2, pgshift 12, numpage 8,
+ *     cb_base 0x8000; context bank n lives at (numpage + n) << pgshift.
+ *   - GR1 frame is at smmu + (1 << pgshift) = +0x1000; CBAR(n) is dword 0 + n, CBA2R(n) is 0x800 + n.
+ *   - CBAR = 0x0001f300: TYPE 1 = S1 translate / S2 bypass, S1_MEMATTR 0xf (write-back), BPSHCFG 3.
+ *   - CB_SCTLR = 0x00001067: M | TRE | AFE | CFRE | CFIE | S1_ASIDPNE.
+ *   - CB_TCR = 0x00803510 (T0SZ 16 -> 48-bit VA, IPS 0x35); CB_TCR2 = 0x00038011.
+ *   - SMR0 = 0x80000004 (valid, SID 4), S2CR0 = 0x00000000 (TYPE 0 translate, CBNDX 0).
+ *   - Writing SID 3 into SMR0 kills the machine (R359/R360), and so does S2CR0.TYPE = 1 (R363).
+ *     Any configuration in which the CM3 can actually read its queue table also kills it; only the
+ *     "read faults" configuration survives, which is why the fault path below is a first-class API.
+ *
+ * The install order is the one the eleven-word plan in AdrenoSmmuCtxWordV1.c uses: CBA2R, CBAR,
+ * TCR2, TCR, TTBR0, TTBR1, S1_MAIR0, S1_MAIR1, SCTLR; then the stream match registers and a TLBI. */
+#ifndef SDM845_GMU_SMMU_H
+#define SDM845_GMU_SMMU_H
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+    Sdm845SmmuGr0Smr0 = 0x800,
+    Sdm845SmmuGr0S2cr0 = 0xc00,
+    Sdm845SmmuGr0Sgfsr = 0x48,
+    Sdm845SmmuGr0Sgfar = 0x40,
+    Sdm845SmmuGr0Tlbivmid = 0x64,
+    Sdm845SmmuGr0Tlbiallnsnh = 0x68,
+    Sdm845SmmuGr0Tlbgsync = 0x70,      /* sTLBGSYNC */
+    Sdm845SmmuGr0Tlbgstatus = 0x74,    /* sTLBGSTATUS */
+};
+
+#define SDM845_SMMU_CBAR_S1_TRANS_S2_BYPASS 0x0001f300u
+#define SDM845_SMMU_SCTLR_DEFAULT           0x00001067u
+#define SDM845_SMMU_TCR_DEFAULT             0x00803510u
+#define SDM845_SMMU_TCR2_DEFAULT            0x00038011u
+#define SDM845_SMMU_S2CR_TRANS              0x00000000u
+#define SDM845_SMMU_SMR_VALID               0x80000000u
+
+typedef struct {
+    void *cookie;
+    int (*read32)(void *cookie, size_t byte_offset, uint32_t *value);
+    int (*write32)(void *cookie, size_t byte_offset, uint32_t value);
+    int (*barrier)(void *cookie);
+    int (*wait_us)(void *cookie, unsigned microseconds);
+} Sdm845GmuSmmuIo;
+
+typedef struct {
+    uint32_t sid;        /* SMR id, 4 on this board */
+    uint32_t cbndx;      /* 0 */
+    uint64_t ttbr0;      /* root table physical address */
+    uint32_t cbar, sctlr, tcr, tcr2, mair0, mair1;
+} Sdm845GmuSmmuConfig;
+
+typedef struct {
+    uint32_t id0, id1, pgshift, numpage, numcb, cb_base, cb_offset;
+    uint32_t smr_before, s2cr_before, cbar_before, sctlr_before, ttbr_before;
+    uint32_t smr_after, s2cr_after, cbar_after, sctlr_after, ttbr_after, tcr_after, tcr2_after;
+    uint32_t sgfsr, sgfar, fsr, fsynr0, far;
+    unsigned tlbi_polls;
+} Sdm845GmuSmmuResult;
+
+/* Read the geometry and the current context-bank state; changes nothing. */
+int Sdm845GmuSmmuProbe(const Sdm845GmuSmmuIo *io, Sdm845GmuSmmuResult *result);
+
+/* Program context bank `cbndx`, route `sid` to it and synchronise the TLB. Every write is read back
+ * into the result; a mismatch returns 0. */
+int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *config, Sdm845GmuSmmuResult *result);
+
+/* Decode the last fault of a context bank (FSR/FAR/FSYNR0). */
+int Sdm845GmuSmmuFault(const Sdm845GmuSmmuIo *io, unsigned cbndx, Sdm845GmuSmmuResult *result);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

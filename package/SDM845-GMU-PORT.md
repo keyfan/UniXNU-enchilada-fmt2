@@ -50,8 +50,8 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
 - [ ] SDM845 OPP tables (GPU and GMU) in `Sdm845GmuBuildStartup`.
 - [ ] The GPUCC clock tree (PLL1 / RCG) — the branch/GDSC half is in `Sdm845Gpucc.c`; PLL1 and the
       `gmu_clk_src` divider still need the measured encoding.
-- [ ] The GMU SMMU context (ArmSmmu4K) programming: SID 4 stream match, CB0 page tables for the four
-      regions, and the stage-1 attributes. Format-1 findings that carry over: `S2CR0.TYPE` must be 0
+- [x] The GMU SMMU context programming (`Sdm845GmuSmmu.c`, host-tested); the LPAE page tables for the four
+      regions still come from the caller. Format-1 findings that carry over: `S2CR0.TYPE` must be 0
       (translation), `CBAR` type 1 (S1 translate / S2 bypass), `CB_SCTLR.M` set, `TCR.EAE` optional;
       any configuration that lets the CM3 read the table through a *bypass* dies.
 - [ ] A host test in the style of `kits/AdrenoFirmware/test_gmu.c` for `Sdm845Gmu.c`.

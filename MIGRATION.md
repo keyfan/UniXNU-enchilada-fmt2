@@ -178,3 +178,12 @@ enable it, enable `0x109c`, and read `gmu_clk_src` back. The R350 death is expla
 the probe wrote `0x00000f0f`, which reaches the enable bit and the reserved low nibble, not just the
 wake/sleep fields. `package/test_sdm845gpucc.c` runs three scenarios against a fake register file and
 passes.
+
+## GMU SMMU context
+
+`package/Sdm845GmuSmmu.c` / `.h` program the KGSL SMMU context bank the GMU uses: geometry from
+`ID1 = 0x20008005` (NUMCB 5, pgshift 12, numpage 8, cb_base 0x8000), the eleven-word context order
+(CBA2R, CBAR, TCR2, TCR, TTBR0, TTBR1, S1_MAIR0/1, SCTLR), SMR0/S2CR0 routing for SID 4, a
+`sTLBIALLNSNH` + `sTLBGSYNC` and a read-back of every register, plus `Sdm845GmuSmmuFault` for the
+FSR/FAR/FSYNR0 decode. `package/test_sdm845gmusmmu.c` exercises geometry, install, the two refusal
+paths and the fault decode against a fake register file.

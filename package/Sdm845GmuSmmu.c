@@ -1,0 +1,111 @@
+﻿/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* GMU SMMU context programming -- see Sdm845GmuSmmu.h for the measured constants. */
+#include "Sdm845GmuSmmu.h"
+
+static int rd(const Sdm845GmuSmmuIo *io, size_t off, uint32_t *v)
+{
+    uint32_t value = 0;
+    int ok = io->read32(io->cookie, off, &value);
+    *v = value;
+    return ok;
+}
+
+static int wr(const Sdm845GmuSmmuIo *io, size_t off, uint32_t v)
+{
+    return io->write32(io->cookie, off, v);
+}
+
+static int geometry(const Sdm845GmuSmmuIo *io, Sdm845GmuSmmuResult *r)
+{
+    if (rd(io, 0x000u, &r->id0) || rd(io, 0x004u, &r->id1)) return -1;
+    r->numcb = r->id1 & 0xffu;
+    r->pgshift = (r->id1 & (1u << 31)) ? 16u : 12u;
+    uint32_t numpage_shift = (r->id1 >> 28) & 0x7u;
+    r->numpage = 1u << (numpage_shift + 1u);
+    r->cb_base = r->numpage << r->pgshift;
+    if (r->numcb == 0u || r->numcb > 16u) return -1;
+    return 0;
+}
+
+static size_t cb(const Sdm845GmuSmmuResult *r, unsigned cbndx)
+{
+    return ((size_t)r->numpage + cbndx) << r->pgshift;
+}
+
+int Sdm845GmuSmmuProbe(const Sdm845GmuSmmuIo *io, Sdm845GmuSmmuResult *r)
+{
+    if (!r) return 0;
+    *r = (Sdm845GmuSmmuResult){0};
+    if (!io || !io->read32 || !io->write32 || !io->barrier || !io->wait_us) return 0;
+    if (geometry(io, r)) return 0;
+    r->cb_offset = (uint32_t)cb(r, 0);
+    size_t gr1 = 1u << r->pgshift;
+    if (rd(io, Sdm845SmmuGr0Smr0, &r->smr_before) || rd(io, Sdm845SmmuGr0S2cr0, &r->s2cr_before) ||
+        rd(io, gr1 + 0x000u, &r->cbar_before) || rd(io, cb(r, 0) + 0x000u, &r->sctlr_before) ||
+        rd(io, cb(r, 0) + 0x020u, &r->ttbr_before))
+        return 0;
+    return 1;
+}
+
+int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *c, Sdm845GmuSmmuResult *r)
+{
+    if (!io || !c || !r) return 0;
+    if (!Sdm845GmuSmmuProbe(io, r)) return 0;
+    if (c->cbndx >= r->numcb || (c->ttbr0 & 0xfffull)) return 0;
+    size_t gr1 = 1u << r->pgshift;
+    size_t bank = cb(r, c->cbndx);
+
+    /* The eleven-word order: CBA2R, CBAR, TCR2, TCR, TTBR0, TTBR1, S1_MAIR0, S1_MAIR1, SCTLR. */
+    if (wr(io, gr1 + 0x800u + c->cbndx * 4u, 0x00000001u) ||       /* CBA2R: VA64 */
+        wr(io, gr1 + 0x000u + c->cbndx * 4u, c->cbar) ||
+        wr(io, bank + 0x010u, c->tcr2) ||
+        wr(io, bank + 0x030u, c->tcr) ||
+        wr(io, bank + 0x020u, (uint32_t)(c->ttbr0 & 0xffffffffu)) ||
+        wr(io, bank + 0x024u, (uint32_t)(c->ttbr0 >> 32)) ||
+        wr(io, bank + 0x028u, 0u) || wr(io, bank + 0x02cu, 0u) ||
+        wr(io, bank + 0x038u, c->mair0) || wr(io, bank + 0x03cu, c->mair1) ||
+        wr(io, bank + 0x000u, c->sctlr) || io->barrier(io->cookie))
+        return 0;
+
+    /* Stream match: SID -> bank. On this board SID 4 is the only value that does not kill the SoC. */
+    if (wr(io, Sdm845SmmuGr0Smr0 + c->cbndx * 4u, SDM845_SMMU_SMR_VALID | (c->sid & 0xffffu)) ||
+        wr(io, Sdm845SmmuGr0S2cr0 + c->cbndx * 4u, (c->cbndx & 0xffu)) ||
+        io->barrier(io->cookie))
+        return 0;
+
+    /* Invalidate, then wait for the sync to complete (sTLBGSTATUS bit 0 clear). */
+    if (wr(io, Sdm845SmmuGr0Tlbiallnsnh, 1u) || wr(io, Sdm845SmmuGr0Tlbgsync, 1u) || io->barrier(io->cookie))
+        return 0;
+    for (r->tlbi_polls = 0; r->tlbi_polls < 1000u; ++r->tlbi_polls) {
+        uint32_t status = 0;
+        if (rd(io, Sdm845SmmuGr0Tlbgstatus, &status)) return 0;
+        if (!(status & 1u)) break;
+        if (io->wait_us(io->cookie, 10)) return 0;
+    }
+
+    /* Read everything back. */
+    if (rd(io, gr1 + 0x000u + c->cbndx * 4u, &r->cbar_after) ||
+        rd(io, bank + 0x000u, &r->sctlr_after) || rd(io, bank + 0x020u, &r->ttbr_after) ||
+        rd(io, bank + 0x030u, &r->tcr_after) || rd(io, bank + 0x010u, &r->tcr2_after) ||
+        rd(io, Sdm845SmmuGr0Smr0 + c->cbndx * 4u, &r->smr_after) ||
+        rd(io, Sdm845SmmuGr0S2cr0 + c->cbndx * 4u, &r->s2cr_after))
+        return 0;
+    return r->cbar_after == c->cbar && r->sctlr_after == c->sctlr &&
+           r->ttbr_after == (uint32_t)(c->ttbr0 & 0xffffffffu) && r->tcr_after == c->tcr &&
+           r->tcr2_after == c->tcr2 && r->smr_after == (SDM845_SMMU_SMR_VALID | (c->sid & 0xffffu)) &&
+           r->s2cr_after == (c->cbndx & 0xffu);
+}
+
+int Sdm845GmuSmmuFault(const Sdm845GmuSmmuIo *io, unsigned cbndx, Sdm845GmuSmmuResult *r)
+{
+    if (!io || !r) return 0;
+    if (!Sdm845GmuSmmuProbe(io, r)) return 0;
+    if (cbndx >= r->numcb) return 0;
+    size_t bank = cb(r, cbndx);
+    if (rd(io, bank + 0x058u, &r->fsr) || rd(io, bank + 0x060u, &r->far) ||
+        rd(io, bank + 0x068u, &r->fsynr0) || rd(io, Sdm845SmmuGr0Sgfsr, &r->sgfsr) ||
+        rd(io, Sdm845SmmuGr0Sgfar, &r->sgfar))
+        return 0;
+    return 1;
+}
+
