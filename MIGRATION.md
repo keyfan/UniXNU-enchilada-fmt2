@@ -1310,15 +1310,51 @@ big-endian at `+2`, the sector count big-endian at `+7`. And the response report
 `Sdm845UfsShortTransfer` with `result->residual` set rather than the driver's
 warning-and-continue.
 
-`python scripts/check-ufs-host.py` exits 0 with `ok: package/Sdm845Ufs.h's 89
+**One QUERY READ_DESC, and the reason the answer is not where a first guess puts
+it.** The read asks the controller to move bytes into a buffer the caller named; the
+query asks the *device* a question, and the answer comes back inside the response
+UPIU itself. `ufshcd_copy_query_response()` computes `descp = (u8
+*)lrbp->ucd_rsp_ptr + GENERAL_UPIU_REQUEST_SIZE` — that is response byte **32**, not
+the request descriptor, not the PRDT. A module that looks for the descriptor at the
+PRDT address reads the UPIU's own header bytes back as a descriptor, and every field
+it reports is a plausible-looking number that means nothing. The host test therefore
+pins the copy at `response[SDM845_UFS_QUERY_RESPONSE_OFFSET + offset]` and the
+fabricated answer writes the descriptor at the same offset, so the two cannot agree
+by accident.
+
+Three more facts the query cost:
+
+- **`data_segment_length` is zero for every opcode but WRITE_DESC.**
+  `ufshcd_prepare_utp_query_req_upiu()` writes it only in the write case. The answer
+  *does* set it, and it is the only length the response carries, so the module reads
+  the answer's length from `response[10] << 8 | response[11]` and holds it to
+  `QUERY_DESC_MIN_SIZE` (2) and `QUERY_DESC_MAX_SIZE` (255) before it copies a byte.
+- **`bLength` must equal the segment length.** The descriptor's own first byte is the
+  device's claim about its own size; a device that answers 0x3F bytes while claiming
+  0x40 is not a descriptor this module can trust, so it returns
+  `Sdm845UfsBadDescriptor` instead of handing a half-filled buffer to the caller.
+- **The query function lives at UPIU byte 5, not byte 4.** Byte 4 is
+  `command_set_type:4 | iid:4`; the READ request is
+  `upiu[SDM845_UFS_UPIU_FUNC_OFFSET] = UPIU_QUERY_FUNC_STANDARD_READ_REQUEST`. And the
+  query structure itself starts at byte 12 — the last 20 bytes of the 32-byte
+  request — which is why `UPIU_QUERY_OFFSET + QUERY_OSF_SIZE == 32` is one of the
+  test's geometry pins.
+
+The NOP OUT's control byte also changed in this round, from `0x11` to `0x10`: bit 0
+is the interrupt bit, and this module polls. Leaving it set would have asked for an
+interrupt handler the payload does not install, and the test would still have passed
+because the fake completes the slot on the trigger regardless.
+
+`python scripts/check-ufs-host.py` exits 0 with `ok: package/Sdm845Ufs.h's 108
 register, bit, opcode, geometry and timing constants are the driver's, the module
 derives the slot count as (CAP & 0x1f) + 1, HCE is written only by
 Sdm845UfsStartController (1000 us settle, fifty reads, ten reads to stop), link
 startup is one unargumented UIC command retried 3 times with a fresh HCE and one
-UECPA read, and the NOP OUT rings 1 << slot with a 0x11 control byte and the
+UECPA read, and the NOP OUT rings 1 << slot with a 0x10 control byte and the
 128/256 dword response and PRDT offsets, while one READ(10) rings with a 0x14
 control byte, a big-endian UPIU and a PRDT whose byte count is the transfer length
-minus one`. Thirty-nine mutations under
+minus one, and one QUERY READ_DESC takes the device descriptor out of the response
+UPIU's own data segment`. Fifty-two mutations under
 `work/tmp/ufs_host_negatives.py` exit 1: a register one word down, the completion
 bit named as the transfer's, a ready mask that forgets the task-manager list, a
 fatal mask that swallows the completion bit, a fatal mask without the device
@@ -1338,7 +1374,13 @@ host to device, a read that accepts a zero-sector transfer, a read with no secto
 ceiling, a read that never checks the address alignment, a read that ignores the
 residual, a read that calls a short transfer a success, a read that builds its
 UPIU with the NOP builder, the test that stops pinning the PRDT byte count, the
-test that stops pinning the read's control byte, the interrupt moved one line, the
+test that stops pinning the read's control byte, a query UPIU without the query
+transaction code, a query that sends the write function, a query that asks for an
+attribute instead of a descriptor, a length field written little endian, a descriptor
+copied out of the request descriptor, a segment length with no lower bound, an answer
+opcode nobody checks, a bLength nobody compares, a disagreement reported as success,
+a descriptor type nobody checks, a manufacturer id read from the wrong field, a query
+descriptor that claims a data segment, the interrupt moved one line, the
 controller's own SMMU stream removed, and a source the board archive forgets.
 
 What the module still cannot do, on purpose or for want of a measurement: it

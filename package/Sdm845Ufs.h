@@ -182,12 +182,43 @@
 /* Data direction (bits 1..2 of the same byte, ufshci.h's enum utp_data_direction). */
 #define SDM845_UFS_DIR_NONE 0x0u
 #define SDM845_UFS_DIR_DEVICE_TO_HOST 0x2u
-/* interrupt:1 | direction:2 | reserved:1 | type:4 -- the driver's DMA_FROM_DEVICE
- * command with interrupts left to the caller's poll. */
-#define SDM845_UFS_UTRD_CONTROL_READ 0x14u
+/* interrupt:1 | direction:2 | reserved:1 | type:4, the little-endian order of
+ * request_desc_header's bitfields.  This module polls, so the interrupt bit is
+ * zero in every descriptor it builds; a NOP carries no data either way. */
+#define SDM845_UFS_UTRD_CONTROL_NOP 0x10u
+/* interrupt:1 | direction:2 | reserved:1 | type:4 -- a DMA_FROM_DEVICE command
+ * with interrupts left to the caller's poll. */
+#define SDM845_UFS_UTRD_CONTROL_READ ((SDM845_UFS_DIR_DEVICE_TO_HOST << 1) | \
+                                      (SDM845_UFS_CMD_TYPE_UFS << 4))
 /* OCS values (ufshci.h enum utp_ocs). */
 #define SDM845_UFS_OCS_SUCCESS 0x0u
 #define SDM845_UFS_OCS_INVALID_COMMAND_STATUS 0x0Fu
+/* Query requests (ufs.h enums upiu_transaction / query_opcode / desc_idn /
+ * upiu_query_function).  The query structure sits at offset 12 of the UPIU --
+ * GENERAL_UPIU_REQUEST_SIZE (32) minus QUERY_OSF_SIZE (20) -- and travels with
+ * the request UPIU itself; only a WRITE_DESC puts bytes in the header's data
+ * segment length. */
+#define SDM845_UFS_UPIU_TRANSACTION_QUERY_REQ 0x16u
+#define SDM845_UFS_UPIU_TRANSACTION_QUERY_RSP 0x36u
+#define SDM845_UFS_UPIU_FUNC_OFFSET 5u
+#define SDM845_UFS_UPIU_QUERY_FUNC_READ 0x01u
+#define SDM845_UFS_UPIU_QUERY_OFFSET 12u
+#define SDM845_UFS_QUERY_OSF_SIZE 20u
+#define SDM845_UFS_QUERY_OPCODE_READ_DESC 0x01u
+#define SDM845_UFS_QUERY_IDN_DEVICE 0x00u
+#define SDM845_UFS_QUERY_LENGTH_OFFSET 6u /* be16, inside the query structure */
+#define SDM845_UFS_QUERY_DESC_MAX_SIZE 255u
+#define SDM845_UFS_QUERY_DESC_MIN_SIZE 2u
+/* The descriptor is answered in the response UPIU's own data segment, which
+ * starts a GENERAL_UPIU_REQUEST_SIZE (32) past the response UPIU's address. */
+#define SDM845_UFS_QUERY_RESPONSE_OFFSET 32u
+/* Device descriptor fields (ufs.h enum device_desc_param), big endian. */
+#define SDM845_UFS_DESC_LENGTH_OFFSET 0x0u
+#define SDM845_UFS_DESC_TYPE_OFFSET 0x01u
+#define SDM845_UFS_DEVICE_DESC_TYPE 0x01u
+#define SDM845_UFS_DEVICE_DESC_NUM_LU 0x06u
+#define SDM845_UFS_DEVICE_DESC_SPEC_VER 0x10u
+#define SDM845_UFS_DEVICE_DESC_MANF_ID 0x18u
 
 typedef enum {
     Sdm845UfsSuccess = 0,
@@ -199,6 +230,7 @@ typedef enum {
     Sdm845UfsBadResponse,
     Sdm845UfsShortTransfer, /* OCS and the response code were clean, residual was not */
     Sdm845UfsNoDevice, /* link startup completed but HCS says no device answered */
+    Sdm845UfsBadDescriptor, /* the query answer's own length or type disagreed */
     Sdm845UfsStatusCount
 } Sdm845UfsStatus;
 
@@ -235,6 +267,9 @@ typedef struct {
     uint32_t lba;       /* the LBA the last read asked for */
     uint32_t sectors;   /* the sector count the last read asked for */
     uint32_t residual;  /* the response UPIU's residual transfer count, in bytes */
+    uint32_t descriptor_length; /* the query answer's bLength */
+    uint32_t manufacturer_id; /* the device descriptor's wManufacturerID, be16 */
+    uint32_t spec_version; /* the device descriptor's bSpecVersion, be16 */
 } Sdm845UfsResult;
 
 /* Fill a default configuration for the board's controller window. */
@@ -295,6 +330,25 @@ void Sdm845UfsReadUpiu(uint8_t upiu[SDM845_UFS_UPIU_REQUEST_SIZE], uint32_t task
 /* Fill a 32-byte request UPIU with a NOP OUT carrying this task tag.  Exposed
  * because the test pins its bytes and a later submit path will reuse it. */
 void Sdm845UfsNopUpiu(uint8_t upiu[SDM845_UFS_UPIU_REQUEST_SIZE], uint32_t task_tag);
+
+/* Fill a 32-byte request UPIU with a QUERY request carrying a READ_DESC opcode
+ * for this idn/index/selector and the length the caller wants back.  The
+ * request's header data segment length stays zero: only WRITE_DESC uses it, and
+ * the descriptor comes back in the response UPIU's own data segment. */
+void Sdm845UfsQueryUpiu(uint8_t upiu[SDM845_UFS_UPIU_REQUEST_SIZE], uint32_t task_tag,
+                        uint32_t idn, uint32_t index, uint32_t selector, uint32_t length);
+
+/* One QUERY READ_DESC: submit the query UPIU on the module's slot, then read the
+ * descriptor out of the response UPIU's data segment.  The response must be
+ * QUERY_RSP with code 0 and status 0, its query opcode must be READ_DESC, the
+ * segment length must be between 2 and 255 and fit the caller's buffer, and the
+ * descriptor's own bLength must equal that segment length.  For the device
+ * descriptor (idn 0) the manufacturer id and the specification version are
+ * reported in the result, both big endian as the driver reads them. */
+Sdm845UfsStatus Sdm845UfsReadDescriptor(const Sdm845UfsConfig *config, uint32_t idn,
+                                        uint32_t index, uint32_t selector, uint8_t *data,
+                                        uint32_t capacity, uint32_t *length,
+                                        Sdm845UfsResult *result);
 
 const char *Sdm845UfsStatusName(Sdm845UfsStatus status);
 

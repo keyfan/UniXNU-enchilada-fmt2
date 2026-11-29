@@ -66,6 +66,10 @@ typedef struct {
     uint32_t response_status;
     uint32_t ocs;
     uint32_t residual;
+    uint32_t query_answer_opcode;
+    uint32_t query_length;
+    uint8_t query_desc[64];
+    uint32_t query_requests;
     uint32_t hce;
     uint32_t link_failures;
     uint32_t phy_error_reads;
@@ -89,6 +93,7 @@ static void fake_reset(Fake *fake)
     fake->hcs = SDM845_UFS_HCS_DEVICE_PRESENT | SDM845_UFS_HCS_READY_MASK;
     fake->ocs = SDM845_UFS_OCS_SUCCESS;
     fake->response_transaction = SDM845_UFS_UPIU_TRANSACTION_NOP_IN;
+    fake->query_answer_opcode = SDM845_UFS_QUERY_OPCODE_READ_DESC;
 }
 
 static void push_write(Fake *fake, uint32_t offset, uint32_t value)
@@ -221,6 +226,25 @@ static void fill_read_data(Fake *fake, uint32_t slot, const uint8_t *utrd)
     }
 }
 
+static void fill_query_response(Fake *fake, uint32_t slot)
+{
+    uint8_t *ucd = (uint8_t *)&fake->ucd[slot * (SDM845_UFS_UCD_SIZE / 4u)];
+    uint8_t *response = ucd + SDM845_UFS_UCD_RESPONSE_OFFSET;
+    uint32_t offset;
+
+    /* The answer's transaction code is QUERY_RSP unless the test asked for
+     * something else by setting the transaction itself. */
+    if (fake->response_transaction == SDM845_UFS_UPIU_TRANSACTION_NOP_IN) {
+        response[0] = SDM845_UFS_UPIU_TRANSACTION_QUERY_RSP;
+    }
+    response[SDM845_UFS_UPIU_QUERY_OFFSET] = (uint8_t)fake->query_answer_opcode;
+    response[10] = (uint8_t)((fake->query_length >> 8) & 0xFFu);
+    response[11] = (uint8_t)(fake->query_length & 0xFFu);
+    for (offset = 0; offset < fake->query_length && offset < sizeof(fake->query_desc); offset++) {
+        response[SDM845_UFS_QUERY_RESPONSE_OFFSET + offset] = fake->query_desc[offset];
+    }
+}
+
 static void complete_nop(Fake *fake, uint32_t doorbell)
 {
     uint32_t slot = 0u;
@@ -230,17 +254,18 @@ static void complete_nop(Fake *fake, uint32_t doorbell)
     }
     {
         uint32_t *utrd = &fake->utrd[slot * (SDM845_UFS_UTRD_SIZE / 4u)];
-        uint8_t *response =
-            (uint8_t *)&fake->ucd[(slot * (SDM845_UFS_UCD_SIZE / 4u)) +
-                                  (SDM845_UFS_UCD_RESPONSE_OFFSET / 4u)];
+        uint8_t *ucd = (uint8_t *)&fake->ucd[slot * (SDM845_UFS_UCD_SIZE / 4u)];
+        uint8_t *response = ucd + SDM845_UFS_UCD_RESPONSE_OFFSET;
 
         ((uint8_t *)utrd)[SDM845_UFS_UTRD_OCS] = (uint8_t)(fake->ocs & 0x0Fu);
         response[0] = (uint8_t)fake->response_transaction;
         response[6] = (uint8_t)fake->response_code;
         response[7] = (uint8_t)fake->response_status;
         fake->is |= SDM845_UFS_IS_UTP_TRANSFER_COMPLETE;
-        if (((((const uint8_t *)utrd)[SDM845_UFS_UTRD_CONTROL] >> 1) & 0x3u) ==
-            SDM845_UFS_DIR_DEVICE_TO_HOST) {
+        if (ucd[0] == SDM845_UFS_UPIU_TRANSACTION_QUERY_REQ) {
+            fill_query_response(fake, slot);
+        } else if (((((const uint8_t *)utrd)[SDM845_UFS_UTRD_CONTROL] >> 1) & 0x3u) ==
+                   SDM845_UFS_DIR_DEVICE_TO_HOST) {
             fill_read_data(fake, slot, (const uint8_t *)utrd);
         }
     }
@@ -738,7 +763,7 @@ static void case_nop_out(Fake *fake)
     CHECK_EQ(result.writes, 2u); /* doorbell and the interrupt clear */
     CHECK_EQ(fake->uic_commands, 0u);
     memcpy(utrd, fake->utrd, SDM845_UFS_UTRD_SIZE);
-    CHECK_EQ(utrd[SDM845_UFS_UTRD_CONTROL], 0x11u);
+    CHECK_EQ(utrd[SDM845_UFS_UTRD_CONTROL], 0x10u);
     CHECK_EQ(utrd[SDM845_UFS_UTRD_OCS], SDM845_UFS_OCS_SUCCESS);
     CHECK_EQ(utrd[SDM845_UFS_UTRD_DESC_BASE], UCD_BASE & 0xFFu);
     CHECK_EQ(utrd[SDM845_UFS_UTRD_RESPONSE_LENGTH] | (utrd[SDM845_UFS_UTRD_RESPONSE_LENGTH + 1] << 8),
@@ -1020,6 +1045,167 @@ static void case_read_refusals(Fake *fake)
     CHECK_EQ(fake->doorbell, 0u);
 }
 
+static void query_device_descriptor(Fake *fake)
+{
+    memset(fake->query_desc, 0, sizeof(fake->query_desc));
+    fake->query_length = 0x40u;
+    fake->query_desc[SDM845_UFS_DESC_LENGTH_OFFSET] = 0x40u;
+    fake->query_desc[SDM845_UFS_DESC_TYPE_OFFSET] = SDM845_UFS_DEVICE_DESC_TYPE;
+    fake->query_desc[SDM845_UFS_DEVICE_DESC_NUM_LU] = 0x06u;
+    fake->query_desc[SDM845_UFS_DEVICE_DESC_SPEC_VER] = 0x03u;
+    fake->query_desc[SDM845_UFS_DEVICE_DESC_SPEC_VER + 1u] = 0x00u;
+    fake->query_desc[SDM845_UFS_DEVICE_DESC_MANF_ID] = 0x01u;
+    fake->query_desc[SDM845_UFS_DEVICE_DESC_MANF_ID + 1u] = 0xADu;
+}
+
+static void case_query_geometry(Fake *fake)
+{
+    uint8_t upiu[SDM845_UFS_UPIU_REQUEST_SIZE];
+
+    printf("query geometry\n");
+    fake_reset(fake);
+    Sdm845UfsQueryUpiu(upiu, 3u, SDM845_UFS_QUERY_IDN_DEVICE, 0u, 0u, 0x40u);
+    CHECK_EQ(upiu[0], SDM845_UFS_UPIU_TRANSACTION_QUERY_REQ);
+    CHECK_EQ(upiu[1], 0u); /* no data segment in the request */
+    CHECK_EQ(upiu[3], 3u);
+    CHECK_EQ(upiu[SDM845_UFS_UPIU_FUNC_OFFSET], SDM845_UFS_UPIU_QUERY_FUNC_READ);
+    CHECK_EQ(upiu[SDM845_UFS_UPIU_QUERY_OFFSET], SDM845_UFS_QUERY_OPCODE_READ_DESC);
+    CHECK_EQ(upiu[SDM845_UFS_UPIU_QUERY_OFFSET + 1u], SDM845_UFS_QUERY_IDN_DEVICE);
+    CHECK_EQ(upiu[SDM845_UFS_UPIU_QUERY_OFFSET + 2u], 0u);
+    CHECK_EQ(upiu[SDM845_UFS_UPIU_QUERY_OFFSET + 3u], 0u);
+    CHECK_EQ(upiu[SDM845_UFS_UPIU_QUERY_OFFSET + SDM845_UFS_QUERY_LENGTH_OFFSET], 0u);
+    CHECK_EQ(upiu[SDM845_UFS_UPIU_QUERY_OFFSET + SDM845_UFS_QUERY_LENGTH_OFFSET + 1u], 0x40u);
+    CHECK_EQ(SDM845_UFS_UPIU_QUERY_OFFSET + SDM845_UFS_QUERY_OSF_SIZE,
+             SDM845_UFS_UPIU_REQUEST_SIZE);
+    CHECK_EQ(SDM845_UFS_QUERY_RESPONSE_OFFSET, SDM845_UFS_UPIU_REQUEST_SIZE);
+}
+
+static void case_read_descriptor(Fake *fake)
+{
+    uint8_t data[64];
+    Sdm845UfsConfig config;
+    Sdm845UfsResult result;
+    uint32_t length = 0u;
+    uint8_t *ucd = NULL;
+    uint32_t *utrd = NULL;
+
+    printf("device descriptor\n");
+    fake_reset(fake);
+    query_device_descriptor(fake);
+    config = make_config(fake);
+    memset(data, 0, sizeof(data));
+    memset(&result, 0, sizeof(result));
+    CHECK_EQ(Sdm845UfsReadDescriptor(&config, SDM845_UFS_QUERY_IDN_DEVICE, 0u, 0u, data,
+                                     sizeof(data), &length, &result),
+             Sdm845UfsSuccess);
+    CHECK_EQ(length, 0x40u);
+    CHECK_EQ(result.descriptor_length, 0x40u);
+    CHECK_EQ(result.manufacturer_id, 0x01ADu);
+    CHECK_EQ(result.spec_version, 0x0300u);
+    CHECK_EQ(result.transaction, SDM845_UFS_UPIU_TRANSACTION_QUERY_RSP);
+    CHECK_EQ(result.ocs, SDM845_UFS_OCS_SUCCESS);
+    CHECK_EQ(data[SDM845_UFS_DEVICE_DESC_NUM_LU], 0x06u);
+    CHECK_EQ(fake->write_values[0], 1u); /* the doorbell, cleared once it completed */
+    CHECK_EQ(fake->write_count, 2u); /* the doorbell and the interrupt clear */
+    /* The request the module left in the command descriptor, and the UTRD. */
+    ucd = (uint8_t *)&fake->ucd[0];
+    CHECK_EQ(ucd[0], SDM845_UFS_UPIU_TRANSACTION_QUERY_REQ);
+    CHECK_EQ(ucd[SDM845_UFS_UPIU_QUERY_OFFSET], SDM845_UFS_QUERY_OPCODE_READ_DESC);
+    CHECK_EQ(ucd[SDM845_UFS_UPIU_QUERY_OFFSET + 1u], SDM845_UFS_QUERY_IDN_DEVICE);
+    CHECK_EQ(ucd[SDM845_UFS_UPIU_QUERY_OFFSET + SDM845_UFS_QUERY_LENGTH_OFFSET], 0u);
+    CHECK_EQ(ucd[SDM845_UFS_UPIU_QUERY_OFFSET + SDM845_UFS_QUERY_LENGTH_OFFSET + 1u], 0x40u);
+    utrd = &fake->utrd[0];
+    CHECK_EQ(((uint8_t *)utrd)[SDM845_UFS_UTRD_CONTROL], SDM845_UFS_UTRD_CONTROL_NOP);
+    CHECK_EQ(((uint8_t *)utrd)[SDM845_UFS_UTRD_PRDT_LENGTH], 0u);
+    CHECK_EQ(((uint8_t *)utrd)[SDM845_UFS_UTRD_PRDT_LENGTH + 1u], 0u);
+}
+
+static void case_read_descriptor_failures(Fake *fake)
+{
+    uint8_t data[64];
+    Sdm845UfsConfig config;
+    Sdm845UfsResult result;
+    uint32_t length = 0u;
+
+    printf("descriptor refusals\n");
+    fake_reset(fake);
+    query_device_descriptor(fake);
+    config = make_config(fake);
+
+    /* A segment length that does not fit the caller's buffer: the module
+     * refuses before it rings, so the request never leaves the host. */
+    memset(&result, 0, sizeof(result));
+    CHECK_EQ(Sdm845UfsReadDescriptor(&config, SDM845_UFS_QUERY_IDN_DEVICE, 0u, 0u, data, 4u,
+                                     &length, &result),
+             Sdm845UfsArgument);
+    CHECK_EQ(length, 0u);
+
+    /* bLength disagreeing with the segment's own length. */
+    fake_reset(fake);
+    query_device_descriptor(fake);
+    fake->query_desc[SDM845_UFS_DESC_LENGTH_OFFSET] = 0x3Fu;
+    config = make_config(fake);
+    data[0] = 0u;
+    CHECK_EQ(Sdm845UfsReadDescriptor(&config, SDM845_UFS_QUERY_IDN_DEVICE, 0u, 0u, data, 0x40u,
+                                     &length, &result),
+             Sdm845UfsBadDescriptor);
+
+    /* The wrong descriptor type for idn 0. */
+    fake_reset(fake);
+    query_device_descriptor(fake);
+    fake->query_desc[SDM845_UFS_DESC_TYPE_OFFSET] = 0x02u;
+    config = make_config(fake);
+    CHECK_EQ(Sdm845UfsReadDescriptor(&config, SDM845_UFS_QUERY_IDN_DEVICE, 0u, 0u, data, 0x40u,
+                                     &length, &result),
+             Sdm845UfsBadDescriptor);
+
+    /* An answer whose opcode is not the read we asked for. */
+    fake_reset(fake);
+    query_device_descriptor(fake);
+    fake->query_answer_opcode = 0x02u;
+    config = make_config(fake);
+    CHECK_EQ(Sdm845UfsReadDescriptor(&config, SDM845_UFS_QUERY_IDN_DEVICE, 0u, 0u, data, 0x40u,
+                                     &length, &result),
+             Sdm845UfsBadResponse);
+
+    /* A segment length of one byte, below the descriptor header. */
+    fake_reset(fake);
+    query_device_descriptor(fake);
+    fake->query_length = 1u;
+    config = make_config(fake);
+    CHECK_EQ(Sdm845UfsReadDescriptor(&config, SDM845_UFS_QUERY_IDN_DEVICE, 0u, 0u, data, 0x40u,
+                                     &length, &result),
+             Sdm845UfsBadResponse);
+
+    /* An OCS that is not success. */
+    fake_reset(fake);
+    query_device_descriptor(fake);
+    fake->ocs = 5u;
+    config = make_config(fake);
+    CHECK_EQ(Sdm845UfsReadDescriptor(&config, SDM845_UFS_QUERY_IDN_DEVICE, 0u, 0u, data, 0x40u,
+                                     &length, &result),
+             Sdm845UfsTransferFailed);
+
+    /* Argument refusals that must not touch the controller. */
+    fake_reset(fake);
+    query_device_descriptor(fake);
+    config = make_config(fake);
+    fake->write_count = 0u;
+    fake->doorbell = 0u;
+    CHECK_EQ(Sdm845UfsReadDescriptor(&config, 0x100u, 0u, 0u, data, 0x40u, &length, &result),
+             Sdm845UfsArgument);
+    CHECK_EQ(Sdm845UfsReadDescriptor(&config, 0u, 0u, 0u, NULL, 0x40u, &length, &result),
+             Sdm845UfsArgument);
+    CHECK_EQ(Sdm845UfsReadDescriptor(&config, 0u, 0u, 0u, data, 0x40u, NULL, &result),
+             Sdm845UfsArgument);
+    CHECK_EQ(Sdm845UfsReadDescriptor(&config, 0u, 0u, 0u, data, 1u, &length, &result),
+             Sdm845UfsArgument);
+    CHECK_EQ(Sdm845UfsReadDescriptor(&config, 0u, 0u, 0u, data, 0x40u, &length, NULL),
+             Sdm845UfsArgument);
+    CHECK_EQ(fake->write_count, 0u);
+    CHECK_EQ(fake->doorbell, 0u);
+}
+
 static void case_names(Fake *fake)
 {
     (void)fake;
@@ -1033,7 +1219,8 @@ static void case_names(Fake *fake)
     CHECK_EQ(strcmp(Sdm845UfsStatusName(Sdm845UfsArgument), "argument"), 0);
     CHECK_EQ(strcmp(Sdm845UfsStatusName(Sdm845UfsNoDevice), "no-device"), 0);
     CHECK_EQ(strcmp(Sdm845UfsStatusName(Sdm845UfsShortTransfer), "short-transfer"), 0);
-    CHECK_EQ(Sdm845UfsStatusCount, 9);
+    CHECK_EQ(strcmp(Sdm845UfsStatusName(Sdm845UfsBadDescriptor), "bad-descriptor"), 0);
+    CHECK_EQ(Sdm845UfsStatusCount, 10);
 }
 
 int main(void)
@@ -1064,6 +1251,9 @@ int main(void)
     case_read_transfer(&fake);
     case_read_short_and_failures(&fake);
     case_read_refusals(&fake);
+    case_query_geometry(&fake);
+    case_read_descriptor(&fake);
+    case_read_descriptor_failures(&fake);
     case_refusals(&fake);
     case_names(&fake);
 
@@ -1072,6 +1262,7 @@ int main(void)
         return 1;
     }
     printf("sdm845-ufs: the doorbell sequence, the UIC handshake, the NOP OUT, one READ(10) with "
-           "a zero-based PRDT and every refusal path around them passed\n");
+           "a zero-based PRDT, one QUERY READ_DESC for the device descriptor and every refusal "
+           "path around them passed\n");
     return 0;
 }

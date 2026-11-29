@@ -511,7 +511,7 @@ Sdm845UfsStatus Sdm845UfsNopOut(const Sdm845UfsConfig *config, Sdm845UfsResult *
     }
     /* UTRD header: interrupt = 1, data direction = none, command type = UFS
      * storage (0x1 for UFSHCI 1.1 and later, which is what this controller is). */
-    utrd[SDM845_UFS_UTRD_CONTROL] = (uint8_t)(0x1u | ((SDM845_UFS_CMD_TYPE_UFS & 0xFu) << 4));
+    utrd[SDM845_UFS_UTRD_CONTROL] = (uint8_t)SDM845_UFS_UTRD_CONTROL_NOP;
     utrd[SDM845_UFS_UTRD_OCS] = SDM845_UFS_OCS_INVALID_COMMAND_STATUS;
     put64(utrd, SDM845_UFS_UTRD_DESC_BASE, ucd, 0u);
     put16(utrd, SDM845_UFS_UTRD_RESPONSE_LENGTH, (uint16_t)(SDM845_UFS_UCD_RESPONSE_OFFSET >> 2));
@@ -657,6 +657,144 @@ Sdm845UfsStatus Sdm845UfsRead(const Sdm845UfsConfig *config, uint32_t lba, uint3
     return Sdm845UfsSuccess;
 }
 
+void Sdm845UfsQueryUpiu(uint8_t upiu[SDM845_UFS_UPIU_REQUEST_SIZE], uint32_t task_tag,
+                        uint32_t idn, uint32_t index, uint32_t selector, uint32_t length)
+{
+    uint32_t slot;
+
+    for (slot = 0; slot < SDM845_UFS_UPIU_REQUEST_SIZE; slot++) {
+        upiu[slot] = 0u;
+    }
+    upiu[0] = (uint8_t)SDM845_UFS_UPIU_TRANSACTION_QUERY_REQ;
+    upiu[1] = 0u; /* the descriptor rides in the response, not in a data segment */
+    upiu[2] = 0u; /* LUN 0: query requests are device-wide */
+    upiu[3] = (uint8_t)task_tag;
+    upiu[4] = 0u; /* command set type and initiator id */
+    upiu[SDM845_UFS_UPIU_FUNC_OFFSET] = (uint8_t)SDM845_UFS_UPIU_QUERY_FUNC_READ;
+    /* Header data_segment_length stays zero, as ufshcd_prepare_utp_query_req_upiu()
+     * writes it for everything but WRITE_DESC. */
+    upiu[SDM845_UFS_UPIU_QUERY_OFFSET] = (uint8_t)SDM845_UFS_QUERY_OPCODE_READ_DESC;
+    upiu[SDM845_UFS_UPIU_QUERY_OFFSET + 1u] = (uint8_t)(idn & 0xFFu);
+    upiu[SDM845_UFS_UPIU_QUERY_OFFSET + 2u] = (uint8_t)(index & 0xFFu);
+    upiu[SDM845_UFS_UPIU_QUERY_OFFSET + 3u] = (uint8_t)(selector & 0xFFu);
+    put16_be(upiu, SDM845_UFS_UPIU_QUERY_OFFSET + SDM845_UFS_QUERY_LENGTH_OFFSET,
+             (uint16_t)(length & 0xFFFFu));
+}
+
+Sdm845UfsStatus Sdm845UfsReadDescriptor(const Sdm845UfsConfig *config, uint32_t idn,
+                                        uint32_t index, uint32_t selector, uint8_t *data,
+                                        uint32_t capacity, uint32_t *length,
+                                        Sdm845UfsResult *result)
+{
+    uint8_t utrd[SDM845_UFS_UTRD_SIZE];
+    uint8_t query[SDM845_UFS_UPIU_REQUEST_SIZE];
+    uint8_t response[SDM845_UFS_QUERY_RESPONSE_OFFSET + SDM845_UFS_QUERY_DESC_MAX_SIZE];
+    uint32_t ucd = 0;
+    uint32_t utrd_address = 0;
+    uint32_t offset;
+    uint32_t segment;
+    uint32_t wanted;
+    Sdm845UfsStatus status;
+
+    if (result == NULL || !config_usable(config) || data == NULL || length == NULL) {
+        return Sdm845UfsArgument;
+    }
+    result->ocs = SDM845_UFS_OCS_INVALID_COMMAND_STATUS;
+    result->transaction = 0u;
+    result->descriptor_length = 0u;
+    result->manufacturer_id = 0u;
+    result->spec_version = 0u;
+    *length = 0u;
+
+    if (idn > 0xFFu || index > 0xFFu || selector > 0xFFu) {
+        return Sdm845UfsArgument;
+    }
+    if (capacity < SDM845_UFS_QUERY_DESC_MIN_SIZE) {
+        return Sdm845UfsArgument;
+    }
+    wanted = capacity < SDM845_UFS_QUERY_DESC_MAX_SIZE ? capacity : SDM845_UFS_QUERY_DESC_MAX_SIZE;
+
+    ucd = config->ucd_base + config->slot * SDM845_UFS_UCD_SIZE;
+    utrd_address = config->utrd_base + config->slot * SDM845_UFS_UTRD_SIZE;
+
+    Sdm845UfsQueryUpiu(query, config->slot, idn, index, selector, wanted);
+    if (config->io.write_bytes(config->io.cookie, ucd, query, SDM845_UFS_UPIU_REQUEST_SIZE) != 0) {
+        return Sdm845UfsArgument;
+    }
+    for (offset = 0; offset < SDM845_UFS_QUERY_RESPONSE_OFFSET; offset++) {
+        response[offset] = 0u; /* the response UPIU, not the descriptor */
+    }
+    if (config->io.write_bytes(config->io.cookie, ucd + SDM845_UFS_UCD_RESPONSE_OFFSET, response,
+                               SDM845_UFS_QUERY_RESPONSE_OFFSET) != 0) {
+        return Sdm845UfsArgument;
+    }
+
+    for (offset = 0; offset < SDM845_UFS_UTRD_SIZE; offset++) {
+        utrd[offset] = 0u;
+    }
+    utrd[SDM845_UFS_UTRD_CONTROL] = (uint8_t)SDM845_UFS_UTRD_CONTROL_NOP;
+    utrd[SDM845_UFS_UTRD_OCS] = SDM845_UFS_OCS_INVALID_COMMAND_STATUS;
+    put64(utrd, SDM845_UFS_UTRD_DESC_BASE, ucd, 0u);
+    put16(utrd, SDM845_UFS_UTRD_RESPONSE_LENGTH, (uint16_t)SDM845_UFS_RESPONSE_LENGTH_DWORDS);
+    put16(utrd, SDM845_UFS_UTRD_RESPONSE_OFFSET, (uint16_t)SDM845_UFS_RESPONSE_OFFSET_DWORDS);
+    put16(utrd, SDM845_UFS_UTRD_PRDT_LENGTH, 0u);
+    put16(utrd, SDM845_UFS_UTRD_PRDT_OFFSET, (uint16_t)SDM845_UFS_PRDT_OFFSET_DWORDS);
+
+    if (config->io.write_bytes(config->io.cookie, utrd_address, utrd, SDM845_UFS_UTRD_SIZE) != 0) {
+        return Sdm845UfsArgument;
+    }
+    status = ring_and_wait(config, result);
+    if (status != Sdm845UfsSuccess) {
+        return status;
+    }
+    if (config->io.read_bytes(config->io.cookie, utrd_address, utrd, SDM845_UFS_UTRD_SIZE) != 0) {
+        return Sdm845UfsArgument;
+    }
+    result->ocs = utrd[SDM845_UFS_UTRD_OCS] & 0x0Fu;
+    if (result->ocs != SDM845_UFS_OCS_SUCCESS) {
+        return Sdm845UfsTransferFailed;
+    }
+    if (config->io.read_bytes(config->io.cookie, ucd + SDM845_UFS_UCD_RESPONSE_OFFSET, response,
+                              SDM845_UFS_QUERY_RESPONSE_OFFSET + wanted) != 0) {
+        return Sdm845UfsArgument;
+    }
+    result->transaction = response[0];
+    if (response[0] != SDM845_UFS_UPIU_TRANSACTION_QUERY_RSP || response[6] != 0u ||
+        response[7] != 0u) {
+        return Sdm845UfsBadResponse;
+    }
+    if (response[SDM845_UFS_UPIU_QUERY_OFFSET] != SDM845_UFS_QUERY_OPCODE_READ_DESC) {
+        return Sdm845UfsBadResponse; /* the opcode a copy would believe */
+    }
+    segment = ((uint32_t)response[10] << 8) | (uint32_t)response[11];
+    if (segment < SDM845_UFS_QUERY_DESC_MIN_SIZE || segment > SDM845_UFS_QUERY_DESC_MAX_SIZE) {
+        return Sdm845UfsBadResponse;
+    }
+    if (segment > wanted) {
+        return Sdm845UfsArgument; /* the caller's buffer is smaller than the answer */
+    }
+    for (offset = 0; offset < segment; offset++) {
+        data[offset] = response[SDM845_UFS_QUERY_RESPONSE_OFFSET + offset];
+    }
+    result->descriptor_length = data[SDM845_UFS_DESC_LENGTH_OFFSET];
+    if (result->descriptor_length != segment) {
+        return Sdm845UfsBadDescriptor; /* bLength is the segment's own claim */
+    }
+    if (idn == SDM845_UFS_QUERY_IDN_DEVICE) {
+        if ((data[SDM845_UFS_DESC_TYPE_OFFSET] & 0xFFu) != SDM845_UFS_DEVICE_DESC_TYPE) {
+            return Sdm845UfsBadDescriptor;
+        }
+        result->manufacturer_id =
+            ((uint32_t)data[SDM845_UFS_DEVICE_DESC_MANF_ID] << 8) |
+            (uint32_t)data[SDM845_UFS_DEVICE_DESC_MANF_ID + 1u];
+        result->spec_version =
+            ((uint32_t)data[SDM845_UFS_DEVICE_DESC_SPEC_VER] << 8) |
+            (uint32_t)data[SDM845_UFS_DEVICE_DESC_SPEC_VER + 1u];
+    }
+    *length = segment;
+    return Sdm845UfsSuccess;
+}
+
 const char *Sdm845UfsStatusName(Sdm845UfsStatus status)
 {
     switch (status) {
@@ -678,6 +816,8 @@ const char *Sdm845UfsStatusName(Sdm845UfsStatus status)
         return "short-transfer";
     case Sdm845UfsNoDevice:
         return "no-device";
+    case Sdm845UfsBadDescriptor:
+        return "bad-descriptor";
     case Sdm845UfsStatusCount:
     default:
         return "unknown";
