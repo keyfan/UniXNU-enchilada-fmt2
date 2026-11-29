@@ -80,8 +80,9 @@ images until this path resolves and builds.
    all copied from the live FDT/DTBO nodes. The four PM8998 LDOs the draft's
    nodes use are described as a per-PMIC container on `&rsc` — see "PM8998
    rails". Still missing: the UFS LUN table (absent from all 24 overlay
-   entries) and the PMI8998 `lab`/`ibb` rails the panel would need if its supply
-   table ever switched to `dsi_panel_pwr_supply`.
+   entries, and now refused by `scripts/check-ufs.py`) and the PMI8998
+   `lab`/`ibb` rails the panel would need if its supply table ever switched to
+   `dsi_panel_pwr_supply`.
 3. **Archive plan.** The draft `[kernel] archives` has 8 entries; the
    format 1 plan has 25 builders (storage bindings, boot progress, display,
    touch, CPU frequency, gauge, SMMU survey, …). `ARCHIVES.md` maps all 25 to
@@ -253,7 +254,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: thirty checks, `all-checks True`, and a fifteen-step
+Measured on this host: thirty-one checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ### Publish readiness is its own state
@@ -295,8 +296,9 @@ overlay; the two files are not committed, the extraction scripts stay in
 What the merged tree gives the board DTS: the touch controller
 (`/soc/i2c@a90000/synaptics-rmi-ts@20`, `"HWK,synaptics,s3320"`, IRQ on TLMM pin
 125, reset on pin 99, `vdd_2v8` from `pm8998_l28`, 1080x2160), the UFS host/PHY
-properties (`ufshc@1d84000` with SPI 109, two lanes, nine clocks; `ufsphy_mem@
-1d87000` with `qcom,ufs-phy-qmp-v3`) and — from the overlay — the display panel
+properties (`ufshc@1d84000` with `interrupts = <0x0 0x109 0x0>` — SPI 265 read as
+hex, two lanes, nine clocks; `ufsphy_mem@1d87000` with `qcom,ufs-phy-qmp-v3`) and
+— from the overlay — the display panel
 (`qcom,mdss_dsi_samsung_sofef00_m_cmd`: 1080x2280 at 60 Hz, DSI command mode,
 24 bpp, the 103-byte on-command and 18-byte off-command blobs, the 68x145 mm
 active area and the three DSI pins on GPIO 6/25/26). What it still does not
@@ -1063,6 +1065,65 @@ What is still missing is a *payload* that can read the region the bootloader
 advertises and then call `Sdm845CornerVoteRate()` from
 `Sdm845DisplayBringUp`. The chain is now one function call away instead of three
 modules apart.
+
+## The UFS block
+
+Storage is the next path after the GPU and the panel, and measuring it before
+writing a host driver found two gaps in the device tree that no earlier check
+could see, because nothing had compared the UFS nodes against the binding
+clock by clock and stream by stream.
+
+Three windows, all from the device's own FDT:
+
+| node | window | what the FDT also says |
+|---|---|---|
+| `ufshc: ufs@1d84000` | `0x1d84000+0x2500` | SPI `0x109` (= 265), 2 lanes, nine clocks, `resets = <&clock_gcc 0xe>`, `vdd-hba`/`vcc`/`vccq2`/`vddp-ref-clk` rails |
+| `ufsphy: phy@1d87000` | `0x1d87000+0xda8` | `reg-names = "phy_mem"`, `#phy-cells = <0>`, 2 lanes, three clocks, `vdda-phy`/`vdda-pll` rails |
+| `ufs_ice: ufsice@1d90000` | `0x1d90000+0x8000` | `qcom,instance-type = "ufs"`, `vdd-hba-supply` at the PHY GDSC, four clocks |
+
+**The controller had no SMMU stream.** Upstream `sdm845.dtsi:2587` gives it
+`iommus = <&apps_smmu 0x100 0xf>`. This tree had every other SMMU consumer —
+`mdss` at `0x880`/`0xc80`, `gmu` at 5, `gpu` at 0 — and not the controller
+itself, so the UFS DMA had no translation: a UTRL/UTRD pair the AP writes would
+reach the device with a physical address, and the controller's own reads would be
+rejected the moment the SMMU was programmed for another stream. `ufshc` now
+carries the stream and `scripts/check-ufs.py` pins index `0x100` and mask `0xf`.
+
+**The vendor's clock cells are vendor-indexed.** The overlay gives the
+controller `core_clk = <&gcc 0xb1>` — 177 — where
+`include/dt-bindings/clock/qcom,gcc-sdm845.h` calls `GCC_UFS_PHY_AXI_CLK` **130**,
+and its whole controller list reads 177/183/137/179/181 against upstream's
+130/2/129/139. The vendor numbers its own clock tree, so a cell can never be
+copied out of the overlay; only the *names* travel, and each name has to be
+translated by hand. That is why the ICE node carries no clocks at all: the
+vendor gives it `<&gcc 138 136 137 140>` (its `core_clk`/`bus_clk`/`iface_clk`/
+`ice_core_clk`), upstream has no ICE node to copy from, and guessing one id would
+bind a clock that does not exist. The node keeps its window and its GDSC
+(`power-domains = <&gcc 3>`, the `vdd-hba-supply` the vendor points at) and the
+comment says the clocks are deferred until a name translates cleanly.
+
+The nine controller clocks and the PHY's two (`ref` 128, `ref_aux` 134) were
+already right, which is worth recording: the earlier rounds had translated those
+by hand from the binding and the cells agree.
+
+`python scripts/check-ufs.py` exits 0 with `ok: the UFS controller
+(0x1d84000+0x2500, SPI 265, stream 0x100/0xf, BCR 14, UFS_PHY_GDSC 3) names the
+binding's nine clocks, the QMP PHY (0x1d87000+0xda8) takes its two gates and the
+controller's own reset, and the ICE window (0x1d90000+0x8000) is described once
+with no vendor-numbered cell and no LUN table`. Eighteen mutations under
+`work/tmp/ufs_negatives.py` exit 1: the window growing a second group, the window
+moving 4 KiB, the node name disagreeing with its window, the interrupt losing a
+line, the link narrowing to one lane, the stream disappearing again, the stream
+index moving, the mask narrowing, the block reset moving one id, the power domain
+moving, a controller clock id one off, a vendor-numbered cell pasted in, a clock
+name renamed, the PHY taking a cell it does not have, the PHY's reset naming a
+line the controller does not own, the ICE window gaining vendor clocks, the ICE
+window losing its power domain, and a `qcom,lun` table appearing out of nowhere.
+
+The LUN table stays missing on purpose: all 24 overlay entries were searched and
+none carries `qcom,lun` or a `ufs-device` node, so the storage layout lives in
+the vendor kernel, not in anything this board can read. When a payload needs a
+root filesystem it will have to be told the layout by other means.
 
 ## IOMMU cells
 
