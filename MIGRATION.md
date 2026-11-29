@@ -39,13 +39,17 @@ images until this path resolves and builds.
 ## Not done yet (blocking a build)
 
 1. **SDM845 SoC layer.** Upstream has no `UniXNU-sdm845-common`. The draft in
-   `../UniXNU-sdm845-common` is a skeleton: `soc.toml`, one config fragment,
-   a partial `dts/sdm845.dtsi`, an empty patch series. It must absorb the
-   format 1 `drivers/ArmCpu`, `drivers/ArmDTPlatform`, the full SDM845 MMIO
-   map and the SoC-owned XNU patches before `unixnu defconfig` resolves.
+   `../UniXNU-sdm845-common` now carries the CPU topology, PSCI, GICv3, timer,
+   TLMM, the GCC/RSC windows, UFS host and PHY, the apps and Adreno SMMUs, the
+   GPUCC power domains, and the GPU/GMU nodes with their upstream windows,
+   register names, interrupts and power/IOMMU references (`dts/sdm845.dtsi`).
+   Still missing: the clock and OPP phandles (the draft cannot include
+   `dt-bindings`, so the symbolic clock IDs are comments, and the board code
+   votes the clocks itself), the RPMh/PDC driver, and the SoC-owned XNU patches.
 2. **Board DTS.** Must be authored from the format 1 ADT facts
-   (`enchilada-facts/`, `scripts/make-enchilada-adt.py`). The reference DTS
-   does not describe this board's UFS LUNs, display, touch or GPU wiring.
+   (`enchilada-facts/`, `scripts/make-enchilada-adt.py`). The GPU wiring now
+   arrives from the SoC dtsi; the board file still describes only the reserved
+   memory carve-outs, so the UFS LUNs, display, touch and regulators are missing.
 3. **Archive plan.** The draft `[kernel] archives` has 7 entries; the
    format 1 plan has 25 builders (storage bindings, boot progress, display,
    touch, CPU frequency, gauge, SMMU survey, …). `ARCHIVES.md` maps all 25 to

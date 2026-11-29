@@ -11,8 +11,8 @@
  *
  * The include is resolved by dtc's -i search path: scripts/unixnu/devicetree.py
  * passes one -i per [device_tree] include_dirs entry, and board.toml declares
- * include_dirs = ["soc:dts"].  tools/dtslib.py mirrors that resolution so the
- * offline checks read exactly the file the compiler will.
+ * include_dirs = ["soc:dts"].  There is no offline mirror of that resolution,
+ * so the include graph can only be compiled on the Linux CI runner.
  */
 
 /include/ "sdm845.dtsi"
