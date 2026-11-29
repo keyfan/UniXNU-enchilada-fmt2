@@ -60,6 +60,40 @@ images until this path resolves and builds.
    Windows can only run `scripts/porting-record.py check`; the build must be
    verified on the Linux CI runner.
 
+## Measured: `unixnu status` on this draft
+
+`python unixnu status -D work/UniXNU-enchilada-fmt2` (UniXNU `0251c95b`,
+Python 3.11 on Windows) resolves `board.toml`, the profiles and the
+`feeds.toml` SoC pin far enough to reach component selection, then stops at:
+
+```
+unixnu: unknown component: Adreno650
+```
+
+Cause: `scripts/unixnu/components.py:selected()` only reads the checkout's
+`components.toml`, and upstream `0251c95b` has no `Adreno650` row (28 ids, GPU
+rows are `Adreno740` / `AdrenoMetal` only). `docs/devices/alioth.md:454` records
+the same fact for the reference board: "The base catalog carries its entry
+because the tool has no device-local catalog" — alioth builds against an
+FFT-infra fork of UniXNU whose `components.toml` carries the row, and passes
+`--local-module driver:Adreno650` / `driver:Adreno740` at build time.
+
+Two ways forward, both compatible with keeping the driver in
+`drivers/Adreno650`:
+
+1. **Fork catalog (chosen).** Our build already points at a pinned UniXNU
+   checkout (`[package] unixnu`). Add the `Adreno650` row there — kind
+   `driver`, path `drivers/Adreno650`, `build = [build-adreno650.py, Adreno650]`,
+   `outputs = [build/adreno740/libAdreno740.a]`, `dependencies = [ArmSmmu4K,
+   AdrenoPM4, AdrenoFirmware]`, `build_stage = kernel` — and record the row in
+   `porting.toml` as a device-fork catalog entry.
+2. **No catalog change.** Drop `Adreno650` from `[components] include` and
+   select it through the `[kernel] archives` script slot plus a `feeds.toml`
+   `[[source]]`, mirroring what alioth does with `--local-module`.
+
+Option 1 keeps `status`/`release` honest; option 2 keeps the tree closer to
+upstream. The draft keeps option 1 as the target.
+
 ## Why this order
 
 The format 2 path replaces the hand-rolled probe blocks with the upstream
