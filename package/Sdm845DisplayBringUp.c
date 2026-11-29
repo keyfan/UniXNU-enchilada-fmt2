@@ -1,7 +1,8 @@
 /*
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  *
- * Sdm845DisplayBringUp.c - the four display stages in the order the panel needs them.
+ * Sdm845DisplayBringUp.c - the corner vote and the four display stages, in the order the panel needs
+ * them.
  */
 #include "Sdm845DisplayBringUp.h"
 
@@ -12,6 +13,7 @@ static const char *const kStageNames[] = {
     "link",
     "panel",
     "commands",
+    "corner",
     "complete",
 };
 
@@ -45,6 +47,11 @@ static int plan_complete(const Sdm845DisplayPlan *plan)
     if (!plan->dma_buffer || plan->dma_capacity < SDM845_DSI_PANEL_DMA_MAX) {
         return 0;
     }
+    /* A corner vote with no rate is a plan error: the vote is what names the corner, and a rate of
+     * zero is not a rate the MDP ever runs at. */
+    if (plan->corner && plan->mdp_rate_hz == 0u) {
+        return 0;
+    }
     return plan->command_buffer && plan->command_capacity != 0u;
 }
 
@@ -75,6 +82,22 @@ Sdm845DisplayStatus Sdm845DisplayBringUp(const Sdm845DisplayPlan *plan, Sdm845Di
     result->stage = Sdm845DisplayStageCount;
     if (!plan || !plan_complete(plan) || !plan->on_commands || plan->on_bytes == 0u) {
         return finish(result, Sdm845DisplayArgument);
+    }
+
+    /* 0. The voltage the clock tree runs at, before the first display clock gate: a gate wants a live
+     * CX rail under it, and the request is the MDP's own rate rather than a corner number, because
+     * upstream's mdp_opp_table is what decides which corner a rate needs (200 MHz rounds up to the
+     * 344 MHz row, SVS_L1).  With no vote in the plan this step is skipped and the four stages below
+     * run exactly as before. */
+    if (plan->corner) {
+        result->corner_status = Sdm845CornerVoteRate(plan->corner, plan->mdp_rate_hz,
+                                                     &result->corner_vote);
+        if (result->corner_status != Sdm845CornerVoteSuccess) {
+            result->stage = Sdm845DisplayStageCorner;
+            return finish(result, Sdm845DisplayCornerError);
+        }
+        result->corner_voted = 1;
+        result->completed |= 1u << Sdm845DisplayStageCorner;
     }
 
     /* 1. The clock tree: the GCC parents, the MDP source at 200 MHz and the DISPCC branches. */

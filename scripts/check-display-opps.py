@@ -390,6 +390,50 @@ def check_clocks(text, nodes, problems, raw):
                 problems.append(f"{node_label}: {name} uses &{provider} [{index}], which the binding does not list")
 
 
+def check_vote(problems):
+    """The bring-up votes the corner its clocks need, from a rate, before the first gate."""
+    header = ROOT / "package" / "Sdm845DisplayBringUp.h"
+    module = ROOT / "package" / "Sdm845DisplayBringUp.c"
+    test = ROOT / "package" / "test_sdm845displaybringup.c"
+
+    header_text = header.read_text(encoding="utf-8")
+    module_text = module.read_text(encoding="utf-8")
+    test_text = test.read_text(encoding="utf-8")
+    module_masked = mask(module_text)
+
+    if '#include "Sdm845CornerVote.h"' not in header_text:
+        problems.append("Sdm845DisplayBringUp.h does not include Sdm845CornerVote.h")
+    for field in ("Sdm845CornerVote *corner;", "uint32_t mdp_rate_hz;"):
+        if field not in header_text:
+            problems.append(f"Sdm845DisplayBringUp.h does not carry the plan field {field}")
+
+    call = "Sdm845CornerVoteRate(plan->corner, plan->mdp_rate_hz,"
+    if call not in module_masked:
+        problems.append("Sdm845DisplayBringUp.c does not vote the corner from plan->mdp_rate_hz")
+        return
+    if "Sdm845DispccEnableDisplay(" not in module_masked:
+        problems.append("Sdm845DisplayBringUp.c does not call Sdm845DispccEnableDisplay")
+        return
+    if module_masked.index(call) > module_masked.index("Sdm845DispccEnableDisplay("):
+        problems.append("Sdm845DisplayBringUp.c votes the corner after the first clock gate")
+    if "if (plan->corner && plan->mdp_rate_hz == 0u) {" not in module_masked:
+        problems.append("Sdm845DisplayBringUp.c accepts a corner vote with no rate")
+    # A corner number here would be a guess: the rate is what the tree's OPP table maps.
+    if "SDM845_RPMHPD_CORNER_" in module_masked:
+        problems.append("Sdm845DisplayBringUp.c names a corner instead of asking for one")
+
+    vote_case = (
+        "    g_plan.mdp_rate_hz = 200000000u;\n\n"
+        "    CHECK_EQ(Sdm845DisplayBringUp(&g_plan, &result), Sdm845DisplaySuccess);"
+    )
+    if vote_case not in test_text:
+        problems.append("the display test does not vote the 200 MHz MDP rate in its success case")
+    if "SDM845_RPMHPD_CORNER_SVS_L1" not in test_text:
+        problems.append("the display test does not expect 200 MHz to land on SVS_L1")
+    if "CHECK_EQ(result.completed, 0x1fu);" not in test_text:
+        problems.append("the display test does not count the corner stage in completed")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="check the display power domains, OPP rows and clock ids")
     parser.add_argument("--soc", type=Path, default=ROOT.parent / "UniXNU-sdm845-common")
@@ -407,6 +451,7 @@ def main(argv=None):
     check_corners(masked, nodes, sorted(corners), problems)
     check_power(masked, nodes, problems)
     check_clocks(masked, nodes, problems, raw)
+    check_vote(problems)
 
     if problems:
         for problem in problems:
@@ -416,8 +461,10 @@ def main(argv=None):
     print(
         "ok: the display path takes the RPMh CX corner (mdss <&dispcc 0>, <&rpmhpd 3>; "
         "dsi0 <&rpmhpd 3>), its 4 MDP and 5 DSI operating points name corners that exist "
-        "(48/64/192/256 and 48/64/128/192/256), dsi0 links &dsi0_phy, and 19 display clock "
-        "cells match the binding ids (gcc 20/21/22, dispcc 0/1/2/4/8/12/15/23, rpmhcc 0)"
+        "(48/64/192/256 and 48/64/128/192/256), dsi0 links &dsi0_phy, 19 display clock "
+        "cells match the binding ids (gcc 20/21/22, dispcc 0/1/2/4/8/12/15/23, rpmhcc 0), and "
+        "the bring-up votes that corner from the MDP's rate before the first clock gate "
+        "(200 MHz -> SVS_L1, the 344 MHz row's corner)"
     )
     return 0
 

@@ -66,8 +66,9 @@ images until this path resolves and builds.
    votes a CX corner through it — see "The RSC transport" and "The power-domain
    vote". The address a vote carries is a cmd-db value the bootloader fills, and
    `package/Sdm845CmdDb.c` now reads that table the way the driver does — see "The
-   command DB" — but nothing calls the reader yet, so the voter still has no
-   traffic. Still
+   command DB" — and it now has a caller that walks table -> voter -> TCS end to end,
+   `Sdm845DisplayBringUp`'s corner stage (see "The first vote on this path"), so
+   the voter has traffic. Still
    missing: the RPMh/PDC driver (the providers are described, nothing programs
    them), the UFS PHY's two gates are spelled but nothing votes them yet, and the
    SoC-owned XNU patches.
@@ -734,9 +735,10 @@ nothing in a register dump would have shown the difference.
 `python scripts/check-display-opps.py --soc ../UniXNU-sdm845-common` exits 0 and
 prints `ok: the display path takes the RPMh CX corner (mdss <&dispcc 0>,
 <&rpmhpd 3>; dsi0 <&rpmhpd 3>), its 4 MDP and 5 DSI operating points name corners
-that exist (48/64/192/256 and 48/64/128/192/256), dsi0 links &dsi0_phy, and 19
-display clock cells match the binding ids (gcc 20/21/22, dispcc
-0/1/2/4/8/12/15/23, rpmhcc 0)`.
+that exist (48/64/192/256 and 48/64/128/192/256), dsi0 links &dsi0_phy, 19 display
+clock cells match the binding ids (gcc 20/21/22, dispcc 0/1/2/4/8/12/15/23,
+rpmhcc 0), and the bring-up votes that corner from the MDP's rate before the first
+clock gate (200 MHz -> SVS_L1, the 344 MHz row's corner)`.
 
 Three things it holds:
 
@@ -761,7 +763,7 @@ Three things it holds:
   gate belongs -- is exactly the failure `check-clock-cells.py` cannot see,
   because both ids are real.
 
-Seventeen mutations under `work/tmp/display_opps_negatives.py` exit 1 and restore
+Twenty-five mutations under `work/tmp/display_opps_negatives.py` exit 1 and restore
 the file byte for byte: `mdss` losing its CX cell, `mdss` taking the wrong CX id,
 `mdss` pointing at the DSI table, `dsi0` losing the CX corner, `dsi0` losing its
 PHY link, `dsi0` linking the PLL instead, `dsi0` losing its operating points, the
@@ -769,15 +771,45 @@ PHY link, `dsi0` linking the PLL instead, `dsi0` losing its operating points, th
 point moved by a megahertz, a 500 MHz DSI point appearing, an MDP row naming a
 corner the table lacks, the NOM corner level moved, the SVS corner label renamed,
 `dsi0`'s byte clock moved to the source id `&dispcc 3`, its escape clock renamed
-`core`, and `mdss`'s AXI gate replaced by the AHB one.
+`core`, `mdss`'s AXI gate replaced by the AHB one, and the eight that guard the
+vote itself: the bring-up losing the include, the plan losing the rate field, the
+module voting a literal rate, the module accepting a vote with no rate, the module
+naming a corner number, the clock gate running before the vote, the test voting a
+rate the MDP never runs at, and the test forgetting the corner's completed bit.
 
-What is still missing on this path is the driver side: the tables describe which
-corner a rate needs, but no module in `package/` asks for a rate through an OPP
-table -- `Sdm845Dispcc` writes the 200 MHz row's CFG value directly, and nothing
-votes CX at all.  The `assigned-clocks`/`assigned-clock-parents` pair upstream
-sets on `dsi0` is also deliberately absent, because `package/Sdm845DsiLink.c`
-programs PLL0 and the CNM mux itself and a second owner of that mux would fight
-it.
+### The first vote on this path
+
+`Sdm845DisplayBringUp` now makes the request. Its plan carries an optional
+`Sdm845CornerVote *corner` and the rate the MDP will run at, and the bring-up
+votes before the first display clock gate -- a gate wants a live CX rail under it,
+and the vote is invisible in any register dump afterwards.  With `corner == NULL`
+the four stages run exactly as they did, so the vote is an addition rather than a
+new dependency for a caller that has no command-DB window yet.
+
+The rate, not a corner number, is what the plan carries, and that is the whole
+point of the two OPP tables: a 200 MHz MDP clock is not one of the device tree's
+four rows, and a rate rounds *up* to the next row, so 200 MHz lands on the 344 MHz
+row whose corner is SVS_L1 (192).  A board that pasted "LOW_SVS" next to a 200 MHz
+clock would be asking for less voltage than the row demands, and the failure for
+that is a bus hang in a driver, not a register check.  The checker therefore
+refuses a corner name in `Sdm845DisplayBringUp.c` and holds the test to the 200
+MHz -> SVS_L1 pair, byte for byte in the TCS command words (`MSGID 0x00010108`,
+`CMD_ADDR 0x00012c00`, `CMD_DATA 192`).
+
+The stage is numbered *last* (`Sdm845DisplayStageCorner` = 4) although it runs
+first, so that the four panel stages keep the bit positions a caller's log already
+knows: `completed == 0xf` still means the clock tree, the link, the panel and the
+command list, and `0x1f` adds the vote.  A vote failure returns
+`Sdm845DisplayCornerError` with `stage == Corner` and touches no display register.
+
+What is still missing on this path is the driver side: the bring-up now asks for a
+corner, but nothing asks for a *rate* -- `Sdm845Dispcc` writes the 200 MHz row's
+CFG value directly rather than going through a clock framework's OPP lookup, so
+the rate the bring-up votes and the rate the clocks actually run at are the same
+number only because both sides were written from the same table.  The
+`assigned-clocks`/`assigned-clock-parents` pair upstream sets on `dsi0` is also
+deliberately absent, because `package/Sdm845DsiLink.c` programs PLL0 and the CNM
+mux itself and a second owner of that mux would fight it.
 
 ## The RSC transport
 
@@ -946,8 +978,9 @@ tree's `opp-430000000` renamed `opp-431000000`. The checker scans only the
 `mdp_opp_table` block for the rate rows: a file-wide regex also reads the five
 `dsi_opp_table` rows and then reports nine of them as extra.
 
-Nothing calls the voter yet, because the address it must carry is a firmware value
-(see `## The command DB`).
+The address the voter needs is a firmware value (see `## The command DB`), and since
+the display bring-up took the vote (`### The first vote on this path`) the port has
+one caller that walks table -> voter -> TCS end to end.
 The GPU path is unaffected: its cold-start votes go through the GMU's own RSCC
 window at `0x506a000 + 0x23000`, which is a different block entirely.
 

@@ -9,6 +9,10 @@
  * off command lists through the controller.  A kext that called them one at a time would have to
  * restate the order, and the order is the part that is easy to get wrong:
  *
+ *   corner   the voltage the clock tree is allowed to run at.  It comes first, before the first
+ *            display clock gate, because a clock gate wants a live CX rail under it and the GUI
+ *            never sees the transaction; the stage is numbered last so that the four panel stages
+ *            keep the bit positions a caller's log already knows;
  *   dispcc   the pixel, byte and MDP clocks have to exist before the PHY is enabled, because the
  *            PHY's refgen and the byte clock mux are clocked from them;
  *   link     the PHY has to be enabled before the PLL starts, because dsi_10nm_set_usecase writes
@@ -25,6 +29,7 @@
 #ifndef SDM845_DISPLAY_BRINGUP_H
 #define SDM845_DISPLAY_BRINGUP_H
 
+#include "Sdm845CornerVote.h"
 #include "Sdm845Dispcc.h"
 #include "Sdm845DsiLink.h"
 #include "Sdm845DsiPanel.h"
@@ -39,6 +44,7 @@ typedef enum {
     Sdm845DisplayStageLink,
     Sdm845DisplayStagePanel,
     Sdm845DisplayStageCommands,
+    Sdm845DisplayStageCorner,
     Sdm845DisplayStageCount
 } Sdm845DisplayStage;
 
@@ -48,7 +54,8 @@ typedef enum {
     Sdm845DisplayDispccError,
     Sdm845DisplayLinkError,
     Sdm845DisplayPanelError,
-    Sdm845DisplayCommandError
+    Sdm845DisplayCommandError,
+    Sdm845DisplayCornerError
 } Sdm845DisplayStatus;
 
 typedef struct {
@@ -73,6 +80,13 @@ typedef struct {
     size_t off_bytes;
     Sdm845DsiPanelCommand *command_buffer;
     unsigned command_capacity;
+    /* The corner vote, which is optional: with corner NULL the four stages run exactly as before.
+     * The rate is the MDP's own clock, not the pixel clock, because upstream's mdp_opp_table is what
+     * names a corner, and a rate is rounded up to the next row of that table - 200 MHz lands on the
+     * 344 MHz row, whose corner is SVS_L1.  The board therefore passes the rate it programmed and
+     * lets the voter pick the corner, instead of pasting a corner number here. */
+    Sdm845CornerVote *corner;
+    uint32_t mdp_rate_hz;
 } Sdm845DisplayPlan;
 
 typedef struct {
@@ -89,12 +103,16 @@ typedef struct {
     Sdm845DsiLinkStatus link_status;
     Sdm845PanelPowerStatus panel_status;
     Sdm845DsiPanelStatus command_status;
+    Sdm845CornerVoteStatus corner_status;
+    Sdm845RpmpdVote corner_vote;
+    int corner_voted;
 } Sdm845DisplayResult;
 
-/* The four stages in the order above.  Every pointer except the off blob is required: this is the
- * boot path, not a diagnostic, so a plan with a piece missing is refused before the first register
- * is touched.  A failure stops the chain and copies the failing stage's own result across, so the
- * caller can log what did run. */
+/* The stages in the order above.  Every pointer except the off blob and the corner vote is required:
+ * this is the boot path, not a diagnostic, so a plan with a piece missing is refused before the first
+ * register is touched.  A failure stops the chain and copies the failing stage's own result across, so
+ * the caller can log what did run.  When the plan carries a corner vote, a non-zero rate is required
+ * with it: a vote with no rate is a plan error, not a silent skip. */
 Sdm845DisplayStatus Sdm845DisplayBringUp(const Sdm845DisplayPlan *plan, Sdm845DisplayResult *result);
 
 /* The reverse for a re-program or a shutdown: the off list, then the panel down, then the link.  The

@@ -51,6 +51,8 @@ typedef struct {
 } Bus;
 
 static Bus g_bus;
+/* The order stamp of the corner vote's first TCS write, compared against the clock window's. */
+static unsigned g_vote_order;
 
 static void touch(unsigned window)
 {
@@ -409,11 +411,169 @@ static void reset_board(void)
     g_plan.off_bytes = sizeof(kOff);
     g_plan.command_buffer = g_commands;
     g_plan.command_capacity = sizeof(g_commands) / sizeof(g_commands[0]);
+    g_plan.corner = NULL;
+    g_plan.mdp_rate_hz = 0u;
+    g_vote_order = 0u;
 }
 
 static unsigned total_writes(void)
 {
     return g_clock.writes + g_phy.writes + g_dsi.writes + g_panel.writes;
+}
+
+/* ------------------------------------------------ the corner vote: a fabricated table and one TCS */
+
+#define VoteDbBytes 512u
+#define VoteRail 0x00012C00u
+#define VoteTcsBytes (SDM845_RSC_TCS_WINDOW / 4u)
+
+typedef struct {
+    uint8_t bytes[VoteDbBytes];
+} VoteDb;
+
+typedef struct {
+    uint32_t words[VoteTcsBytes];
+    uint32_t control;
+    uint32_t enable;
+    uint32_t pending;
+    uint32_t never_complete;
+    uint32_t writes;
+    uint32_t reads;
+    uint32_t delays;
+} VoteTcs;
+
+static VoteDb g_votedb;
+static VoteTcs g_votetcs;
+static Sdm845CmdDbIo g_votedb_io;
+static Sdm845RscIo g_votetcs_io;
+static Sdm845CornerVote g_vote;
+
+static void put16_at(uint8_t *at, uint32_t value)
+{
+    at[0] = (uint8_t)(value & 0xFFu);
+    at[1] = (uint8_t)((value >> 8) & 0xFFu);
+}
+
+static void put32_at(uint8_t *at, uint32_t value)
+{
+    at[0] = (uint8_t)(value & 0xFFu);
+    at[1] = (uint8_t)((value >> 8) & 0xFFu);
+    at[2] = (uint8_t)((value >> 16) & 0xFFu);
+    at[3] = (uint8_t)((value >> 24) & 0xFFu);
+}
+
+/* The table a bootloader would hand over: one BCM slave whose first entry is the CX rail.  This is
+ * the same byte layout test_sdm845cornervote.c builds; it is repeated here rather than shared so the
+ * two tests keep failing independently. */
+static void vote_table_build(void)
+{
+    uint8_t *entry;
+
+    (void)memset(&g_votedb, 0, sizeof(g_votedb));
+    put32_at(g_votedb.bytes + 0u, 0x00040013u);
+    g_votedb.bytes[4] = SDM845_CMD_DB_MAGIC_0;
+    g_votedb.bytes[5] = SDM845_CMD_DB_MAGIC_1;
+    g_votedb.bytes[6] = SDM845_CMD_DB_MAGIC_2;
+    g_votedb.bytes[7] = SDM845_CMD_DB_MAGIC_3;
+    /* The slave header: BCM (5), entries at header size, aux data a page in, one entry. */
+    put16_at(g_votedb.bytes + 8u + 0u, 5u);
+    put16_at(g_votedb.bytes + 8u + 2u, 0u);
+    put16_at(g_votedb.bytes + 8u + 4u, 0x0100u);
+    put16_at(g_votedb.bytes + 8u + 6u, 1u);
+    put16_at(g_votedb.bytes + 8u + 8u, 0x0102u);
+    /* Entry 0: id[8] "cx.lvl", two priority words, address, length, aux offset. */
+    entry = g_votedb.bytes + SDM845_CMD_DB_HEADER_SIZE;
+    (void)memcpy(entry, "cx.lvl", 6u);
+    put32_at(entry + 16u, VoteRail);
+    put16_at(entry + 20u, 0u);
+    put16_at(entry + 22u, 0u);
+}
+
+static int votedb_read(const void *cookie, uint32_t offset, void *dst, uint32_t len)
+{
+    const VoteDb *db = cookie;
+
+    if (offset > VoteDbBytes || len > VoteDbBytes - offset) {
+        return 1;
+    }
+    (void)memcpy(dst, db->bytes + offset, len);
+    return 0;
+}
+
+static uint32_t *tcs_word(uint32_t offset)
+{
+    return &g_votetcs.words[offset / 4u];
+}
+
+static int tcs_read(void *cookie, uint32_t address, uint32_t *value)
+{
+    uint32_t offset = address - SDM845_RSC_TCS_BASE;
+
+    (void)cookie;
+    if (address < SDM845_RSC_TCS_BASE || offset >= SDM845_RSC_TCS_WINDOW) {
+        return 1;
+    }
+    ++g_votetcs.reads;
+    if (offset == SDM845_RSC_REG_IRQ_STATUS) {
+        /* One-shot, as the real block is: the completion bit clears when it is written back. */
+        *value = g_votetcs.pending;
+        g_votetcs.pending = 0u;
+        return 0;
+    }
+    *value = *tcs_word(offset);
+    return 0;
+}
+
+static int tcs_write(void *cookie, uint32_t address, uint32_t value)
+{
+    uint32_t offset = address - SDM845_RSC_TCS_BASE;
+
+    (void)cookie;
+    if (address < SDM845_RSC_TCS_BASE || offset >= SDM845_RSC_TCS_WINDOW) {
+        return 1;
+    }
+    ++g_votetcs.writes;
+    if (g_votetcs.writes == 1u) {
+        /* The first TCS touch is what the order assertion compares against the GCC window. */
+        g_vote_order = ++g_bus.step;
+    }
+    if (offset == SDM845_RSC_REG_IRQ_CLEAR) {
+        g_votetcs.pending = 0u;
+        return 0;
+    }
+    *tcs_word(offset) = value;
+    if (offset == SDM845_RSC_REG_CONTROL && (value & SDM845_RSC_CONTROL_AMC_TRIGGER) != 0u &&
+        g_votetcs.never_complete == 0u) {
+        g_votetcs.pending = 1u;
+    }
+    return 0;
+}
+
+static int tcs_delay(void *cookie, uint32_t microseconds)
+{
+    (void)cookie;
+    (void)microseconds;
+    ++g_votetcs.delays;
+    return 0;
+}
+
+static void vote_attach(void)
+{
+    Sdm845RscConfig rsc;
+
+    (void)memset(&g_votetcs, 0, sizeof(g_votetcs));
+    vote_table_build();
+    g_votedb_io.cookie = &g_votedb;
+    g_votedb_io.read = votedb_read;
+    g_votetcs_io.cookie = &g_votetcs;
+    g_votetcs_io.write32 = tcs_write;
+    g_votetcs_io.read32 = tcs_read;
+    g_votetcs_io.delay_us = tcs_delay;
+    Sdm845RscDefaultConfig(&rsc, g_votetcs_io);
+    (void)memset(&g_vote, 0, sizeof(g_vote));
+    CHECK_EQ(Sdm845CornerVoteAttach(&g_vote, g_votedb_io, 0x861E0000u, VoteDbBytes, &rsc),
+             Sdm845CornerVoteSuccess);
+    CHECK_EQ(g_vote.rail_address, VoteRail);
 }
 
 /* ---------------------------------------------------------------- the scenarios */
@@ -581,12 +741,79 @@ static void expect_command_failure(void)
     CHECK_EQ(g_bus.touches[WindowDsi], 0u);
 }
 
+static void expect_corner_vote(void)
+{
+    Sdm845DisplayResult result;
+
+    reset_board();
+    vote_attach();
+    g_plan.corner = &g_vote;
+    g_plan.mdp_rate_hz = 200000000u;
+
+    CHECK_EQ(Sdm845DisplayBringUp(&g_plan, &result), Sdm845DisplaySuccess);
+    CHECK_EQ(result.corner_status, Sdm845CornerVoteSuccess);
+    CHECK_EQ(result.corner_voted, 1u);
+    CHECK_EQ(result.completed, 0x1fu);
+
+    /* 200 MHz is not one of the tree's four MDP rates: a rate rounds up to the next row, and the
+     * 344 MHz row's corner is SVS_L1.  The command word the transport left behind is the proof. */
+    CHECK_EQ(result.corner_vote.corner, SDM845_RPMHPD_CORNER_SVS_L1);
+    CHECK_EQ(result.corner_vote.increased, 1u);
+    CHECK_EQ(result.corner_vote.rsc.msgid, 0x00010108u);
+    CHECK_EQ(result.corner_vote.rsc.completed, 1u);
+    CHECK_EQ(*tcs_word(SDM845_RSC_REG_CMD_ADDR), VoteRail);
+    CHECK_EQ(*tcs_word(SDM845_RSC_REG_CMD_DATA), SDM845_RPMHPD_CORNER_SVS_L1);
+    CHECK_EQ(*tcs_word(SDM845_RSC_REG_CMD_ENABLE), 0u);
+
+    /* CX was voted before the first display clock gate, not after it. */
+    CHECK(g_vote_order != 0u);
+    CHECK(g_vote_order < g_bus.order[WindowGcc]);
+    CHECK(g_vote_order < g_bus.order[WindowDispcc]);
+
+    /* And the four stages still ran: the vote is an addition, not a replacement. */
+    CHECK_EQ(result.dispcc.all_on, 1u);
+    CHECK_EQ(g_panel.rail_uv, 1850000u);
+    CHECK_EQ(g_dsi.triggers, 2u);
+}
+
+static void expect_corner_refusals(void)
+{
+    Sdm845DisplayResult result;
+    unsigned before;
+
+    reset_board();
+    vote_attach();
+    before = g_votetcs.writes;
+    g_plan.corner = &g_vote;
+    g_plan.mdp_rate_hz = 0u;
+    CHECK_EQ(Sdm845DisplayBringUp(&g_plan, &result), Sdm845DisplayArgument);
+    CHECK_EQ(result.completed, 0u);
+    CHECK_EQ(g_votetcs.writes, before); /* a vote with no rate is a plan error and writes nothing */
+
+    /* A transport that never completes cannot vote: the stage that would have run is named, and the
+     * clock tree is not touched. */
+    reset_board();
+    vote_attach();
+    g_votetcs.never_complete = 1u;
+    g_plan.corner = &g_vote;
+    g_plan.mdp_rate_hz = 200000000u;
+    CHECK_EQ(Sdm845DisplayBringUp(&g_plan, &result), Sdm845DisplayCornerError);
+    CHECK_EQ(result.stage, Sdm845DisplayStageCorner);
+    CHECK_EQ(result.corner_status, Sdm845CornerVoteTransport);
+    CHECK_EQ(result.corner_voted, 0u);
+    CHECK_EQ(result.completed, 0u);
+    CHECK(g_votetcs.writes != 0u); /* the TCS was written, then the fence never came */
+    CHECK_EQ(g_votetcs.pending, 0u);
+    CHECK_EQ(total_writes(), 0u);
+}
+
 static void expect_stage_names(void)
 {
     CHECK(strcmp(Sdm845DisplayStageName(Sdm845DisplayStageDispcc), "dispcc") == 0);
     CHECK(strcmp(Sdm845DisplayStageName(Sdm845DisplayStageLink), "link") == 0);
     CHECK(strcmp(Sdm845DisplayStageName(Sdm845DisplayStagePanel), "panel") == 0);
     CHECK(strcmp(Sdm845DisplayStageName(Sdm845DisplayStageCommands), "commands") == 0);
+    CHECK(strcmp(Sdm845DisplayStageName(Sdm845DisplayStageCorner), "corner") == 0);
     CHECK(strcmp(Sdm845DisplayStageName(Sdm845DisplayStageCount), "complete") == 0);
 }
 
@@ -599,13 +826,15 @@ int main(void)
     expect_link_failure();
     expect_panel_failure();
     expect_command_failure();
+    expect_corner_vote();
+    expect_corner_refusals();
     expect_stage_names();
 
     printf("sdm845-display: %u checks, %u failures\n", g_checks, g_failures);
     if (g_failures != 0u) {
         return 1;
     }
-    printf("sdm845-display: the clock tree, the link, the panel and the command list ran in one call, "
-           "the shutdown walked back out and every refusal touched nothing\n");
+    printf("sdm845-display: the corner vote, the clock tree, the link, the panel and the command list "
+           "ran in one call, the shutdown walked back out and every refusal touched nothing\n");
     return 0;
 }

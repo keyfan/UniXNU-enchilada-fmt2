@@ -74,9 +74,16 @@ window as a caller-supplied base and size, as the bootloader supplies it. The
 three meet in `package/Sdm845CornerVote.c` ("The chain, joined" there), which
 resolves the rail once per boot and turns a clock rate into a vote; the link is
 tested end to end against a fabricated table and a fabricated TCS window.
-No board module calls that chain yet — the display bring-up has no place to get
-the address before cmd-db is up on the
-device — so the road is built and empty, and `scripts/check-rpmpd-vote.py`,
+It also has a caller now: `package/Sdm845DisplayBringUp.c` votes the corner its
+clock tree needs before the first display clock gate, from the MDP's own rate
+rather than a pasted corner number ("The first vote on this path" in
+MIGRATION.md) - 200 MHz rounds up to the 344 MHz OPP row, whose corner is SVS_L1,
+and `scripts/check-display-opps.py` holds that pair and the TCS command words
+that follow from it. What the chain still lacks is a place to read cmd-db: the
+bring-up takes the resolved `Sdm845CornerVote` from its caller, and no payload has
+read the table on the device yet, so a boot today can build the chain but not
+fill it.
+`scripts/check-rpmpd-vote.py`,
 `scripts/check-rsc-vote.py`, `scripts/check-cmddb.py` and
 `scripts/check-corner-vote.py` fail
 if the corners, the MDP rate table, the request shape, the layout or the join
