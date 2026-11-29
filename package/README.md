@@ -31,8 +31,8 @@ the DISPCC branches from bus to function (`ahb`, `axi`, `mdp`, `mdp_lut`, `rot`,
 programming `disp_cc_mdss_mdp_clk_src` to the 200 MHz row (`CFG 0x00000405`, source GPLL0 main) or the
 300 MHz row (`0x00000403`) through the shared-RCG sequence. The display rows that need `disp_cc_pll0`
 (344/430 MHz) and the DSI link clocks are refused or left out: their parents are the DSI PHY PLLs, which
-this board code does not program. `0x52004` carries the two GPU gates as well, so each vote re-reads the
-register instead of reusing the probe snapshot.
+this module does not program — the DSI0 PLL and PHY are `Sdm845DsiLink.c`'s job, below. `0x52004` carries
+the two GPU gates as well, so each vote re-reads the register instead of reusing the probe snapshot.
 
 `Sdm845GmuBoardConfig.c` / `Sdm845GmuBoardConfig.h` turn the board's memory spans into a
 `Sdm845GmuConfig`: they check the alignment, the fixed windows (the icache at IOVA `0x4000` and at
@@ -72,6 +72,32 @@ then `vci` (TLMM 26), then `poc` (TLMM 25), then the `qcom,mdss-dsi-reset-sequen
 with the reset pulse first. A pin that reads back a different level is a `StateMismatch` and not an I/O
 error: another owner holds the mux, and the panel is not being driven by this sequence at all.
 
+`Sdm845DsiLink.c` programs the DSI0 link clock, which is what turns a powered panel into a lit one. One
+0x7c0-byte window holds three sub-blocks: the CMN block at +0x000 (the shared PHY control, the twelve
+timing registers and the divider fields), five lane windows at +0x200 + 0x80*i, and the PLL at +0x600.
+Note that CMN_CTRL_0 and the PLL's SYSTEM_MUXES are both at offset 0x24 of *their own* sub-block — the
+same number, two different registers, which is why every offset in the header is relative to a base and
+only the three helpers in the .c turn it into a window address.
+
+The order is PHY first, then PLL, and that is the reverse of the driver's file order. `dsi_10nm_set_usecase`
+writes CMN_CLK_CFG1 as a whole register with `data << 2` — for a standalone PHY (DSI0 is not bonded)
+that is `0x0000`, which clears the global-clock bit on its way past. The byte clock has to be turned back
+on afterwards by the PLL step. A caller that runs the two stages out of order gets a PLL that locks and
+still produces no clock. `Sdm845DsiLinkEnable` runs them in the right order and then reads the global
+clock bit, the PLL start bit and the clock-divider register back; each one that did not take is a
+`StateMismatch`, not a warning — a framebuffer handed to a dead link shows nothing and the blame would
+land on the panel.
+
+The pixel clock is *not* programmed through DISPCC. `disp_cc_mdss_pclk0_clk_src` uses `clk_pixel_ops`,
+whose rate table is `{{1,2},{1,3},{3,16}}`; a 1:1 ratio is absent, so the RCG cannot be fed from the
+174.359 MHz DSI clock at all. The pixel clock comes from the PHY's own pixel divider in CMN_CLK_CFG0
+instead (six here, because the bit clock is exactly six times the pixel clock), and
+`disp_cc_mdss_pclk0_clk_src` is left untouched. `test_sdm845dsilink.c` pins that 6:1 ratio and the twelve
+timing registers, because the panel's DTBO carries a pre-computed `qcom,mdss-dsi-panel-phy-timings` blob
+that does *not* agree with the driver's derivation (the blob says clk_zero 9, the driver says 35 for this
+bit rate). The driver recomputes from the bit rate and this module follows the driver; do not "fix" the
+numbers to match the blob.
+
 `GpuPowerBoard.h` is the Sheng board's power/clock policy header and documents the two hard
 constraints:
 
@@ -97,6 +123,10 @@ Host tests (they build and run on any host, no device needed):
 - `test_sdm845panelpower.c`: the rail, the two enable pins and the reset pulse in order, the reverse
   order on power-off, a rail failure, an I/O failure at each step, a pin held by another owner, a pin
   whose latch does not follow the write, and the argument refusals.
+- `test_sdm845dsilink.c`: the panel mode's arithmetic against the driver's own formulas (pixel, byte,
+  bit and VCO rates, the dec/frac pair, the divider fields, the twelve D-PHY timing registers), the two
+  steps in the order the hardware needs them, the REFGEN and lock timeouts, three read-backs that must
+  fail loudly, injected I/O errors at each stage, the rate refusals and the disable round trip.
 - `test_sdm845gmusmmu.c`: the geometry checks, the install path, the refusals and the fault decode.
 - `test_sdm845gmuboardconfig.c`: the four-window layout and its refusals — a wrong IOVA, a short
   window, an unaligned span, the firmware sizes, the poll budget, CPU and IOVA aliasing, a firmware
@@ -115,12 +145,12 @@ Host tests (they build and run on any host, no device needed):
   board-config and SMMU refusals that must happen before any stage, the stop-at-first-failure order,
   and the default-ops fallback.
 
-Build entries: `scripts/build-enchilada-gmu.py` archives these eleven sources for the kernel link, and
+Build entries: `scripts/build-enchilada-gmu.py` archives these twelve sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is
 `Sdm845GccEnableGpu` → `Sdm845GpuccBringUp` → `Sdm845GmuSmmu` → `Sdm845GmuColdStart`: the GPLL0 gates
 feed the RCG the GPUCC step programs, and the GMU is only touched once both are live. The display side
-is independent of that order: `Sdm845DispccEnableDisplay` runs before the panel is powered, and
-`Sdm845PanelPowerOn` runs after it.
+is independent of that order: `Sdm845DispccEnableDisplay`, then `Sdm845DsiLinkEnable`, then
+`Sdm845PanelPowerOn` — the panel needs a live link clock before its reset pulse releases it.
 `Sdm845GpuBringUp.c` / `Sdm845GpuBringUp.h` own exactly that order in one call
 (`Sdm845GpuBringUp`), so a caller does not repeat it, and `Sdm845GpuProbe` wraps that call with the
 board-config and SMMU-context assembly a probe needs.

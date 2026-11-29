@@ -64,8 +64,9 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
    GPLL0 gates (`0x52004` bits 18/19), `gcc_disp_ahb_clk`/`gcc_disp_axi_clk` and the six DISPCC
    branches, after programming `disp_cc_mdss_mdp_clk_src` to its 200 MHz row (CFG `0x00000405`, source
    GPLL0 main, divider field 5) or 300 MHz row (`0x00000403`, field 3). The 344/430 MHz rows and the DSI
-   link clocks are refused: their parents are `disp_cc_pll0` and the DSI PHY PLLs, which this board code
-   does not program. `package/test_sdm845dispcc.c` covers the rows, the votes and the refusals.
+   link clocks are refused: their parents are `disp_cc_pll0` and the DSI PHY PLLs, which this module does
+   not program — the DSI0 link is item 9. `package/test_sdm845dispcc.c` covers the rows, the votes and
+   the refusals.
 8. **The panel power sequence, when the panel is used** — `package/Sdm845PanelPower.c` drives the
    `vddio` rail (1,850,000 µV: this panel selects `dsi_panel_pwr_supply_no_labibb_2`, one supply, not
    the four-supply `lab`/`ibb` table), then VCI on TLMM 26, then POC on TLMM 25, then the
@@ -73,6 +74,18 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
    same order reversed with the reset pulse first. A pin that reads back the wrong level is reported as
    a `StateMismatch`, because that means another owner holds the mux rather than that the write failed.
    `package/test_sdm845panelpower.c` covers both directions and the refusals.
+9. **The DSI0 link clock, when the panel is used** — `package/Sdm845DsiLink.c` programs the 10nm PHY and
+   its PLL from the board's own mode numbers, with no dt-bindings and no clock framework: pixel clock
+   174,359,040 Hz, byte clock 130,769,280 Hz, bit clock 1,046,154,240 Hz, VCO 2,092,308,480 Hz
+   (`out_div` 2, `bit_div` 1), `dec` 54 / `frac` 127716, `pix_div` 6, `CMN_CLK_CFG0` `0x0061`,
+   `PLL_OUTDIV_RATE` `0x01`, escape clock 18,681,325 Hz (`esc_div` 7). The twelve timing registers come
+   out at `9/35/11/9/36/9/6/38` with `ta 3/0/4` — computed from the bit rate, which is why they disagree
+   with the stale `qcom,mdss-dsi-panel-phy-timings` blob in the DTBO. Two things this module does that a
+   naive port would not: it runs the PHY step before the PLL step, because `dsi_10nm_set_usecase` writes
+   `CMN_CLK_CFG1` as a whole register and clears the global-clock bit, and it does **not** touch
+   `disp_cc_mdss_pclk0_clk_src`, whose `clk_pixel_ops` ratio table has no 1:1 entry, so the pixel clock
+   comes from the PHY divider instead. `package/test_sdm845dsilink.c` covers the plan arithmetic, both
+   steps, the timeouts, the read-backs, the I/O faults and the disable round trip.
 
 ## Still missing before a device boot
 
@@ -149,6 +162,7 @@ Host-test coverage, one line per module:
 | `package/test_sdm845gpucc.c` | CX GDSC, the shared-RCG `gmu_clk_src` write and its read-back, FABIA PLL1, the 500 MHz row, a dropped CFG write |
 | `package/test_sdm845dispcc.c` | The two display MDP rows through the shared-RCG sequence, the ten display branch votes, the shared `0x52004` register with the GPU bits, the halt rules, a stuck branch, the unsupported rows |
 | `package/test_sdm845panelpower.c` | The `vddio` rail, VCI and POC enable pins and the `<1 5 0 2 1 12>` reset pulse in order, the reverse order on power-off, a rail/I-O/delay failure at each step, a pin held by another owner, a latch that does not follow the write, the argument refusals |
+| `package/test_sdm845dsilink.c` | The panel mode's pixel/byte/bit/VCO rates, the dec/frac pair, the divider fields and the twelve D-PHY timing registers against the driver's formulas, the PHY-then-PLL order, the set-usecase global-clock trap, the REFGEN and lock timeouts, three read-backs that must fail loudly, injected I/O errors, the rate refusals, the disable round trip |
 | `package/test_sdm845gmu.c` | Load-and-start phases 1-8, the 4/3/14/10 cold start, `SetFreq`, `PowerGx`, ten refusal/fault/timeout/mismatch controls |
 | `package/test_sdm845gmusmmu.c` | SMMU geometry, the measured defaults, the install path, the refusals, the fault decode |
 | `package/test_sdm845gmuboardconfig.c` | The four-window layout, the arena carve, the firmware and poll-budget checks, the alignment/IOVA/window/aliasing refusals |

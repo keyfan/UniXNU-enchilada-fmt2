@@ -165,11 +165,12 @@ the kernel toolchain are not on this host. The workflow in
 `.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
 tree → porting-record check); before that it compares `scripts/package.sh`
 against the upstream template (it must stay byte-identical), before the network
-steps it compiles the eleven board GPU and display modules with the runner's clang
+steps it compiles the twelve board GPU and display modules with the runner's clang
 and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gpucc`, `test_sdm845dispcc`, `test_sdm845panelpower`,
-`test_sdm845gmusmmu`, `test_sdm845gmu`, `test_sdm845gmupplatform`,
-`test_sdm845gpuwindows`, `test_sdm845gpubringup`, `test_sdm845gpuprobe`),
+`test_sdm845dsilink`, `test_sdm845gmusmmu`, `test_sdm845gmu`,
+`test_sdm845gmupplatform`, `test_sdm845gpuwindows`, `test_sdm845gpubringup`,
+`test_sdm845gpuprobe`),
 and it runs the four cross-repo
 checks that stand in for `dtc`/the kernel build (`check-opp-tables.py`,
 `check-dts-phandles.py`, `check-dts-structure.py`, `check-board-memory.py`), plus
@@ -530,6 +531,36 @@ another owner drives the pin. `package/test_sdm845panelpower.c` runs ten control
 a rail failure, an I/O failure at each step, a pin held by another owner, a latch that ignores the
 write, a delay failure, the reset-pair failure and the argument checks — against a fake that records
 levels, owners and elapsed milliseconds.
+
+## DSI link
+
+`package/Sdm845DsiLink.c` / `.h` program the DSI0 link clock, the last thing between a powered panel and a
+lit one. There is no clock framework here and no dt-bindings on the include path, so the module carries the
+arithmetic itself: from the board's own porch values it derives the pixel clock (174,359,040 Hz for
+1080x2280 at 60 Hz over 1244x2336), the byte clock (130,769,280 Hz at 24 bpp over four lanes), the bit
+clock (1,046,154,240 Hz), the VCO (2,092,308,480 Hz at `out_div` 2), the 18-bit dec/frac pair (54 /
+127716, which lands 12 Hz low), the one-based divider fields (`CMN_CLK_CFG0` `0x0061`, `PLL_OUTDIV_RATE`
+`0x01`), the escape divider (7 for 18,681,325 Hz) and the twelve D-PHY timing registers (`9/35/11/9/36/9/6/38`
+with `ta 3/0/4` and `clk_pre` 57) using the same `linear_inter` percentages as
+`msm_dsi_dphy_timing_calc_v3`. `package/test_sdm845dsilink.c` re-derives every one of those numbers from an
+independent restatement of the formulas rather than from the module's output, so a transcription slip in
+either copy shows up as a failed equality.
+
+Two details a naive port gets wrong, both pinned by the test. First, the PHY step runs **before** the PLL
+step, which is the reverse of the driver's file order: `dsi_10nm_set_usecase` writes `CMN_CLK_CFG1` as a
+whole register with `data << 2`, and for a standalone (non-bonded) DSI0 that value is `0x0000`, clearing
+the global-clock bit on its way. The PLL step turns it back on; run the two in the other order and the PLL
+locks with no clock coming out. Second, the pixel clock is **not** programmed through DISPCC at all:
+`disp_cc_mdss_pclk0_clk_src` uses `clk_pixel_ops`, whose ratio table is `{{1,2},{1,3},{3,16}}`, and a 1:1
+ratio is absent, so the RCG cannot be fed from a 174.359 MHz parent. The module leaves that register alone
+and takes the pixel clock from the PHY's own divider in `CMN_CLK_CFG0` (six, because the bit clock is
+exactly six times the pixel clock).
+
+`Sdm845DsiLinkEnable` reads the global-clock bit, the PLL start bit and the divider register back when the
+sequence is done, and reports `Sdm845DsiLinkStateMismatch` on any disagreement instead of returning
+success. That matters because a framebuffer handed to a dead link shows nothing and the failure would
+otherwise be attributed to the panel. The order a caller uses is `Sdm845DispccEnableDisplay` →
+`Sdm845DsiLinkEnable` → `Sdm845PanelPowerOn`.
 
 ## GPUCC bring-up
 
