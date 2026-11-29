@@ -15,8 +15,8 @@ and what is still missing before the first device boot.
 | RSCC window | `0x3de0000 + 0x10000` | `0x0506a000 + 0x23000` (inside the GMU core window) | `a6xx_gmu.c:1771` fallback |
 | PDC window | `0xb290000 + 0x10000` | `0x0b280000 + 0x10000` | `sdm845.dtsi` `reg-names = "gmu_pdc"` |
 | PDC sequence window | — | `0x0b480000 + 0x10000` | `sdm845.dtsi` `gmu_pdc_seq` |
-| GPU OPP table | SM8250 Adreno 650 | **TODO** — placeholder is still pipa's table | `sdm845.dtsi` `gpu-opp-table` |
-| GMU OPP | 200 MHz / level 48 | **TODO** — placeholder | `sdm845.dtsi` `gmu-opp-table` |
+| GPU OPP table | SM8250 Adreno 650 | 257/342/414/520/596/675/710 MHz at RPMh levels 64/128/192/256/320/384/416 | `sdm845.dtsi` `gpu_opp_table` + `qcom-rpmpd.h` |
+| GMU OPP | 200 MHz / level 48 | 200 MHz / MIN_SVS 48 (unchanged) | `sdm845.dtsi` `gmu_opp_table` |
 
 The sequence itself — `a6xx_gmu_rpmh_init` (19 RSCC writes + PDC start/enable), `a6xx_rpmh_stop`,
 the RSC wake-up (`GMU_RSCC_CONTROL_REQ = 1<<1` → ACK bit 1 → `RSCC_SEQ_BUSY_DRV0 == 0`),

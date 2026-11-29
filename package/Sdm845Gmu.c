@@ -384,11 +384,11 @@ AdrenoHfiStartupStatus Sdm845GmuBuildStartup(const uint8_t *gfx, size_t gfx_byte
 {
     /* [SDM845] DTS gpu-opp-table_v2 (opp-hz, opp-microvolt = RPMh level), with the off entry Linux's
      * a6xx_gmu_pwrlevels_probe adds; the GMU's single OPP from sdm845.dtsi's gmu-opp-table. */
-    /* [SDM845] TODO(port): replace this pipa/SM8250 table with the Adreno 630 operating points and their RPMh levels
-     * from sdm845.dtsi gpu-opp-table (710/675/620/585/540/490/430/355 MHz family) before the first device boot.
-     * The frequencies and levels here only steer the HFI performance vote; they do not gate the HFI bring-up path. */
-    static const uint64_t gpu_hz[8] = {0, 305000000, 400000000, 441600000, 490000000, 525000000, 587000000, 670000000};
-    static const uint32_t gpu_level[8] = {0, 64, 128, 144, 192, 224, 256, 320};
+    /* [SDM845] sdm845.dtsi gpu_opp_table: 710/675/596/520/414/342/257 MHz with RPMh levels
+     * TURBO_L1/TURBO/NOM_L1/NOM/SVS_L1/SVS/LOW_SVS = 416/384/320/256/192/128/64 (qcom-rpmpd.h), plus
+     * the off entry Linux's a6xx_gmu_pwrlevels_probe adds. */
+    static const uint64_t gpu_hz[8] = {0, 257000000, 342000000, 414000000, 520000000, 596000000, 675000000, 710000000};
+    static const uint32_t gpu_level[8] = {0, 64, 128, 192, 256, 320, 384, 416};
     static const uint64_t gmu_hz[2] = {0, 200000000};
     static const uint32_t gmu_level[2] = {0, 48};
     if (!out || !gfx || !mx || !cx || !mc0 || !sh0 || !acv || !cn0) return AdrenoHfiStartupInvalid;
