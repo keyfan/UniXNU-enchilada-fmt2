@@ -370,7 +370,7 @@ reg = "0000a0160000000000000100000000000000a616000000000000100000000000"
 # scripts/package.sh reads this key to find the UniXNU checkout.  It is a path
 # relative to this repository, so a sibling layout (device repo and UniXNU next
 # to each other) is the documented arrangement.
-unixnu = "../UniXNU"
+unixnu = "../UniXNU-fmt2"
 
 [package.defconfig]
 "ipados-17.7.11-21H461" = "enchilada_defconfig"

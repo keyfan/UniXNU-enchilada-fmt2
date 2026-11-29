@@ -60,39 +60,50 @@ images until this path resolves and builds.
    Windows can only run `scripts/porting-record.py check`; the build must be
    verified on the Linux CI runner.
 
-## Measured: `unixnu status` on this draft
+## Measured: `unixnu status` / `defconfig` on this draft
 
-`python unixnu status -D work/UniXNU-enchilada-fmt2` (UniXNU `0251c95b`,
-Python 3.11 on Windows) resolves `board.toml`, the profiles and the
-`feeds.toml` SoC pin far enough to reach component selection, then stops at:
+First run stopped at `unixnu: unknown component: Adreno650` — `components.py:selected()`
+only reads the checkout's `components.toml`, and upstream `0251c95b` has no such
+row (`docs/devices/alioth.md:454`: "The base catalog carries its entry because
+the tool has no device-local catalog").
+
+Resolved by the fork catalog: `../UniXNU-fmt2` is our UniXNU `0251c95b`
+checkout with one added `[[component]] id = "Adreno650"` row (kind `driver`,
+`path = drivers/Adreno650`, `build = ["build-adreno650.py"]`,
+`outputs = ["build/adreno740/libAdreno740.a"]`, dependencies
+`AdrenoPM4, AdrenoFirmware, ArmSmmu4K`, `build_stage = kernel`,
+`legacy_name = NativeAdreno`). `[package] unixnu` now points at it.
+
+Second run — **PASS** (`exit 0`), the draft resolves end to end:
 
 ```
-unixnu: unknown component: Adreno650
+device   ...\UniXNU-enchilada-fmt2 (enchilada)
+config   none (run defconfig)
+profile  arch  ...profiles\arch\arm64
+profile  soc   ...\UniXNU-sdm845-common
+profile  os    ...profiles\os\ipados-17.7.11-21H461
+profile  device ...\UniXNU-enchilada-fmt2
+component Adreno650  gpu      component ArmCpu         arm64
+component ArmDTPlatform arm64 component DarwinBoot    firmware
+component GopFramebuffer display component RamBlock  storage
+component AdrenoFirmware gpu  component AdrenoPM4     gpu
+component ArmSmmu4K controller component VerifiedRoot  storage
+component XnuPrelink tool
+patch 01..13 resolved (2 XnuPrelink ABI + 11 device rows)
+driver Adreno650 device       (all other drivers base)
+kit AdrenoFirmware/AdrenoPM4/ArmSmmu4K device; VerifiedRoot/XnuPrelink base
+soc sdm845 local (feeds) (clean)
+not reproducible: 1 local source(s) are not pinned by unixnu.lock
 ```
 
-Cause: `scripts/unixnu/components.py:selected()` only reads the checkout's
-`components.toml`, and upstream `0251c95b` has no `Adreno650` row (28 ids, GPU
-rows are `Adreno740` / `AdrenoMetal` only). `docs/devices/alioth.md:454` records
-the same fact for the reference board: "The base catalog carries its entry
-because the tool has no device-local catalog" — alioth builds against an
-FFT-infra fork of UniXNU whose `components.toml` carries the row, and passes
-`--local-module driver:Adreno650` / `driver:Adreno740` at build time.
+`unixnu defconfig enchilada_defconfig -D ...` also passes (`exit 0`, writes
+`out/enchilada/ipados-17.7.11-21H461/enchilada/.config`).
 
-Two ways forward, both compatible with keeping the driver in
-`drivers/Adreno650`:
-
-1. **Fork catalog (chosen).** Our build already points at a pinned UniXNU
-   checkout (`[package] unixnu`). Add the `Adreno650` row there — kind
-   `driver`, path `drivers/Adreno650`, `build = [build-adreno650.py, Adreno650]`,
-   `outputs = [build/adreno740/libAdreno740.a]`, `dependencies = [ArmSmmu4K,
-   AdrenoPM4, AdrenoFirmware]`, `build_stage = kernel` — and record the row in
-   `porting.toml` as a device-fork catalog entry.
-2. **No catalog change.** Drop `Adreno650` from `[components] include` and
-   select it through the `[kernel] archives` script slot plus a `feeds.toml`
-   `[[source]]`, mirroring what alioth does with `--local-module`.
-
-Option 1 keeps `status`/`release` honest; option 2 keeps the tree closer to
-upstream. The draft keeps option 1 as the target.
+Note: `kits/XnuPrelink` had to be cloned into the checkout (the tarball's
+submodule dirs are empty); its pinned revision is `34c80648e10b`. The remaining
+submodules are still empty — `unixnu fetch` will materialise them, and the
+"not reproducible" line is the local `sdm845` feed, expected until
+`unixnu.lock` is written on a real checkout.
 
 ## Why this order
 
