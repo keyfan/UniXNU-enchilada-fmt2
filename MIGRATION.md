@@ -60,10 +60,12 @@ images until this path resolves and builds.
    carries `<&dispcc 0>, <&rpmhpd 3>` (the wrapper's GDSC, then the MDP's CX
    corner), `dsi0` carries `<&rpmhpd 3>` and links its PHY, and the MDP's four
    and the DSI controllers' five operating points name the CX corners they need
-   — see "The display path's corners". Still missing:
-   the RPMh/PDC driver (the providers are described, nothing programs them), the
-   UFS PHY's two gates are spelled but nothing votes them yet, and the SoC-owned
-   XNU patches.
+   — see "The display path's corners". The RSC's transport is written as well
+   (`package/Sdm845Rsc.c` writes a TCS command the way the driver's version-2.7
+   table says to), but nothing calls it yet and the 19-bit resource address of a
+   rail is unmeasured — see "The RSC transport". Still missing: the RPMh/PDC
+   driver (the providers are described, nothing programs them), the UFS PHY's two
+   gates are spelled but nothing votes them yet, and the SoC-owned XNU patches.
 2. **Board DTS.** Must be authored from the format 1 ADT facts
    (`enchilada-facts/`, `scripts/make-enchilada-adt.py`) and the live device
    tree. The GPU wiring arrives from the SoC dtsi; the board file now also
@@ -246,7 +248,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: twenty-five checks, `all-checks True`, and a fifteen-step
+Measured on this host: twenty-six checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -360,7 +362,7 @@ added are the `&rpmhcc`/`&gcc`/`&gpucc`/`&dispcc`/`&dsi0_phy` parents; the four
 PM8998 rails added the `&rsc` overlay and the `&vreg_*` supplies.
 
 `python scripts/check-dts-structure.py` exits 0 and prints `ok: 2 device trees,
-999 lines, brackets and statements balanced`. It is the gate that replaces the
+1029 lines, brackets and statements balanced`. It is the gate that replaces the
 throwaway line filter this draft used earlier: a property value may span lines
 (`<0x0 0x01d84000 0x0 0x2500>`, the 103-byte panel command list), so the
 scanner accumulates text until a `;` with no `<`, `(` or `[` left open, tracks
@@ -733,6 +735,92 @@ votes CX at all.  The `assigned-clocks`/`assigned-clock-parents` pair upstream
 sets on `dsi0` is also deliberately absent, because `package/Sdm845DsiLink.c`
 programs PLL0 and the CNM mux itself and a second owner of that mux would fight
 it.
+
+## The RSC transport
+
+Everything the tree says about corners is a request. Nothing in the port had ever
+made one: until this change no source in `package/` wrote an RPMh command, so the
+provider above, the four rails and both display OPP tables were data a driver
+would have had to interpret -- and on the silicon, a vote sent to the wrong
+address is a write into a register that does not exist, which reads back as zero
+and looks like success.
+
+The transport is written from the driver's own table, not from the vendor's
+silence. `drivers/soc/qcom/rpmh-rsc.c` keeps one register map per RSC version and
+SDM845 reports major version 2, so the version-2.7 row applies: a TCS block is
+`drv_base + qcom,tcs-offset`, each TCS is 672 bytes apart, each command slot is 20
+bytes apart, and inside a slot the offsets are 0x30 MSGID, 0x34 ADDR, 0x38 DATA.
+At the TCS level 0x00 is IRQ_ENABLE, 0x04 IRQ_STATUS, 0x08 IRQ_CLEAR, 0x14
+CONTROL and 0x1C CMD_ENABLE. `__tcs_buffer_write()` fills a slot with MSGID, then
+ADDR, then DATA and sets the slot's bit in CMD_ENABLE; `__tcs_set_trigger()` then
+clears CONTROL's AMC trigger and its enable bit (writing and reading back until the
+read matches), writes the enable bit, and finally writes enable plus trigger -- one
+write, no read-back, because that is the write the hardware latches. The
+completion is the TCS's own IRQ_STATUS bit; the handler clears CMD_ENABLE and
+writes IRQ_CLEAR, and so does this module when the poll sees the bit.
+
+`package/Sdm845Rsc.h` quotes the measured windows (`0x179e0000` + 0x100 for the DRV
+block, `0x179e0d00` + 0x3000 for the TCS block), the twelve register offsets and
+the two bits the sequence needs (`AMC_ENABLE` 1 << 16, `AMC_TRIGGER` 1 << 24, plus
+`MSGID_LEN` 8, `MSGID_WRITE` 1 << 16, `MSGID_RESP_REQ` 1 << 8). Half of the
+registers are named and only a third are used, on purpose: the table is quoted in
+full so a reader can see which ones this module refuses to touch.
+`package/Sdm845Rsc.c` exposes one function, `Sdm845RscWrite(config, tcs_id,
+commands, count, wait_for_completion, result)`, and refuses everything it cannot do
+honestly: a TCS outside the two active ones, more than sixteen commands, an address
+above the 19-bit resource field, a missing callback, a zero budget, a TCS whose
+CMD_ENABLE is already set (`Busy`), a CONTROL that will not latch
+(`WriteNotLatched`) and a poll that runs out (`Timeout`, leaving the TCS alone
+rather than clearing a vote it did not see complete). It never writes the DRV
+window: the module holds `drv_base` only to derive the TCS base, and the checker
+asserts no absolute `0x179e....` literal survives outside the configuration.
+
+The tree's `rsc` node now spells the same geometry: both windows, `qcom,tcs-offset
+= <0xd00>`, `qcom,drv-id = <2>`, `#mbox-cells = <1>` and the vendor's numeric
+`qcom,tcs-config = <2 2 0 3 1 3 3 1>`, whose first pair is the two active TCSes
+(upstream spells the same thing `<ACTIVE_TCS 2>, <SLEEP_TCS 3>, <WAKE_TCS 3>,
+<CONTROL_TCS 1>`). It deliberately carries **no** `interrupts`: the vendor overlay
+writes `<0x0 0x5 0x0>` for this mailbox and 5 is an ADT SPI index, not a GIC
+interrupt ID -- upstream's `<GIC_SPI 5>` compiles to 37, because `GIC_SPI` is 32.
+Every other interrupt number in this tree has the same problem (the GMU's 304, the
+GPU's 300, mdss's 83 are all indices), so the whole map sits 32 below the IDs the
+binding wants; that sweep is its own change, and until it lands an `interrupts`
+property here would encode a number this repository could not agree with itself
+about. Nothing reads the line today: the module polls.
+
+`package/test_sdm845rsc.c` runs the sequence against a fake mailbox with two
+windows, a 0x3000-byte TCS block and a 0x100-byte DRV block, logging every access so
+the test can assert the sixteen accesses of a single write byte for byte, including
+the three CONTROL writes with their read-backs and the final `CMD_ENABLE = 0` /
+`IRQ_CLEAR = 1`. It pins the three derived addresses (`0x179E0D1C`, `0x179E0FB4`,
+`0x179E0FFC`) so a geometry change cannot silently move them, counts the polls a
+timeout takes, models a CONTROL that never latches and a completion that arrives
+only on the fourth poll, and refuses thirteen bad calls without touching the bus.
+
+`python scripts/check-rsc-vote.py` exits 0 with `ok: package/Sdm845Rsc.h's 12 TCS
+registers, the 672/20 byte geometry and the 0x179e0000+0xd00 windows match the
+driver's ver-2.7 table and the tree's rsc node (qcom,drv-id = 2, tcs-offset 0xd00,
+tcs-config <2 2 0 3 1 3 3 1>, no interrupt yet), and the test pins the three
+derived addresses`. Twenty mutations under `work/tmp/rsc_vote_negatives.py` exit 1:
+each of the twelve offsets moved one at a time (ADDR onto DATA's, STATUS onto
+CLEAR's, RESP one word up), the TCS stride at 640, the command stride at 24,
+`MSGID_WRITE` at bit 15, the AMC trigger at bit 20, `MSGID_LEN` at 9, the TCS offset
+at 0xc00, the DRV base four kilobytes up, a third active TCS, the TCS window one
+page short, the TCS window one page late, the DRV window down to a word, the RSC
+node missing a whole window, `qcom,tcs-offset` disagreeing with its own ranges,
+`qcom,drv-id` at 3, the active pair config at 3, an `interrupts` property coming
+back, the test's `0x179E0FB4` moved a byte, and the module hard-coding the TCS base
+instead of deriving it.
+
+Two things are still missing before a vote reaches a rail. The first is the
+address: an RPMh command carries a 19-bit resource address (slave id << 16 |
+offset), and this repository has not yet measured which slave and which offset the
+CX rail is at -- the vendor's `rpmh-regulator-ldoNN` containers name the resource
+(`ldoa14`) but not the register the command lands in. The second is a caller: no
+board module invokes `Sdm845RscWrite`, so `Sdm845Rsc` is a transport with a green
+test and no traffic, which is the honest state to be in until the address is
+measured. The GPU path is unaffected: its cold-start votes go through the GMU's own
+RSCC window at `0x506a000 + 0x23000`, which is a different block entirely.
 
 ## IOMMU cells
 

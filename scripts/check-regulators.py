@@ -40,8 +40,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Measured from the device: /soc/mailbox@179e0000.
 RSC_BASE = 0x179E0000
-RSC_WINDOW = 0x40000
+RSC_DRV_WINDOW = 0x100
 RSC_TCS = 0x179E0D00
+RSC_TCS_WINDOW = 0x3000
 UPSTREAM_BASE = 0x179C0000
 
 CONTAINER_COMPATIBLE = 'qcom,pm8998-rpmh-regulators'
@@ -149,25 +150,44 @@ def check_rsc_base(path, text, nodes, problems):
     where = f'{path}:{line_of(text, node["start"])}'
     where = f'{where}: {node["name"]}'
     body = own_body(text, node)
-    found = re.search(r'reg\s*=\s*<([^>]*)>;', body)
+    # Two windows, not one: the DRV block the registers live behind, then the TCS block the driver
+    # reaches with qcom,tcs-offset. Both are quoted from /soc/mailbox@179e0000.
+    found = re.search(r'reg\s*=\s*((?:<[^>]*>\s*,?\s*)+);', body, re.S)
     if found is None:
         problems.append(f'{where}: no reg property')
         return
-    cells = [int(token, 0) for token in NUMBERS.findall(found.group(1))]
-    if len(cells) != 4:
-        problems.append(f'{where}: reg has {len(cells)} cells, the board uses 2+2')
-        return
-    base = (cells[0] << 32) | cells[1]
-    size = (cells[2] << 32) | cells[3]
-    if base != RSC_BASE:
-        problems.append(f'{where}: starts at {base:#x}, but /soc/mailbox@179e0000 '
-                        f'puts the RSC at {RSC_BASE:#x} (upstream writes {UPSTREAM_BASE:#x})')
-    if size != RSC_WINDOW:
-        problems.append(f'{where}: spans {size:#x} bytes, the device declares {RSC_WINDOW:#x}')
+    windows = []
+    for group in re.findall(r'<([^>]*)>', found.group(1)):
+        cells = [int(token, 0) for token in NUMBERS.findall(group)]
+        if len(cells) != 4:
+            problems.append(f'{where}: a reg group has {len(cells)} cells, the board uses 2+2')
+            return
+        windows.append(((cells[0] << 32) | cells[1], (cells[2] << 32) | cells[3]))
+    expected = ((RSC_BASE, RSC_DRV_WINDOW), (RSC_TCS, RSC_TCS_WINDOW))
+    if len(windows) != len(expected):
+        problems.append(f'{where}: reg describes {len(windows)} window(s), '
+                        f'the mailbox node has {len(expected)} (DRV then TCS)')
+    else:
+        for (base, size), (want_base, want_size), what in (
+            (windows[0], expected[0], 'DRV'),
+            (windows[1], expected[1], 'TCS'),
+        ):
+            if base != want_base or size != want_size:
+                problems.append(f'{where}: the {what} window is {base:#x}+{size:#x}, the device '
+                                f'declares {want_base:#x}+{want_size:#x}')
+        drv_base, drv_size = windows[0]
+        tcs_base, tcs_size = windows[1]
+        if drv_base != RSC_BASE:
+            problems.append(f'{where}: starts at {drv_base:#x}, but /soc/mailbox@179e0000 '
+                            f'puts the RSC at {RSC_BASE:#x} (upstream writes {UPSTREAM_BASE:#x})')
+        if tcs_base < drv_base + drv_size and drv_base < tcs_base + tcs_size:
+            problems.append(f'{where}: the DRV and TCS windows overlap')
+        offset = tcs_base - drv_base
+        if offset != RSC_TCS - RSC_BASE:
+            problems.append(f'{where}: the TCS window starts {offset:#x} past the DRV window, '
+                            f'qcom,tcs-offset is {RSC_TCS - RSC_BASE:#x}')
     if node['name'] != f'rsc@{RSC_BASE:x}':
         problems.append(f'{where}: the node name says {node["name"]}, the measured base is {RSC_BASE:#x}')
-    if not (base <= RSC_TCS and RSC_TCS + 0x3000 <= base + size):
-        problems.append(f'{where}: the window does not cover the TCS block at {RSC_TCS:#x}+0x3000')
 
 
 def check_container(path, text, nodes, problems):
