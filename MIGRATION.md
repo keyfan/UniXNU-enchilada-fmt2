@@ -161,6 +161,22 @@ and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 before a fetch can mask it. The workflow needs the fork and the SoC layer
 published under the two repository names it names.
 
+## Measured: `unixnu fetch`
+
+`unixnu fetch` exits 0 on this host and writes `unixnu.lock`: every git source
+resolves to a commit (xnu `d8b80295118e`, edk2 `cfb93724a06f`, and the
+libplatform/libdispatch/libpthread/corecrypto-2023/AvailabilityVersions/
+IOStorageFamily/mu_basecore family). The step clones into `out/feeds/`; on this
+Windows account git's schannel backend cannot acquire credentials, so the run
+used an OpenSSL backend and the local proxy from a workspace `HOME`
+(`work/tmp/git-home`). `git submodule` inside mu_basecore (libfdt, mipisyst,
+brotli, libspdm) is a shell script, so that one step needs the sandbox lifted on
+this host; the Linux runner does it as part of the normal checkout.
+
+The lock is committed: `status` now shows every feed pinned except `sdm845`,
+which stays `local = "../UniXNU-sdm845-common"` until the SoC layer is published
+as a git feed, hence the "not reproducible: 1 local source(s)" line.
+
 ## Why this order
 
 The format 2 path replaces the hand-rolled probe blocks with the upstream

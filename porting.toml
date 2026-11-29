@@ -25,7 +25,7 @@ evidence = [
   { kind = "source", reference = "board.toml", result = "Schema-2 board description with the Adreno650/AdrenoPM4/AdrenoFirmware components, 64 GB userdata window and the format-1 payload route." },
   { kind = "source", reference = "feeds.toml", result = "Local sdm845 SoC feed pointing at ../UniXNU-sdm845-common." },
   { kind = "source", reference = "MIGRATION.md", result = "Migration log: blockers, measured `unixnu status`/`defconfig`/`tree` output and the fork-catalog rationale." },
-  { kind = "measurement", reference = "unixnu tree -D ../UniXNU-enchilada-fmt2", result = "Exit 0 on this Windows host after the device fork's junction/hard-link fallback; out/enchilada/ipados-17.7.11-21H461/enchilada/tree holds drivers/Adreno650, kits/{AdrenoFirmware,AdrenoPM4,ArmSmmu4K,enchilada}, patches/xnu, package, components.toml, .cache/firmware, build and the copied scripts/." },
+  { kind = "source", reference = "MIGRATION.md", result = "Measured on this host: `unixnu tree -D ../UniXNU-enchilada-fmt2` exits 0 after the device fork's junction/hard-link fallback; out/enchilada/ipados-17.7.11-21H461/enchilada/tree holds drivers/Adreno650, kits/{AdrenoFirmware,AdrenoPM4,ArmSmmu4K,enchilada}, patches/xnu, package, components.toml, .cache/firmware, build and the copied scripts/." },
 ]
 
 [[area]]
