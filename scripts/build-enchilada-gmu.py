@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Build the board GPU cold-start objects (SDM845 GCC votes, GPUCC, GMU SMMU, GMU, the board spans, the window binder, the window adapters, the order, the board entry) into one archive.
+"""Build the board GPU and display objects (SDM845 GCC votes, GPUCC, DISPCC, GMU SMMU, GMU, the board spans, the window binder, the window adapters, the order, the board entry) into one archive.
 
-The nine board sources are plain C and link against the pinned kits/AdrenoFirmware HFI transport.
+The ten board sources are plain C and link against the pinned kits/AdrenoFirmware HFI transport.
 Compilation reuses the XNU build record of an existing kernel C file so the flags, include paths and
 target triple are exactly the kernel's; only the source and the output object are substituted.
 """
@@ -19,6 +19,7 @@ RECORD = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/I
 SOURCES = [
     (ROOT / 'package/Sdm845Gcc.c', OUT / 'Sdm845Gcc.o'),
     (ROOT / 'package/Sdm845Gpucc.c', OUT / 'Sdm845Gpucc.o'),
+    (ROOT / 'package/Sdm845Dispcc.c', OUT / 'Sdm845Dispcc.o'),
     (ROOT / 'package/Sdm845Gmu.c', OUT / 'Sdm845Gmu.o'),
     (ROOT / 'package/Sdm845GmuSmmu.c', OUT / 'Sdm845GmuSmmu.o'),
     (ROOT / 'package/Sdm845GmuBoardConfig.c', OUT / 'Sdm845GmuBoardConfig.o'),

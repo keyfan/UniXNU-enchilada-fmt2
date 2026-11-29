@@ -25,6 +25,15 @@ hardware clock-tree read-back, and — only when asked — FABIA `gpu_cc_pll1` f
 `Sdm845GmuSmmu.c` / `Sdm845GmuSmmu.h` program the GMU's own SMMU context: the S2CR/CBAR words, the
 LPAE tables the caller supplies, and the fault decode.
 
+`Sdm845Dispcc.c` / `Sdm845Dispcc.h` are the display half of the same clock work: the two GCC display
+GPLL0 gates (`0x52004` bits 18 and 19, `BRANCH_HALT_DELAY`), `gcc_disp_ahb_clk`/`gcc_disp_axi_clk`, and
+the DISPCC branches from bus to function (`ahb`, `axi`, `mdp`, `mdp_lut`, `rot`, `vsync`), after
+programming `disp_cc_mdss_mdp_clk_src` to the 200 MHz row (`CFG 0x00000405`, source GPLL0 main) or the
+300 MHz row (`0x00000403`) through the shared-RCG sequence. The display rows that need `disp_cc_pll0`
+(344/430 MHz) and the DSI link clocks are refused or left out: their parents are the DSI PHY PLLs, which
+this board code does not program. `0x52004` carries the two GPU gates as well, so each vote re-reads the
+register instead of reusing the probe snapshot.
+
 `Sdm845GmuBoardConfig.c` / `Sdm845GmuBoardConfig.h` turn the board's memory spans into a
 `Sdm845GmuConfig`: they check the alignment, the fixed windows (the icache at IOVA `0x4000` and at
 least 64 KiB, `dummy` at `0x60000000`, 16 KiB each for the log and the HFI table), the 32-bit IOVA
@@ -73,6 +82,10 @@ Host tests (they build and run on any host, no device needed):
   hardware-gated and NOC-FSM halt reporting, the shared `0x52004` read-modify-write, a stuck branch,
   injected I/O errors and the argument checks.
 - `test_sdm845gpucc.c`: the CX GDSC, the parked `gmu_clk_src` write, FABIA PLL1 and the 500 MHz row.
+- `test_sdm845dispcc.c`: the two display clock rows through the shared-RCG sequence, the idempotent
+  re-program, a swallowed CFG write, the ten branch votes on a cold and on a warm board, the shared
+  `0x52004` register (the GPU bits must survive), hardware-gated and NOC-FSM halt reporting, a stuck
+  branch, the unsupported rows and the argument/I/O refusals.
 - `test_sdm845gmusmmu.c`: the geometry checks, the install path, the refusals and the fault decode.
 - `test_sdm845gmuboardconfig.c`: the four-window layout and its refusals — a wrong IOVA, a short
   window, an unaligned span, the firmware sizes, the poll budget, CPU and IOVA aliasing, a firmware
@@ -91,7 +104,7 @@ Host tests (they build and run on any host, no device needed):
   board-config and SMMU refusals that must happen before any stage, the stop-at-first-failure order,
   and the default-ops fallback.
 
-Build entries: `scripts/build-enchilada-gmu.py` archives these nine sources for the kernel link, and
+Build entries: `scripts/build-enchilada-gmu.py` archives these ten sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is
 `Sdm845GccEnableGpu` → `Sdm845GpuccBringUp` → `Sdm845GmuSmmu` → `Sdm845GmuColdStart`: the GPLL0 gates
 feed the RCG the GPUCC step programs, and the GMU is only touched once both are live.

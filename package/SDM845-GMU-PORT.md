@@ -60,6 +60,12 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
    start wants. `package/Sdm845GmuPlatform.c` binds them (`Sdm845GmuPlatformBind`) and wraps the clock
    (`Sdm845GmuPlatformServices`); it bounds every access and counts reads, writes and barriers so a
    fault can be attributed. `package/test_sdm845gmupplatform.c` covers the refusals.
+7. **The display clocks, when the panel is used** — `package/Sdm845Dispcc.c` votes the two GCC display
+   GPLL0 gates (`0x52004` bits 18/19), `gcc_disp_ahb_clk`/`gcc_disp_axi_clk` and the six DISPCC
+   branches, after programming `disp_cc_mdss_mdp_clk_src` to its 200 MHz row (CFG `0x00000405`, source
+   GPLL0 main, divider field 5) or 300 MHz row (`0x00000403`, field 3). The 344/430 MHz rows and the DSI
+   link clocks are refused: their parents are `disp_cc_pll0` and the DSI PHY PLLs, which this board code
+   does not program. `package/test_sdm845dispcc.c` covers the rows, the votes and the refusals.
 
 ## Still missing before a device boot
 
@@ -134,6 +140,7 @@ Host-test coverage, one line per module:
 |---|---|
 | `package/test_sdm845gcc.c` | Six GPU branch votes, the four halt kinds, the shared `0x52004` read-modify-write, a stuck branch, injected I/O errors, argument checks |
 | `package/test_sdm845gpucc.c` | CX GDSC, the shared-RCG `gmu_clk_src` write and its read-back, FABIA PLL1, the 500 MHz row, a dropped CFG write |
+| `package/test_sdm845dispcc.c` | The two display MDP rows through the shared-RCG sequence, the ten display branch votes, the shared `0x52004` register with the GPU bits, the halt rules, a stuck branch, the unsupported rows |
 | `package/test_sdm845gmu.c` | Load-and-start phases 1-8, the 4/3/14/10 cold start, `SetFreq`, `PowerGx`, ten refusal/fault/timeout/mismatch controls |
 | `package/test_sdm845gmusmmu.c` | SMMU geometry, the measured defaults, the install path, the refusals, the fault decode |
 | `package/test_sdm845gmuboardconfig.c` | The four-window layout, the arena carve, the firmware and poll-budget checks, the alignment/IOVA/window/aliasing refusals |

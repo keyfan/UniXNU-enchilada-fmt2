@@ -58,8 +58,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The nine board GPU modules are plain C: compile them with the runner's clang and run the
-      # host tests before the network steps, so a source regression fails here and not after a fetch.
+      # The ten board GPU and display modules are plain C: compile them with the runner's clang and run
+      # the host tests before the network steps, so a source regression fails here and not after a fetch.
       - name: Build and run the board GPU host tests
         working-directory: device
         run: |
@@ -71,6 +71,8 @@ jobs:
             -o build/host/test_sdm845gmuboardconfig
           clang -std=c11 -Wall -Wextra -Werror -I package \
             package/Sdm845Gpucc.c package/test_sdm845gpucc.c -o build/host/test_sdm845gpucc
+          clang -std=c11 -Wall -Wextra -Werror -I package \
+            package/Sdm845Dispcc.c package/test_sdm845dispcc.c -o build/host/test_sdm845dispcc
           clang -std=c11 -Wall -Wextra -Werror -I package \
             package/Sdm845GmuSmmu.c package/test_sdm845gmusmmu.c -o build/host/test_sdm845gmusmmu
           clang -std=c11 -Wall -Wextra -Werror -I package -I kits/AdrenoFirmware \
@@ -96,8 +98,9 @@ jobs:
             package/Sdm845GpuWindows.c package/Sdm845GmuPlatform.c \
             package/test_sdm845gpuwindows.c -o build/host/test_sdm845gpuwindows
           for test in test_sdm845gcc test_sdm845gmuboardconfig test_sdm845gpucc \
-                      test_sdm845gmusmmu test_sdm845gmu test_sdm845gmupplatform \
-                      test_sdm845gpubringup test_sdm845gpuprobe test_sdm845gpuwindows; do
+                      test_sdm845dispcc test_sdm845gmusmmu test_sdm845gmu \
+                      test_sdm845gmupplatform test_sdm845gpubringup test_sdm845gpuprobe \
+                      test_sdm845gpuwindows; do
             echo "== $test"
             ./build/host/$test
           done

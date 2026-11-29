@@ -162,9 +162,9 @@ the kernel toolchain are not on this host. The workflow in
 `.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
 tree → porting-record check); before that it compares `scripts/package.sh`
 against the upstream template (it must stay byte-identical), before the network
-steps it compiles the nine board GPU modules with the runner's clang and runs
-their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
-`test_sdm845gpucc`, `test_sdm845gmusmmu`, `test_sdm845gmu`,
+steps it compiles the ten board GPU and display modules with the runner's clang
+and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
+`test_sdm845gpucc`, `test_sdm845dispcc`, `test_sdm845gmusmmu`, `test_sdm845gmu`,
 `test_sdm845gmupplatform`, `test_sdm845gpuwindows`,
 `test_sdm845gpubringup`, `test_sdm845gpuprobe`),
 and it runs the four cross-repo
@@ -435,6 +435,24 @@ both GPLL0 gates. The halt rules are not simplified: `BRANCH_HALT`/`BRANCH_VOTED
 status bit and only waits 10 µs, and a branch whose `hwcg` bit is set is not polled at all.
 `package/test_sdm845gcc.c` covers cold and warm boards, the hardware-gated and NOC-FSM halt reports, the
 shared-register write, a stuck branch, injected I/O errors and the argument checks.
+
+## DISPCC display clocks
+
+The display tree is the GPU one with a different parent set. `disp_cc_mdss_mdp_clk_src`
+(`cmd_rcgr 0x2088`, `hid_width 5`, `clk_rcg2_shared_ops`) takes GPLL0 main as source 4, so the 200 MHz row
+is CFG `0x00000405` (divider field 5, `300*2/6`) and the 300 MHz row is `0x00000403` (field 3,
+`300*2/4`); both go through the same shared-RCG sequence the GPUCC module uses. The 344 MHz and 430 MHz
+rows need `disp_cc_pll0` and the DSI link clocks need the PHY PLLs, so `Sdm845DispccProgramMdpClock`
+refuses them (`Sdm845DispccClockNotSupported`) rather than guessing a divider. `Sdm845DispccEnableDisplay`
+then votes ten branches in order: the two GCC display GPLL0 gates (`0x52004` bits 18/19,
+`BRANCH_HALT_DELAY`), `gcc_disp_ahb_clk` (`0xb00c`, hwcg-aware) and `gcc_disp_axi_clk` (`0xb024`,
+`BRANCH_VOTED`), then the six DISPCC branches `ahb 0x4004`, `axi 0x4008`, `mdp 0x200c`, `mdp_lut 0x201c`,
+`rot 0x2014` and `vsync 0x2024`. `0x52004` carries the two GPU gates as well, so each vote re-reads the
+register instead of reusing the probe snapshot; the test pins that the GPU bits survive.
+`package/test_sdm845dispcc.c` runs thirteen scenarios — the two rows, the idempotent re-program, a
+swallowed CFG write, cold and warm boards, the shared register, hwcg and NOC-FSM halt reporting, a stuck
+branch, the unsupported rows and the argument/I/O refusals — against a two-window fake that tells GCC and
+DISPCC apart by cookie, not by offset.
 
 ## GPUCC bring-up
 
