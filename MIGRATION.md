@@ -21,7 +21,7 @@ images until this path resolves and builds.
 | `package/` | `FFT-infra/UniXNU-alioth` `A650Gmu.c/.h`, `GpuPowerBoard.h` | reference GMU cold start, not yet adapted |
 | `scripts/build-adreno650.py` | `FFT-infra/UniXNU-alioth` | the GPU archive recipe |
 | `scripts/package.sh` | upstream template | byte-identical, never edited |
-| `porting.toml` | format 1 repo | 991 KB; needs re-checking against the format 2 component set |
+| `porting.toml` | rewritten | 13 schema-1 areas describing this format-2 tree; `porting-record.py check` passes |
 
 ## Board amendments vs. the reference skeleton
 
@@ -104,6 +104,25 @@ submodule dirs are empty); its pinned revision is `34c80648e10b`. The remaining
 submodules are still empty — `unixnu fetch` will materialise them, and the
 "not reproducible" line is the local `sdm845` feed, expected until
 `unixnu.lock` is written on a real checkout.
+
+## Measured: porting record
+
+The format 1 record was 991 KB and referenced the old tree's `evidence/`,
+`scripts/` and `drivers/Native*` paths, and its `gpu` area mixed plain strings
+into `evidence` — `porting-record.py check` crashed on the first string
+(`AttributeError: 'str' object has no attribute 'get'`, line 99).
+
+Rebuilt `porting.toml` as 13 areas for this tree (all required IDs present,
+`Adreno650` covered by the gpu area, concrete fields everywhere). The record
+now describes what this repository actually contains and marks the ported
+stages as `planned` until a format-2 image boots.
+
+```
+$ python scripts/porting-record.py check --device work/UniXNU-enchilada-fmt2
+enchilada: 13 structured areas checked
+$ echo $?
+0
+```
 
 ## Why this order
 
