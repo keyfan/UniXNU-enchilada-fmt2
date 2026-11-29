@@ -73,17 +73,20 @@ evidence = [
 id = "memory"
 status = "planned"
 components = ["ArmCpu", "ArmSmmu4K"]
-paths = ["dts/enchilada.dts", "MIGRATION.md"]
+paths = ["dts/enchilada.dts", "MIGRATION.md", "scripts/check-iommu-cells.py"]
 inputs = ["SDM845 memory map from the format-1 facts (DRAM at 0x80000000 + 0x100000000 and 0x180000000 + 0xfc8a0000).", "ArmSmmu4K kit for the apps SMMU."]
 configuration = ["[payload.adt] owns 0x80000000 bytes of memory and marks the root volume by UUID.", "[userdata] covers LBA 0x186f40..0xe217fa at 4096 bytes per sector for the 64 GB unit."]
-procedure = ["Boot and read the ADT memory map from the payload.", "Verify that the owned memory window does not overlap the firmware or the payload."]
-findings = ["The reference board's userdata window (0x1d06ffa) belongs to a 128 GB unit and would overrun this 64 GB device by about 4.5x.", "The SMMU must be described in the SoC DTSI before any driver can attach streams."]
+procedure = ["Boot and read the ADT memory map from the payload.", "Verify that the owned memory window does not overlap the firmware or the payload.",
+  "Check the IOMMU cell counts with scripts/check-iommu-cells.py, which holds every iommus group to its provider and exits 0 on this tree."]
+findings = ["The reference board's userdata window (0x1d06ffa) belongs to a 128 GB unit and would overrun this 64 GB device by about 4.5x.", "The SMMU must be described in the SoC DTSI before any driver can attach streams.",
+  "The Apps SMMU was copied from the vendor overlay with one iommu cell and no interrupts, while mdss alone passes two numbers to it (0x880 0x8, 0xc80 0x8): the mask would have been parsed as another phandle. It is now generated from upstream v6.6 (qcom,sdm845-smmu-500 plus arm,mmu-500, two cells, one global interrupt and 64 context-bank interrupts), and scripts/check-iommu-cells.py refuses to let the count drift back."]
 completion = ["The ADT memory map matches the physical DRAM and userdata writes stay inside the last LBA."]
 limits = ["SMMU context installation has only been exercised by the format-1 probe, not by the Adreno650 path.", "The reserved-memory map is checked offline (21 regions, 344.3 MiB, no overlap) but the DRAM node still folds two live-FDT ranges into one and leaves the last 0x3760000 unclaimed."]
 next_action = ["Verify the folded DRAM range and the 21 carve-outs against /proc/iomem on hardware, then port the SMMU context path to the Adreno650 driver."]
 evidence = [
   { kind = "source", reference = "MIGRATION.md", result = "Records the measured 50.41 GiB userdata window and the 128 GB reference-board correction." },
   { kind = "source", reference = "scripts/check-board-memory.py", result = "Measured ok: 21 reserved regions inside 0x80000000+0x1fc8a0000, 344.3 MiB reserved, no overlap; an overlap, a region below/above DRAM, a misaligned base and a moved gpu_region each exit 1." },
+  { kind = "source", reference = "scripts/check-iommu-cells.py", result = "Measured ok: 2 IOMMU providers declare the cells their consumers pass (adreno_smmu 1, apps_smmu 2), 4 iommus groups carry exactly that many numbers; six mutations (one cell, a lost compatible, three numbers at a consumer, a missing or wrong #global-interrupts, an unknown provider label) each exit 1." },
 ]
 
 [[area]]

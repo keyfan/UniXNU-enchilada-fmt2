@@ -187,7 +187,7 @@ and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 the firmware test compiles the array the generator derives from
 `firmware/a630_gmu.bin` first, which is why the generator runs at the top of that
 Those checks are not listed here any more. `scripts/run-checks.py` holds the
-table and the workflow calls it twice: `--stage pre` for the eleven checks that
+table and the workflow calls it twice: `--stage pre` for the twelve checks that
 need only this repository and the SoC layer (trees and contracts, the memory map,
 the link inputs, the command blobs, the firmware image, the driver's weak globals
 and the HFI wire facts), so a source regression fails before a fetch can mask it,
@@ -231,7 +231,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: fourteen checks, `all-checks True`, and a fifteen-step
+Measured on this host: fifteen checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -416,6 +416,46 @@ omitted and the GPU power domains are described only through `gpucc`'s two
 GDSCs, which is what the board's own cold start uses. And `dsi1`/`dp` do not
 exist in this draft, so the four DISPCC parents they would add are left out;
 their absence is a true statement about the tree, not an oversight.
+
+## IOMMU cells
+
+The Apps SMMU was the one node the clock work did not touch, and it was wrong in
+the way that only a device tree can be wrong: `compatible = "qcom,sdm845-smmu-v500"`
+and `#iommu-cells = <1>` copied from the vendor overlay, while every consumer in
+both trees passes two numbers. `mdss` alone carries
+`iommus = <&apps_smmu 0x880 0x8>, <&apps_smmu 0xc80 0x8>` — a stream index and a
+mask — so with one cell declared, the mask would have been parsed as another
+phandle and the tree would have compiled and meant the wrong thing. There is no
+`dtc` on this host, which is why nothing said so.
+
+Upstream v6.6 says what the part is: `"qcom,sdm845-smmu-500", "arm,mmu-500"`,
+`#iommu-cells = <2>`, one global interrupt and 64 context-bank interrupts (SPI 65,
+then 96-118, 181-192 and 315-343). The node in `dts/sdm845.dtsi` is now generated
+from that text by `work/tmp/r407_apps_smmu.py`, which refuses to emit anything
+unless it finds exactly 65 `GIC_SPI … IRQ_TYPE_LEVEL_HIGH` entries starting at 65
+and ending at 343; the raw cells are `GIC_SPI` (0) and `IRQ_TYPE_LEVEL_HIGH` (4),
+because there is still no `dt-bindings` on the include path. The Adreno SMMU next
+to it was already right and is left alone: `"qcom,sdm845-smmu-v2",
+"qcom,adreno-smmu", "qcom,smmu-v2"` with one cell, two global interrupts and ten
+interrupts, which is what the GMU's `<&adreno_smmu 5>` expects.
+
+`scripts/check-iommu-cells.py` holds the two providers to the count their
+consumers pass, keeps their compatible strings equal to the upstream binding's,
+and requires a provider that declares `#global-interrupts` to carry the
+interrupts themselves with three cells in every group. It runs in the `pre` stage
+of `scripts/run-checks.py`, so it costs nothing on the runner. Measured:
+`ok: 2 IOMMU providers declare the cells their consumers pass (adreno_smmu 1,
+apps_smmu 2), 2 provider node(s) keep the upstream compatible strings, and 4
+iommus group(s) carry exactly that many numbers`.
+
+Six mutations under `work/tmp/iommu_cells_negatives.py` are caught and restored
+byte for byte: the Apps SMMU falling back to one cell, losing `"arm,mmu-500"`, a
+consumer passing three numbers (`extra numbers are parsed as another phandle`),
+the missing `#global-interrupts`, a wrong global count, and an `iommus` pointing
+at a label that is not an IOMMU provider. One bug was found by writing them:
+`#global-interrupts = <1>;` contains the substring `interrupts = <1>;`, so the
+first version of the interrupts regex "found" one interrupt of one cell — the
+pattern now needs `(?<![-\w])` in front of the property name.
 
 ## Measured: the defconfig link inputs
 
