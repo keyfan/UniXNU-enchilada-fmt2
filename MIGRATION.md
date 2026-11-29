@@ -261,8 +261,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: thirty-three checks in the table, `all-checks True` over
-the thirty-five rows the wrapper runs, and a fifteen-step workflow whose only
+Measured on this host: thirty-four checks in the table, `all-checks True` over
+the thirty-six rows the wrapper runs, and a fifteen-step workflow whose only
 hand-written `python scripts/...` line is the generator.
 
 ### The record is a claim about the tree
@@ -2509,6 +2509,45 @@ instead of the constant actually mapped, `defines` could not see enum members (t
 enumerators), the bounds rules were whole-file so one function satisfied both, `IODeviceMemory::withRange(`
 also matched the command-DB mapping, and two smoke assertions appeared in several cases so deleting one
 in the right case passed.
+
+### The cold start leaves the GX domain off, on purpose
+
+`Sdm845GmuPowerGx()` has existed since the legacy boot tail landed: it sends HFI id 30 with the level,
+takes the `GMU_OOB_GPU_SET` handshake (16/24 on this chip, 30/31 on a newer one), and reads
+`GMU_SPTPRAC_PWR_CLK_STATUS` back to prove the rail came up. `package/test_sdm845gmu.c` exercises it
+three ways and `package/test_sdm845gpupath.c` walks it end to end. Nothing in `drivers/` called it.
+
+That is not a cosmetic gap, because a cold start **deliberately** leaves GX collapsed: the boot slumber
+vote at the tail of the legacy path asks the firmware to keep the rail down until someone turns it on.
+So the driver's next lines -- allocate the ring, install the SQE image, start the CP -- write into a
+powered-down domain. On this chip those writes do not fault. They are dropped, and the CP then waits
+forever for a buffer nobody filled: a bring-up that hangs with no error anywhere, which is the same
+shape of failure as the missing clock vote above and just as invisible in a diff.
+
+The someone is upstream's `hw_init()`, which opens with the comment "Make sure the GMU keeps the GPU on
+while we set it up" and calls `a6xx_gmu_set_oob(&a6xx_gpu->gmu, GMU_OOB_GPU_SET)`, refusing the rest of
+the bring-up if that fails. The level it powers at is the **fastest** OPP, because
+`a6xx_gmu_pwrlevels_probe()` ends with `gmu->current_perf_index = gmu->nr_gpu_freqs - 1` over a table
+whose last entry is 710 MHz -- index 7, not a middle level that would come up at three quarters of the
+rate the OPP table promises.
+
+`drivers/Adreno650/ShengGmuPower.h` carries that as `SHENG_GMU_BOOT_PERF_INDEX 7u` plus two inline
+translations, `ShengGmuPowerGx()` and `ShengGmuSetFreq()`, which go through
+`ShengGmuBoardDevice`/`ShengGmuCopyDevice` like the rest of the shim -- the copy-back matters because a
+refused vote can still have poisoned the HFI queues or consumed the one startup attempt, and a retry that
+forgot either would re-enter a sequence the firmware has already seen. `NativeAdrenoService.cpp` calls it
+after the cold start and before the ring, and the chain below is now gated on `gx_on` rather than on
+`started` alone, so `ready_` can no longer be set with the rail down.
+
+`work/tmp/power_smoke.c` pins the level, the two argument refusals on both entry points, the
+`StateMismatch` a device without a completed startup gets, the `Argument` an out-of-range level gets, the
+`Poisoned` a poisoned device keeps across the crossing, and that no refusal wrote a register. It builds as
+C and as C++, because the driver that calls the header is C++.
+`scripts/check-gmu-power-on.py` holds the level, the translations, the refusals, the call site's order and
+the `gx_on` gate; `work/tmp/power_negatives.py` mutates each of those sixteen ways and every one is
+caught. Two of those mutations found real holes: the status rule accepted any call to the board function
+even when the join then invented its own return value, and the gate rule matched
+`!gx_on` as a prefix, so `!gx_on_seen` passed.
 
 ## The composition
 

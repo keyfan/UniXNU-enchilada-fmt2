@@ -77,6 +77,7 @@ CHECKS = [
     ("driver-symbols", "check-driver-symbols.py", [], ("pre",), False),
     ("gmu-abi-shim", "check-gmu-abi-shim.py", [], ("pre",), False),
     ("gmu-clock-order", "check-gmu-clock-order.py", [], ("pre",), True),
+    ("gmu-power-on", "check-gmu-power-on.py", [], ("pre",), False),
     ("gpu-windows", "check-gpu-windows.py", [], ("pre",), True),
     ("hfi-wire", "check-hfi-wire.py", [], ("pre",), False),
     ("config", "check-selected-config.py", [], ("post",), True),

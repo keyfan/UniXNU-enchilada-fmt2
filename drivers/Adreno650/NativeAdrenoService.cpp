@@ -29,6 +29,7 @@
 #include "ShengGmuCommandDb.h"
 #include "ShengGmuClock.h"
 #include "ShengGmuClockSource.h"
+#include "ShengGmuPower.h"
 #include "NativeAdrenoSmmuService.h"
 #include <pexpert/pexpert.h>
 #if __has_include("ShengGmuSource.h")
@@ -67,6 +68,10 @@ class NativeAdrenoGpuService : public IOService {
     ShengGmuIo gmu_io_{};
     ShengGmuDevice gmu_device_{};
     ShengGmuStartupResult gmu_startup_{};
+    /* What the GX power-on learned, kept so the first submission and a later diagnostic can see the level
+     * the rail came up at and the two SPTPRAC words around it. */
+    Sdm845GmuGxResult gx_result_{};
+    unsigned gx_perf_index_=0;
     NativeAdrenoFirmwareView firmware_{};
     /* The two clock windows, mapped for the life of the service: ShengGmuClockPowerUp runs against
      * them and every halt poll in the board modules goes through their accessors. */
@@ -499,7 +504,29 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                         started,gmu_startup_.load.firmware_ready_observed,
                                         gmu_startup_.load.hfi_ready_observed,
                                         gmu_startup_.protocol.stage);
-                                    if(started==ShengGmuSuccess && !gpu_context_ready_) {
+                                        /* The cold start brings SPTPRAC up and leaves GX collapsed on purpose: the
+                                         * boot slumber vote at the tail of the legacy path asks the firmware to keep
+                                         * the rail off until someone turns it on. a6xx_gpu.c's hw_init() is that
+                                         * someone, through GMU_OOB_GPU_SET, at the fastest OPP -- and everything below
+                                         * this line (the ring, the SQE, the CP start) touches GPU registers the GX
+                                         * domain owns, so a CP started with GX off hangs on its first indirect write
+                                         * instead of failing. */
+                                        bool gx_on=false;
+                                        if(started==ShengGmuSuccess) {
+                                            const ShengGmuStatus powered=ShengGmuPowerGx(
+                                                &gmu_device_,SHENG_GMU_BOOT_PERF_INDEX,&gx_result_);
+                                            gx_perf_index_=SHENG_GMU_BOOT_PERF_INDEX;
+                                            gx_on=powered==ShengGmuSuccess && gx_result_.gx_on;
+                                            IOLog("NativeAdreno: GX power status=%d level=%u gx=%u before=%08x after=%08x "
+                                                "vote=%d oob_polls=%u\n",
+                                                powered,gx_perf_index_,gx_result_.gx_on,gx_result_.gx_before,
+                                                gx_result_.gx_after,gx_result_.vote_status,gx_result_.oob_polls);
+                                            if(!gx_on)
+                                                IOLog("NativeAdreno: GX rail did not come up; the CP stays stopped\n");
+                                        }
+                                    if(started==ShengGmuSuccess && !gx_on) {
+                                        /* Deliberately nothing: the ring, SQE and CP are all GX-domain registers. */
+                                    } else if(started==ShengGmuSuccess && !gpu_context_ready_) {
                                         IOLog("NativeAdreno: ring/SQE refused: the GPU context (iommus 0/1) is not built\n");
                                     } else if(started==ShengGmuSuccess) {
                                         IOReturn ring_status=ring_mem_.allocate(ring_bytes,40,true,ring_bytes);

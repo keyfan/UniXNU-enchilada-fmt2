@@ -233,3 +233,18 @@ if the six branches came up. The driver maps the two windows itself (`ShengGmuCl
 measured from `dts/sdm845.dtsi`), because this board publishes no clock-controller service.
 `scripts/check-gmu-clock-order.py` holds the order, the refusals, the bounds checks and the call site;
 `work/tmp/clock_smoke.c` runs seven cases in C11 and C++17 over a fake register file.
+
+The clock was not the last uncalled pair. `package/Sdm845Gmu.c`'s `Sdm845GmuPowerGx` and
+`Sdm845GmuSetFreq` were host-tested too, and the driver called neither, which left the GX domain
+collapsed while it wrote the ring, the SQE and the CP start — all GX-domain registers. A cold start
+leaves that domain off on purpose, because the legacy boot tail votes the boot slumber; upstream's
+`hw_init()` is what takes the vote back. Those writes do not fault on this chip, they are dropped, so
+the CP would have waited for a buffer that was never written and nothing would have logged a reason.
+`drivers/Adreno650/ShengGmuPower.h` carries the level the probe leaves in `current_perf_index`
+(`nr_gpu_freqs - 1`, index 7 of `{0, 257, 342, 414, 520, 596, 675, 710}` MHz) and translates both
+entry points through `ShengGmuBoardDevice`/`ShengGmuCopyDevice`, because a refused vote can still
+poison the queues or spend the one startup attempt. The service now gates the ring path on
+`gx_on` rather than on `started` alone, so `ready_` cannot be set with the rail down.
+`scripts/check-gmu-power-on.py` holds the level, the translation and the gate;
+`work/tmp/power_smoke.c` runs the refusals in C11 and C++17 and asserts that none of them touched a
+register.

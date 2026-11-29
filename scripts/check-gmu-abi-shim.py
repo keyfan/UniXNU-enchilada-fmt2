@@ -64,13 +64,15 @@ COMMAND_DB_BYTES = 0x20000
 # coverage rule is "every ShengGmu name a driver file names is defined by a header in this directory" --
 # so it has to be counted, or the rule would report ShengGmuPowerResult as undefined.
 SHIM_HEADERS = ("ShengGmu.h", "ShengGmuCommandDb.h", "ShengGmuSource.h", "ShengGmuVotesSource.h",
-                "ShengGmuCommandDbSource.h", "ShengGmuClock.h", "ShengGmuClockSource.h")
+                "ShengGmuCommandDbSource.h", "ShengGmuClock.h", "ShengGmuClockSource.h",
+                "ShengGmuPower.h")
 ABI_HEADERS = 5
 DRIVER_FILES = ("NativeAdrenoService.cpp", "NativeAdrenoGmuConfig.cpp", "NativeAdrenoGmuConfig.h",
                 "NativeAdrenoGmuPlatform.cpp", "NativeAdrenoGmuPlatform.h")
 # Include guards and include names, not symbols the shim has to define.
 NOT_SYMBOLS = {"ShengGmu", "ShengGmuSource", "ShengGmuVotesSource", "ShengGmuCommandDb",
-               "ShengGmuCommandDbSource", "ShengGmuH", "ShengGmuClock", "ShengGmuClockSource"}
+               "ShengGmuCommandDbSource", "ShengGmuH", "ShengGmuClock", "ShengGmuClockSource",
+               "ShengGmuPower"}
 
 
 def mask_comments(text: str) -> str:
@@ -420,7 +422,8 @@ def main() -> int:
           f"profiles (a650 icache {0xffc000:#x}/debug {0x7000:#x} at {0x60400000:#x}, a630 icache {0x10000:#x}/debug "
           f"{0x4000:#x} at {LEGACY_DEBUG_IOVA:#x}), picks one from the chip id's major 6 minor 3, the assembler reads "
           f"the layout instead of a second copy of the numbers, and the service passes {CHIP_ID:#010x} into it "
-          f"(the clock join in ShengGmuClock.h and ShengGmuClockSource.h carries its own names too)")
+          f"(the clock join in ShengGmuClock.h and ShengGmuClockSource.h, and the GX power-on in "
+          f"ShengGmuPower.h, carry their own names too)")
     return 0
 
 
