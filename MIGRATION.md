@@ -253,7 +253,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: twenty-eight checks, `all-checks True`, and a fifteen-step
+Measured on this host: twenty-nine checks, `all-checks True`, and a fifteen-step
 workflow whose only hand-written `python scripts/...` line is the generator.
 
 ## Measured: the live device tree
@@ -988,9 +988,57 @@ shrunk so the table falls outside it, the node-address sentence removed, and
 call moved out of the read path no longer satisfies the guard rule, and a bare
 string no longer satisfies the test's entry rule.
 
-Nothing calls the reader yet either. Calling it needs a payload that can read the
-region the bootloader advertises, and the next slice of work is to hand its result
-to `Sdm845RpmpdInit()` and let `Sdm845DisplayBringUp` ask for a corner.
+### The chain, joined
+
+`package/Sdm845CornerVote.c` is the caller the previous three rounds lacked: it
+attaches to the table, resolves `"cx.lvl"`, initialises the voter with the address
+it found, and turns a rate into a vote. Three pieces of the design are worth
+stating because they are the places a chain usually breaks:
+
+- **The reader is used as a reader.** `Sdm845CmdDbLookupAddress()` collapses two
+  different facts into `IdNotFound`: a table that never listed the rail, and a
+  table that listed it with a zero. The chain calls `Sdm845CmdDbLookup()` and
+  checks the entry itself, so a zero address surfaces as `NoRail` while
+  `db_status` still records what the table said.
+- **The address is never spelled.** The module holds no `0x` literal of four
+  digits or more — `check-corner-vote.py` refuses one — so the only way a vote can
+  reach a wrong register is if the table's entry is wrong, which is a fact about
+  the firmware, not about this code.
+- **The three failures stay distinct.** `CommandDb` means the table would not
+  read (bad magic, a window smaller than 144 bytes, a walk off the end) and
+  nothing was written; `NoRail` means the table read but had no usable address;
+  `Transport` means the command was built and the TCS refused it, which is the
+  only one that can leave a slot half-written. The header's comment states that
+  contract and the checker requires the sentences.
+
+`package/test_sdm845cornervote.c` builds the firmware table byte for byte in a
+4 KiB window at `0x861e0000` (one BCM slave, `"cx.lvl"` → `0x00012C00`, and
+`"ebi.lvl"`) and a TCS window at `0x179e0d00`, then asserts the words the
+transport left: for 430 MHz a message id of `0x00010108`, the table's address in
+`CMD_ADDR`, `0x00000100` in `CMD_DATA`, `CMD_ENABLE` reclaimed to zero and
+`IRQ_CLEAR` set; for a descent to 19.2 MHz a message id of `0x00010008` with the
+same reclaim and one poll. It also covers a missing rail, a zero address, a bad
+magic, a 143-byte window (refused before a single read), an I/O failure inside
+the walk, a rate above 430 MHz, twelve argument refusals, a transport that fails
+mid-sequence (leaving `current_corner` where it was) and every status name.
+
+`python scripts/check-corner-vote.py` exits 0 with `ok:
+package/Sdm845CornerVote.c resolves the CX rail through Sdm845CmdDb (id "cx.lvl",
+no literal address), hands that address to Sdm845Rpmpd, and its test pins the
+command words end to end (MSGID 0x00010108 / ADDR 0x00012c00 / DATA 0x00000100,
+descent MSGID 0x00010008)`. Twelve mutations under
+`work/tmp/corner_vote_negatives.py` exit 1: the header's `NoRail` sentence
+reworded, `cmd_db_read_addr` removed from it, the caller switched to
+`LookupAddress()` (the checker names the mistake), `"cx.lvl"` spelled by hand, an
+invented `address = 0x00012C00u`, the `NoAddress` branch returning `Transport`,
+the pinned rail address one byte off, the ascent message id losing its response
+bit, the descent claiming one, the data word naming `NOM_L1`, the test dropping
+its bad-magic case, and the build script dropping the object.
+
+What is still missing is a *payload* that can read the region the bootloader
+advertises and then call `Sdm845CornerVoteRate()` from
+`Sdm845DisplayBringUp`. The chain is now one function call away instead of three
+modules apart.
 
 ## IOMMU cells
 

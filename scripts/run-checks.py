@@ -60,6 +60,7 @@ CHECKS = [
     ("rsc-vote", "check-rsc-vote.py", [], ("pre",), True),
     ("rpmpd-vote", "check-rpmpd-vote.py", [], ("pre",), True),
     ("cmddb", "check-cmddb.py", [], ("pre",), True),
+    ("corner-vote", "check-corner-vote.py", [], ("pre",), True),
     ("board-memory", "check-board-memory.py", [], ("pre",), False),
     ("archives-linked", "check-archives-linked.py", [], ("pre",), False),
     ("dsi-blobs", "check-dsi-command-blobs.py", [], ("pre",), False),
