@@ -197,6 +197,13 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       left in `Sdm845GmuResult.sptprac_status`; the test runs that case with a fake that never reports ready.
       `Sdm845GmuPowerGx` now picks 16/24 on a legacy device and 30/31 on a newer one
       (`a6xx_gmu.c:259-293`, `:307`), and the device carries the legacy flag the load recorded.
+- [x] The composition, in which every stage runs in one call — `package/test_sdm845gpupath.c` gives
+      `Sdm845GpuProbe` the production steps over four fake windows and the real image: the six GCC votes,
+      the GPUCC clock and branches, the SMMU context bank under the measured `ID1 0x20008005`, the bulk
+      copy at `0x00043f80`, the CM3 posting `0xbabeface`, the legacy tail, `HFI_CTRL_STATUS` bit 0, the
+      4/3/14/10 messages and no CM3/AO fault; then the first `PowerGx`, which is the only caller of the
+      legacy 16/24 pair. `work/tmp/gpupath_negatives.py` breaks each stage in turn and requires the
+      composition to fail on the expected check.
 - [ ] Build the tree and the payload on Linux CI (the local Windows host has no dtc, no XNU build
       records and no Linux toolchain; `unixnu tree` itself now runs here through the junction fallback).
 
@@ -218,6 +225,7 @@ Host-test coverage, one line per module:
 | `package/test_sdm845gpuwindows.c` | The six window adapters, the per-window counters, the pinned minimums, the bounds checks at the last word, the clock cookie and wait accounting |
 | `package/test_sdm845gpubringup.c` | The GCC → GPUCC → SMMU → GMU order, the stop-at-first-failure rule, the completed mask, the stage names, argument and partial-table refusals |
 | `package/test_sdm845gpuattach.c` | The six window refusals (missing, short, misaligned), the RSCC slice derived from the core window, the firmware/poll/SID/CbNDX defaults, the caller's limits, GCC running to completion over the fake window, GPUCC stopping the walk before it writes, the untouched late windows and the intact guards |
+| `package/test_sdm845gpupath.c` | All four production stages in one call over one fake board: the six votes, `gmu_clk_src` on GPLL0/1.5, the context bank for SID 4 with the caller's root table, the real image in ITCM, `0xbabeface`, the legacy tail, `HFI_CTRL_STATUS` bit 0, the 4/3/14/10 order, no CM3/AO fault, then the first `PowerGx` taking the GX headswitch down through 16/24 |
 | `package/test_sdm845gpuprobe.c` | The plan joins, the SMMU defaults, the zeroed device, the plan/board/SMMU refusals that precede every stage, the stop-at-first-failure order, the default-ops fallback |
 
 `package/Sdm845GpuBringUp.c` is the one entry point a board or driver caller uses instead of the

@@ -173,11 +173,11 @@ the kernel toolchain are not on this host. The workflow in
 `.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
 tree → porting-record check); before that it compares `scripts/package.sh`
 against the upstream template (it must stay byte-identical), before the network
-steps it compiles the fifteen board GPU and display modules with the runner's clang
+steps it compiles the sixteen board GPU and display modules with the runner's clang
 and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gmufirmware`, `test_sdm845gpucc`, `test_sdm845dispcc`,
 `test_sdm845panelpower`, `test_sdm845dsilink`, `test_sdm845dsipanel`,
-`test_sdm845gpuattach`,
+`test_sdm845gpuattach`, `test_sdm845gpupath`,
 `test_sdm845gmusmmu`, `test_sdm845gmu`, `test_sdm845gmupplatform`,
 `test_sdm845gpuwindows`, `test_sdm845gpubringup`, `test_sdm845gpuprobe`);
 the firmware test compiles the array the generator derives from
@@ -750,6 +750,42 @@ The probe stops at the first stage that fails, so on a fake register file that r
 GCC stage runs to completion (seven writes) and the GPUCC stage stops it on the CX domain's status
 before writing anything. The host test pins exactly that, plus every window guard, so the join is
 exercised end to end without hardware.
+
+## The composition
+
+Every module has a host test and `test_sdm845gpuattach.c` runs the production steps over one fake
+register file, but both stop where the next stage begins: the attach test's fake reports a GPUCC status
+timeout before any of that stage's writes, and `test_sdm845gpuprobe.c` replaces the four steps with stub
+ops entirely. So nothing ran GCC, GPUCC, the SMMU install and the GMU cold start with the real image in
+one call — which is where a defect in the wiring lives: a callback the probe copies but never uses, a
+status the bring-up drops between stages, a register the next stage finds changed.
+
+`package/test_sdm845gpupath.c` is that one call. It builds four fake windows at the attach header's
+minima (`0x1f0000` GCC, `0x9000` GPUCC, `0x10000` SMMU, plus the GMU's three), hands `Sdm845GpuProbe`
+the production ops and the real 32 KiB `Sdm845GmuFirmwareImage`, and asserts the whole chain: six GCC
+votes with `all_on` and no hwcg shortcut; `gmu_clk_src` on the 200 MHz row with both branches up; the
+context bank routed to SID 4 with the caller's `0xa8301000` root table under the measured ID1
+`0x20008005`; the image at `CM3_ITCM_START` from `0x00043f80`; the CM3 posting `0xbabeface`; the legacy
+tail's rail request and SPTPRAC; `HFI_CTRL_STATUS` bit 0; the 4/3/14/10 messages with one
+acknowledgement each; and no CM3 or AO fault. 64 checks.
+
+Two things this test taught, both worth keeping:
+
+* **A fake that reports success instead of what was written makes the poll decoration.** The first
+  version's GCC window cleared `CBCR_CLK_OFF` on every write, so a mutated stage that kept the gate set
+  still walked through the halt poll — the negative control caught nothing. The fake now stores the
+  written word, and the control (`the GCC vote never lets go of the gate`) fails where it should.
+* **A cold start leaves the GX domain off.** Upstream's `a6xx_gmu_fw_start` only votes the boot slumber
+  in `a6xx_gmu_gfx_rail_on`; the first `GMU_OOB_GPU_SET` belongs to the power-up path, so
+  `SPTPRAC_PWR_CLK_STATUS` reads `0xc0 | 0x28` afterwards. The module test pinned that; the composition
+  test now drives the following `Sdm845GmuPowerGx` as well, which is also the only place the legacy
+  16/24 pair is used, and watches the headswitch bits come down.
+
+What it does not prove: the HFI wire format (the peer is a documented double, not a model of the
+queues), any real register or timing, or the driver-side C++ integration. Those need the Linux build and
+a boot. A separate mutation script (`work/tmp/gpupath_negatives.py`) breaks each stage in turn — the
+GPUCC row, the HFI init write, the S2CR index, the GCC gate, the board's legacy flag — and requires the
+composition to fail on the expected line, then restores every file.
 
 ## GPUCC bring-up
 

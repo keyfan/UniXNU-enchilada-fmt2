@@ -236,6 +236,15 @@ Host tests (they build and run on any host, no device needed):
   defaults, the SID and CbNDX defaults, the caller's own tables and limits, and the first two stages
   actually running through the real modules: GCC completes against the fake window and GPUCC stops the
   walk before it writes, with every later window still untouched and the guards on all six intact.
+- `test_sdm845gpupath.c`: the composition — the production steps of all four stages run end to end
+  against one fake board (GCC at 0x00100000, GPUCC at 0x05090000, the GMU SMMU at 0x05040000 with the
+  measured ID1 `0x20008005`, and the GMU's three windows), with the real 32 KiB image: the six votes
+  land, `gmu_clk_src` ends on GPLL0/1.5 with both branches on, the context bank routes SID 4 with the
+  caller's root table, the image is in ITCM from `0x00043f80`, the CM3 posts `0xbabeface`, the legacy
+  tail brings SPTPRAC up, the queues answer (`HFI_CTRL_STATUS` bit 0), the 4/3/14/10 messages go out,
+  and no CM3 or AO fault is raised. The cold start deliberately leaves the GX domain off — upstream's
+  `a6xx_gmu_fw_start` only votes the boot slumber — so the test then drives the first `PowerGx` and
+  watches the headswitch bits come down through the legacy 16/24 pair.
 
 Build entries: `scripts/build-enchilada-gmu.py` archives these fifteen sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is

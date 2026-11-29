@@ -94,6 +94,12 @@ generated object also defines the driver's two weak names --
 `NativeAdrenoService.cpp` looks for them by address and not by header;
 `scripts/check-driver-symbols.py` holds the two sides together.
 
+The host tests cover each module alone and, since this round, the composition too:
+`package/test_sdm845gpupath.c` runs the production steps of all four stages in one
+call against one fake board with the real image, so the order and the register
+handoff between them are exercised without hardware. It is the closest thing to a
+boot this repository can run on Windows.
+
 The image is loaded the way an a630 loads one: `a6xx_gmu.c:1640` marks the
 family legacy, and the legacy branch copies the whole file into
 `GMU_CM3_ITCM_START` word by word (the 32 KiB runs on into DTCM) instead of
