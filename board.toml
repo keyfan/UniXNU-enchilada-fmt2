@@ -256,10 +256,14 @@ volume = "ENCHILADAESP"
 size_mib = 144
 loader = "firmware"
 title = "enchilada first boot: XNU to console"
-# scripts/unixnu/devicetree.py:306 reads payload.dram_size from the [payload] table
-# itself (not from [payload.adt]) and rejects any value that differs from the single
-# device_type="memory" range in the hardware DTS.  MUST stay in sync with the DTS.
-dram_size = "0x1fc8a0000"
+# scripts/unixnu/devicetree.py:302-306 reads payload.dram_size from the [payload]
+# table itself (not from [payload.adt]) and rejects any value that differs from the
+# single device_type="memory" range in the hardware DTS.  That check cannot catch a
+# fold that is wrong on both sides: this number and the DTS node once said
+# 0x1fc8a0000, 133 MiB more than the two banks the live FDT declares.  The value
+# below is the fold of those banks (0x80000000+0xc0000000 and 0x140000000+0xbd4a0000,
+# contiguous), 5.96 GiB, and scripts/check-board-memory.py holds both files to it.
+dram_size = "0x17d4a0000"
 # The kernel command line the payload volume hands to DarwinBoot (payload.py:117
 # reads this list, joins it with spaces and refuses anything not matching
 # [A-Za-z0-9_.-]+(=[A-Za-z0-9_.,/\-:=]+)?, max 1000 bytes).  These are the values

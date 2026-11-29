@@ -356,17 +356,20 @@ and `statement is never terminated`. Five mutated copies under
 node close, an unclosed `<`, an extra `}` and an unclosed `[` — while the
 untouched copy still prints the ok line.
 
-`python scripts/check-board-memory.py` exits 0 and prints `ok: 21 reserved
-regions inside 0x80000000+0x1fc8a0000 (7.95 GiB), 344.3 MiB reserved, no
-overlap`. It parses the board `memory@` node and every labelled `reg = <hi lo
-shi slo>` inside `reserved-memory`, then enforces the three rules the payload
-allocator depends on: each carve-out sits inside the declared DRAM, no two
-overlap, and every base and size is 4 KiB aligned. The GMU firmware window is
-additionally pinned to the measured `0x8c415000+0x2000`, because the GPU cold
-start loads `a630_gmu.bin` from there. Five negative copies exit 1: an overlap
-(`param_mem (0xac200000+0x100000) overlaps ramoops at 0xac200000`), a region
-below and one above DRAM, a misaligned base
-(`mtp_mem: base 0xac700800 is not 4 KiB aligned`) and a moved GPU window.
+`python scripts/check-board-memory.py` exits 0 and prints `ok: the memory node
+folds the live FDT's 2 banks (0x80000000+0xc0000000, 0x140000000+0xbd4a0000)
+into 0x80000000+0x17d4a0000 (5.96 GiB), 21 reserved regions inside it, 344.3
+MiB reserved, no overlap`. It parses the board `memory@` node and every
+labelled `reg = <hi lo shi slo>` inside `reserved-memory`, then enforces the
+rules the payload allocator depends on: the node is the fold of the two banks
+the live FDT declares, `board.toml`'s `payload.dram_size` is that same fold,
+each carve-out sits inside it, no two overlap, and every base and size is
+4 KiB aligned. The GMU firmware window is additionally pinned to the measured
+`0x8c415000+0x2000`, because the GPU cold start loads `a630_gmu.bin` from
+there. Eight mutations in `work/tmp/board_memory_negatives.py` exit 1: the
+fold claiming 133 MiB more than the banks hold, `dram_size` disagreeing with
+it, the node keeping the banks apart, a lost `device_type`, a region above the
+second bank, an overlap, a misaligned base and a moved GPU window.
 
 ## Clock and power-domain cells
 
@@ -919,6 +922,35 @@ the firmware image does not share a span; each failure carries its own status
 giving the icache all remaining bytes. `package/test_sdm845gmuboardconfig.c` pins
 the layout arithmetic and fifteen refusals, including that a rejected config leaves
 the caller's struct untouched.
+
+### The DRAM fold was 133 MiB too generous
+
+The board node used to read `reg = <0x0 0x80000000 0x1 0xfc8a0000>`, and the
+comment beside it claimed the live FDT declared `0x80000000 + 4 GiB` then
+`0x180000000 + 0xfc8a0000`. The FDT this phone carries says something else:
+
+    /memory
+       ddr_device_type = 0x7
+       device_type = "memory"
+       reg = <0x0 0x80000000 0x0 0xc0000000  0x1 0x40000000 0x0 0xbd4a0000>
+
+two banks, `0x80000000 + 3 GiB` and `0x140000000 + 0xbd4a0000`, and the second
+begins exactly where the first ends. Their exact fold is `0x80000000 +
+0x17d4a0000`, 5.96 GiB -- the 6 GB SKU this board describes -- while the node
+and `board.toml`'s `payload.dram_size` both said `0x1fc8a0000`, 7.94 GiB.
+
+That pair is why nothing caught it: `devicetree.py:302-307` compares the two
+files and refuses the build when they disagree, so two files carrying the *same*
+wrong number pass. The payload would have handed DarwinBoot a `dram-size` whose
+last 133 MiB the phone does not decode, which is exactly the kind of window a
+kernel discovers by writing to it. The checker now pins the two banks (with the
+FDT dump as the provenance), folds them itself, and compares both files against
+its own arithmetic, so a future edit has to disagree with the dump, not with the
+other file.
+
+The `0x3760000` the old comment mentioned ("deliberately not claimed") was the
+8 GB SKU's tail; this board's last claimable byte is `0x1fd49ffff`.
+
 
 ## Board entry
 

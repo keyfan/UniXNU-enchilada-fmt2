@@ -5,14 +5,22 @@
 The board file declares one DRAM node and the reserved-memory carve-outs that
 the payload allocator must never hand out.  dtc is not available on every host
 that edits this repository, and a broken carve-out does not fail until the
-kernel boots, so the three rules that matter are checked here directly:
+kernel boots, so the rules that matter are checked here directly:
 
-  1. every reserved region lies inside the declared DRAM node,
-  2. no two reserved regions overlap,
-  3. every region is 4 KiB aligned and non-empty.
+  1. the memory node is the fold of the two banks the live FDT declares,
+  2. every reserved region lies inside that window,
+  3. no two reserved regions overlap,
+  4. every region is 4 KiB aligned and non-empty,
+  5. the GPU firmware window is where the format 1 port measured it.
 
-The GPU firmware window is additionally pinned to the address the format 1
-port measured, because the GPU cold start reads the firmware from there.
+Rule 1 exists because ``scripts/unixnu/devicetree.py:302-307`` accepts exactly
+one DRAM range and compares ``payload.dram_size`` against it: a fold that is a
+few MiB too large passes that check, agrees with ``board.toml``, and still hands
+the kernel memory the phone does not have.  The banks below are the ones
+``/memory`` carries in the live FDT dump (``work/tmp/live-fdt/
+enchilada-live.dtb``, ``reg = <0x0 0x80000000 0x0 0xc0000000 0x1 0x40000000 0x0
+0xbd4a0000>``), and they are contiguous at 0x140000000, so the fold loses
+nothing but the second base.
 """
 import argparse
 import pathlib
@@ -21,12 +29,14 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-MEMORY = re.compile(
-    r"memory@[0-9a-fA-F]+\s*\{[^}]*?reg\s*=\s*<\s*"
-    r"0x[0-9a-fA-F]+\s+0x[0-9a-fA-F]+\s+0x[0-9a-fA-F]+\s+0x[0-9a-fA-F]+"
-    r"\s*>",
-    re.S,
+# (base, size) of each bank, in the order the live FDT lists them.
+DRAM_BANKS = (
+    (0x0000000080000000, 0x00000000C0000000),
+    (0x0000000140000000, 0x00000000BD4A0000),
 )
+
+MEMORY = re.compile(r"memory@[0-9a-fA-F]+\s*\{[^}]*\}", re.S)
+REGISTER_GROUPS = re.compile(r"<\s*([^>]*?)\s*>")
 REGION = re.compile(
     r"([A-Za-z0-9_]+):\s*[A-Za-z0-9,_@.-]+\s*\{\s*"
     r"reg\s*=\s*<\s*0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s+"
@@ -34,6 +44,13 @@ REGION = re.compile(
 )
 GPU_REGION = (0x8C415000, 0x2000)
 ALIGNMENT = 0x1000
+
+
+def fold(banks):
+    """The single (base, size) that covers ``banks`` without a gap."""
+    base = banks[0][0]
+    end = banks[-1][0] + banks[-1][1]
+    return base, end - base
 
 
 def strip_comments(text):
@@ -59,14 +76,25 @@ def strip_comments(text):
 
 
 def parse_memory(text):
+    """Every (base, size) the memory node's reg declares."""
     match = MEMORY.search(text)
     if match is None:
-        raise SystemExit("no memory@ node with a two-cell reg found")
-    body = re.search(r"reg\s*=\s*<([^>]*)>", match.group(0)).group(1)
-    cells = [int(cell, 16) for cell in body.split()]
-    base = (cells[0] << 32) | cells[1]
-    size = (cells[2] << 32) | cells[3]
-    return base, size
+        raise SystemExit("no memory@ node found")
+    node = match.group(0)
+    if 'device_type = "memory"' not in node:
+        raise SystemExit("the memory@ node does not declare device_type = \"memory\"")
+    reg = re.search(r"reg\s*=\s*(.*?);", node, re.S)
+    if reg is None:
+        raise SystemExit("the memory@ node has no reg")
+    ranges = []
+    for group in REGISTER_GROUPS.findall(reg.group(1)):
+        cells = [int(cell, 16) for cell in group.split()]
+        if len(cells) != 4:
+            raise SystemExit(f"the memory@ node holds a {len(cells)}-cell range, not 4")
+        ranges.append(((cells[0] << 32) | cells[1], (cells[2] << 32) | cells[3]))
+    if not ranges:
+        raise SystemExit("the memory@ node holds no range")
+    return ranges
 
 
 def parse_regions(text):
@@ -75,6 +103,30 @@ def parse_regions(text):
         regions.append((name, (int(hi, 16) << 32) | int(lo, 16),
                         (int(shi, 16) << 32) | int(slo, 16)))
     return regions
+
+
+def check_dram_size(path, folded_size):
+    """board.toml's payload.dram_size must be the same fold.
+
+    ``devicetree.py`` compares the two and refuses to build when they differ,
+    but two files that carry the same wrong number pass that check, which is
+    how 0x1fc8a0000 survived in both.
+    """
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python < 3.11 on an old runner
+        return [f"{path.name}: tomllib is missing, cannot compare payload.dram_size"]
+    if not path.is_file():
+        return [f"{path}: no such board manifest"]
+    data = tomllib.loads(path.read_bytes().decode("utf-8"))
+    declared = data.get("payload", {}).get("dram_size")
+    if declared is None:
+        return []
+    value = int(str(declared), 0)
+    if value != folded_size:
+        return [f"{path.name}: payload.dram_size is {value:#x}, the memory node's fold is "
+                f"{folded_size:#x}"]
+    return []
 
 
 def main():
@@ -87,12 +139,41 @@ def main():
         raise SystemExit(f"{path}: no such board device tree")
     text = strip_comments(path.read_text(encoding="utf-8"))
 
-    memory_base, memory_size = parse_memory(text)
+    problems = []
+    for base, size in DRAM_BANKS:
+        if base % ALIGNMENT or size % ALIGNMENT or not size:
+            problems.append(f"the pinned bank {base:#x}+{size:#x} is not whole 4 KiB pages")
+    for (base, size), (next_base, _) in zip(DRAM_BANKS, DRAM_BANKS[1:]):
+        if base + size != next_base:
+            problems.append(
+                f"the pinned banks leave a gap: {base:#x}+{size:#x} ends at {base + size:#x}, "
+                f"the next starts at {next_base:#x}")
+
+    folded_base, folded_size = fold(DRAM_BANKS)
+    problems.extend(check_dram_size(ROOT / "board.toml", folded_size))
+    try:
+        memory = parse_memory(text)
+    except SystemExit as error:
+        problems.append(str(error))
+        memory = []
+
+    if len(memory) != 1:
+        if memory:
+            problems.append(
+                f"the memory node declares {len(memory)} ranges; devicetree.py:302 wants one, "
+                f"so the two banks must be folded into {folded_base:#x}+{folded_size:#x}")
+    else:
+        base, size = memory[0]
+        if (base, size) != (folded_base, folded_size):
+            problems.append(
+                f"the memory node is {base:#x}+{size:#x}, the live FDT's "
+                f"{len(DRAM_BANKS)} banks fold to {folded_base:#x}+{folded_size:#x} "
+                f"({folded_size / 2**30:.2f} GiB)")
+
     regions = parse_regions(text)
     if not regions:
-        raise SystemExit(f"{path}: no reserved-memory regions found")
+        problems.append("no reserved-memory regions found")
 
-    problems = []
     for name, base, size in regions:
         if size == 0:
             problems.append(f"{name}: empty region")
@@ -100,10 +181,10 @@ def main():
             problems.append(f"{name}: base {base:#x} is not 4 KiB aligned")
         if size % ALIGNMENT:
             problems.append(f"{name}: size {size:#x} is not 4 KiB aligned")
-        if base < memory_base or base + size > memory_base + memory_size:
+        if base < folded_base or base + size > folded_base + folded_size:
             problems.append(
                 f"{name}: {base:#x}+{size:#x} falls outside DRAM "
-                f"{memory_base:#x}+{memory_size:#x}")
+                f"{folded_base:#x}+{folded_size:#x}")
 
     ordered = sorted(regions, key=lambda item: item[1])
     for (name, base, size), (next_name, next_base, _) in zip(ordered, ordered[1:]):
@@ -126,9 +207,11 @@ def main():
         return 1
 
     total = sum(size for _, _, size in regions)
-    print(f"ok: {len(regions)} reserved regions inside "
-          f"{memory_base:#x}+{memory_size:#x} ({memory_size / 2**30:.2f} GiB), "
-          f"{total / 2**20:.1f} MiB reserved, no overlap")
+    banks = ", ".join(f"{base:#x}+{size:#x}" for base, size in DRAM_BANKS)
+    print(f"ok: the memory node folds the live FDT's {len(DRAM_BANKS)} banks ({banks}) into "
+          f"{folded_base:#x}+{folded_size:#x} ({folded_size / 2**30:.2f} GiB), "
+          f"{len(regions)} reserved regions inside it, {total / 2**20:.1f} MiB reserved, "
+          f"no overlap")
     return 0
 
 
