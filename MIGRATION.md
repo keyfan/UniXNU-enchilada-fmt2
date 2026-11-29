@@ -134,28 +134,32 @@ $ echo $?
 
 ## Measured: `unixnu tree` on Windows
 
-`unixnu tree` gets past module resolution and starts assembling
-`out/<device>/<profile>/<device>/tree`, then stops at the first link:
+`unixnu tree` now exits 0 on this host and assembles
+`out/<device>/<profile>/<device>/tree` with `drivers/Adreno650`, the kit
+directories, `patches/xnu`, `package`, `components.toml`, `.cache/firmware`,
+`build` and the copied `scripts/`.
 
-```
-File "...\scripts\unixnu\tree.py", line 27, in _link
-    link.symlink_to(Path(target).resolve())
-OSError: [WinError 1314] A required privilege is not held by the client
-```
+Windows refuses `os.symlink` without `SeCreateSymbolicLinkPrivilege` (WinError
+1314). The device fork's framework checkout therefore falls back in
+`scripts/unixnu/tree.py`: a directory junction for every module
+(`_winapi.CreateJunction`, no administrator needed) and a hard link for
+`components.toml`; edits to a module still take effect on the next build. The
+`package` module appears at `kits/<kit>` as before, and
+`scripts/unixnu/feeds.py` skips `git submodule` when the recorded entries are
+already checked out — that command is a shell script, and this snapshot keeps
+its former submodule directories as ordinary files.
 
-The assembler hard-links every module into the tree with `os.symlink`, and this
-Windows account has no `SeCreateSymbolicLinkPrivilege`. WSL is not installed on
-this host, so `tree`/`build` can only be exercised on the Linux CI runner. The
-workflow in `.github/workflows/format2.yml` does exactly that (status →
-defconfig → fetch → tree → porting-record check); before that it compares
-`scripts/package.sh` against the upstream template (it must stay byte-identical),
-and before the network steps it
-compiles the seven board GPU modules with the runner's clang and runs their host
-tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`, `test_sdm845gpucc`,
-`test_sdm845gmusmmu`, `test_sdm845gmu`, `test_sdm845gpubringup`,
-`test_sdm845gpuprobe`), so a source regression fails before a fetch can mask it.
-The workflow needs the fork and the SoC layer published under the two repository
-names it names.
+`unixnu build` still needs the Linux runner: the XNU compile records, `dtc` and
+the kernel toolchain are not on this host. The workflow in
+`.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
+tree → porting-record check); before that it compares `scripts/package.sh`
+against the upstream template (it must stay byte-identical), and before the
+network steps it compiles the seven board GPU modules with the runner's clang
+and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
+`test_sdm845gpucc`, `test_sdm845gmusmmu`, `test_sdm845gmu`,
+`test_sdm845gpubringup`, `test_sdm845gpuprobe`), so a source regression fails
+before a fetch can mask it. The workflow needs the fork and the SoC layer
+published under the two repository names it names.
 
 ## Why this order
 

@@ -30,6 +30,9 @@ jobs:
           repository: keyfan/UniXNU-fmt2
           path: UniXNU-fmt2
           token: ${{ secrets.GITHUB_TOKEN }}
+          # The fork keeps one recorded submodule (kits/XnuPrelink); fetching it here keeps the
+          # tree step off the network and independent of a shell script.
+          submodules: recursive
 
       - name: Check out the SDM845 SoC layer
         uses: actions/checkout@v4
