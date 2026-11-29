@@ -156,13 +156,15 @@ its former submodule directories as ordinary files.
 the kernel toolchain are not on this host. The workflow in
 `.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
 tree → porting-record check); before that it compares `scripts/package.sh`
-against the upstream template (it must stay byte-identical), and before the
-network steps it compiles the seven board GPU modules with the runner's clang
-and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
+against the upstream template (it must stay byte-identical), before the network
+steps it compiles the seven board GPU modules with the runner's clang and runs
+their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gpucc`, `test_sdm845gmusmmu`, `test_sdm845gmu`,
-`test_sdm845gpubringup`, `test_sdm845gpuprobe`), so a source regression fails
-before a fetch can mask it. The workflow needs the fork and the SoC layer
-published under the two repository names it names.
+`test_sdm845gpubringup`, `test_sdm845gpuprobe`), and it runs the two cross-repo
+checks that stand in for `dtc`/the kernel build (`check-opp-tables.py`,
+`check-dts-phandles.py`), so a source regression fails before a fetch can mask
+it. The workflow needs the fork and the SoC layer published under the two
+repository names it names.
 
 ## Measured: `unixnu fetch`
 
@@ -180,7 +182,7 @@ The lock is committed: `status` now shows every feed pinned except `sdm845`,
 which stays `local = "../UniXNU-sdm845-common"` until the SoC layer is published
 as a git feed, hence the "not reproducible: 1 local source(s)" line.
 
-## Measured: the SoC OPP tables
+## Measured: the SoC contracts
 
 `python scripts/check-opp-tables.py --soc ../UniXNU-sdm845-common` exits 0 and
 prints `ok: 7 gpu rows and 1 gmu rows agree with package/Sdm845Gmu.c (1 higher
@@ -193,6 +195,14 @@ declares the 400 MHz row the upstream driver later asks for. A drifted level is
 caught, not just a missing row: a copy with 596 MHz at level `0x100` makes the
 script exit 1 with `gpu: 596000000 Hz starts at level 320, the device tree says
 256`.
+
+`python scripts/check-dts-phandles.py --soc ../UniXNU-sdm845-common` exits 0 and
+prints `ok: 34 labels and 9 references resolve across .../dts/enchilada.dts,
+.../dts/sdm845.dtsi`. The device tree is split across the two repositories and
+neither host has `dtc`, so a `&label` the other file never defines would only
+fail on a Linux build; the check resolves every reference against both files and
+reports duplicate labels with both line numbers. A copy of the SoC dtsi with a
+`<&no_such_node>` reference exits 1 with the file and the line.
 
 ## Why this order
 
