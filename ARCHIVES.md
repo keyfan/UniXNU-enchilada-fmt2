@@ -49,3 +49,18 @@ The count that matters for the resolver is the `[kernel] archives` array in
 remaining 18 are tracked here rather than silently added, because an archive
 entry that names a missing script fails the tree assembly rather than the
 resolution step.
+
+## Board GPU cold start
+
+`package/Sdm845Gmu.c` is board code, not a component: it needs an archive entry of
+its own, tentatively `build-enchilada-gmu.py`, which compiles
+
+    package/Sdm845Gmu.c
+    kits/AdrenoFirmware/AdrenoFirmware.c
+    kits/AdrenoFirmware/AdrenoHfi.c
+    kits/AdrenoFirmware/AdrenoHfiStartup.c
+    kits/AdrenoFirmware/AdrenoHfiVotes.c
+
+into the kernel link. The kit sources are the pinned `kits/AdrenoFirmware` copy, so
+this mirrors how alioth's `build-adreno650.py` folds the same four files into
+`build/adreno740/libAdreno740.a`.
