@@ -46,10 +46,14 @@ images until this path resolves and builds.
    register names, interrupts and power/IOMMU references, plus the GPU/GMU OPP
    tables as raw-cell `opp-table` nodes (`dts/sdm845.dtsi`). `scripts/check-opp-tables.py`
    keeps those rows in step with the board startup table, because the two live
-   in different repositories. Still missing: the clock phandles (symbolic clock
-   IDs are comments because `dt-bindings` is not on the include path, and the
-   board code votes the clocks itself), the RPMh/PDC driver, and the SoC-owned
-   XNU patches.
+   in different repositories. The clock tree is spelled as raw cells too — every
+   `clocks`, `power-domains` and `resets` group on the GPU, GMU, SMMU, display,
+   DSI PHY and UFS nodes, with `rpmhcc` and the board's 38.4 MHz `xo_board` fixed
+   clock, because `dt-bindings` is not on the include path;
+   `scripts/check-clock-cells.py` holds each number to the binding header it came
+   from — see "Clock and power-domain cells". Still missing: the RPMh/PDC driver,
+   the nine-clock UFS refinement's ICE/PHY aux parents (spelled, but nothing
+   programs them yet), and the SoC-owned XNU patches.
 2. **Board DTS.** Must be authored from the format 1 ADT facts
    (`enchilada-facts/`, `scripts/make-enchilada-adt.py`) and the live device
    tree. The GPU wiring arrives from the SoC dtsi; the board file now also
@@ -182,9 +186,10 @@ and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
 `test_sdm845gpuwindows`, `test_sdm845gpubringup`, `test_sdm845gpuprobe`);
 the firmware test compiles the array the generator derives from
 `firmware/a630_gmu.bin` first, which is why the generator runs at the top of that
-step. It then runs the six cross-repo checks that stand in for `dtc`/the kernel
-build (`check-opp-tables.py`, `check-dts-phandles.py`, `check-dts-structure.py`,
-`check-board-memory.py`, `check-dsi-command-blobs.py`, `check-gmu-firmware.py`), plus
+step. It then runs the seven cross-repo checks that stand in for `dtc`/the kernel
+build (`check-opp-tables.py`, `check-dts-phandles.py`, `check-clock-cells.py`,
+`check-dts-structure.py`, `check-board-memory.py`, `check-dsi-command-blobs.py`,
+`check-gmu-firmware.py`), plus
 `check-archives-linked.py`, so a source regression fails before a fetch can mask it. The
 `Check the selected configuration` step sits right after `Select the defconfig` and runs
 `check-selected-config.py --require-config`, because the kernel step reads the assembled
@@ -235,14 +240,18 @@ What has been taken from it so far, all `[LOCAL]`:
   with `#address-cells = <1>`/`#size-cells = <0>`, and the UFS host/PHY
   interrupt, lane count, `reg-names = "phy_mem"` and `#phy-cells`.
   The vendor clock, DMA, interconnect and pinctrl phandles are left out
-  deliberately: this draft has no `rpmhcc`, `gpi` or interconnect nodes, and the
-  bring-up never re-clocks the bus or the controller.
+  deliberately beyond the `rpmhcc` reference: this draft has no `gpi` node and
+  no interconnect bindings, and the bring-up never re-clocks the bus or the
+  controller.
 * `dts/sdm845.dtsi`: the display subsystem (`mdss: display-subsystem@ae00000`
   as `"qcom,sde-kms"` with its three register windows and the `apps_smmu`
   stream IDs `0x880`/`0xc80`, the `dsi0` controller, the `dsi0_phy` PHY, the
   `dsi0_pll` 10 nm PLL and `dispcc` at `0xaf00000`). The 150-odd vendor
-  `qcom,sde-*` offset properties belong to the display driver's catalog, and the
-  clock phandles are omitted for the same reason as the GPU's.
+  `qcom,sde-*` offset properties belong to the display driver's catalog. The
+  clock cells that matter to this tree are spelled instead of omitted: `dispcc`
+  carries its five reachable parents, `mdss` names the DPU list, `dsi0` the six
+  display branches and `dsi0_phy` its own two cells (see `## Clock and
+  power-domain cells`).
 
 The panel data is checked, not transcribed on trust. Two host helpers read the
 vendor blob back out of `entry09-0.dtb` and compare it with the board file:
@@ -286,7 +295,7 @@ script exit 1 with `gpu: 596000000 Hz starts at level 320, the device tree says
 256`.
 
 `python scripts/check-dts-phandles.py --soc ../UniXNU-sdm845-common` exits 0 and
-prints `ok: 46 labels and 28 references resolve across .../dts/enchilada.dts,
+prints `ok: 48 labels and 69 references resolve across .../dts/enchilada.dts,
 .../dts/sdm845.dtsi`. The device tree is split across the two repositories and
 neither host has `dtc`, so a `&label` the other file never defines would only
 fail on a Linux build; the check resolves every reference against both files and
@@ -294,10 +303,11 @@ reports duplicate labels with both line numbers. A copy of the SoC dtsi with a
 `<&no_such_node>` reference exits 1 with the file and the line. The board file
 makes references of its own (`&tlmm`, `&i2c12`, `&vdd_touch`, `&dsi0`, the six
 touch and DSI pin states and the SoC-side joins), so the check covers both
-directions instead of only the SoC's.
+directions instead of only the SoC's. Most of the 41 references the clock cells
+added are the `&rpmhcc`/`&gcc`/`&gpucc`/`&dispcc`/`&dsi0_phy` parents.
 
 `python scripts/check-dts-structure.py` exits 0 and prints `ok: 2 device trees,
-665 lines, brackets and statements balanced`. It is the gate that replaces the
+748 lines, brackets and statements balanced`. It is the gate that replaces the
 throwaway line filter this draft used earlier: a property value may span lines
 (`<0x0 0x01d84000 0x0 0x2500>`, the 103-byte panel command list), so the
 scanner accumulates text until a `;` with no `<`, `(` or `[` left open, tracks
@@ -318,6 +328,57 @@ start loads `a630_gmu.bin` from there. Five negative copies exit 1: an overlap
 (`param_mem (0xac200000+0x100000) overlaps ramoops at 0xac200000`), a region
 below and one above DRAM, a misaligned base
 (`mtp_mem: base 0xac700800 is not 4 KiB aligned`) and a moved GPU window.
+
+## Clock and power-domain cells
+
+The SoC dtsi spells the clock tree as raw cells, because there is no
+`dt-bindings` directory on either host's include path: `clocks = <&rpmhcc 0>,
+<&gcc 21>, <&gcc 22>, <&dsi0_phy 0>, <&dsi0_phy 1>` is the DISPCC parent list,
+and the meaning of each number lives only in the `clock-names` string beside it.
+That is the same trade the OPP tables made, and it has the same failure mode: a
+wrong cell is invisible until a kernel resolves it.
+
+`python scripts/check-clock-cells.py --soc ../UniXNU-sdm845-common` exits 0 and
+prints `ok: 9 clock consumers name 37 cells (37 parents, 36 ids checked against 4
+controllers), 5 power domains and 1 resets resolve in enchilada.dts,
+sdm845.dtsi`. It carries the Linux v6.6 binding headers by hand
+(`qcom,gcc-sdm845.h`, `qcom,gpucc-sdm845.h`, `qcom,dispcc-sdm845.h`,
+`qcom,rpmh.h`, and the GDSC/reset halves of the same files) and holds every
+number to them: each parent's label must be a provider it knows, each id must be
+a clock of that controller, every provider must declare the cell count its
+consumers use, and each `power-domains` or `resets` id must be a domain or a
+reset of the controller it names. `clock-names` must have one entry per parent —
+a count, not a spelling check, because the names are the board's own words for
+what it means to use that parent. The measurement covers nine consumers: the
+`rpmhcc` node itself, `dispcc`, `gpucc`, `gmu`, `adreno_smmu`, `mdss`, `dsi0`,
+`dsi0_phy` and `ufshc`. The `xo_board` parent is the odd one: a fixed clock
+carries no cells, so it is one entry in `clock-names` with zero numbers, which is
+why the checker reports both 37 parents and 36 ids.
+
+The nodes the board already programs agree with the description rather than
+duplicating it. `package/Sdm845Gcc.c` votes the six GPU branches including
+`GCC_GPU_GPLL0_CLK_SRC` and `GCC_GPU_GPLL0_DIV_CLK_SRC`; `package/Sdm845Gpucc.c`
+sets `gpu_clk_src` to the 200 MHz row off `GCC_GPU_GPLL0_DIV_CLK_SRC`;
+`package/Sdm845GmuSmmu.c` installs the context bank under the Adreno SMMU whose
+`bus`/`iface` parents are the two GCC GPU clocks; `package/Sdm845DsiLink.c`
+programs the PHY PLL that feeds `dsi0_phy` cells 0 and 1. The device tree now
+says the same thing in the language a kernel reads.
+
+Six mutations under `work/tmp/clock_cells_negatives.py` exit 1 and restore the
+file byte for byte: a GCC id nobody declares (`&gcc 23 is not a clock of that
+controller`), a GMU clock left without its name (`4 clock entries but 3 clock
+names`), a power domain the controller does not own (`&gpucc 5 is not a power
+domain of that controller`), a reset id it does not own (`&gcc [15] is not a
+reset of that controller`), a provider that forgets `#clock-cells`
+(`gpucc does not declare #clock-cells = <1>`) and a parent label that does not
+exist (`&rpmhcz is not a clock provider this check knows`).
+
+Two things are still deliberately absent. `rpmhpd` (the CX/MX/GX corners) is not
+a node here, so `gcc`'s upstream `power-domains = <&rpmhpd SDM845_CX>` is
+omitted and the GPU power domains are described only through `gpucc`'s two
+GDSCs, which is what the board's own cold start uses. And `dsi1`/`dp` do not
+exist in this draft, so the four DISPCC parents they would add are left out;
+their absence is a true statement about the tree, not an oversight.
 
 ## Measured: the defconfig link inputs
 

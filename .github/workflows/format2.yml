@@ -137,12 +137,15 @@ jobs:
 
       # The SoC layer owns the GPU/GMU OPP rows and the shared nodes the board tree references; the board
       # owns the startup table and the `/` level. The two live in different repositories and no host has
-      # dtc, so these cross-checks run before the network steps.
-      - name: Check the SoC contracts (OPP rows, phandles and tree structure)
+      # dtc, so these cross-checks run before the network steps. The clock check exists because there is no
+      # dt-bindings on the include path either, so every parent clock, power domain and reset is a raw
+      # number whose only written-down meaning is the clock-names string next to it.
+      - name: Check the SoC contracts (OPP rows, phandles, clock cells and tree structure)
         working-directory: device
         run: |
           python scripts/check-opp-tables.py --soc ../UniXNU-sdm845-common
           python scripts/check-dts-phandles.py --soc ../UniXNU-sdm845-common
+          python scripts/check-clock-cells.py --soc ../UniXNU-sdm845-common
           python scripts/check-dts-structure.py
 
       # The reserved-memory map is what the payload allocator trusts: a carve-out outside DRAM, an
