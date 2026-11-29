@@ -165,15 +165,15 @@ the kernel toolchain are not on this host. The workflow in
 `.github/workflows/format2.yml` does exactly that (status → defconfig → fetch →
 tree → porting-record check); before that it compares `scripts/package.sh`
 against the upstream template (it must stay byte-identical), before the network
-steps it compiles the ten board GPU and display modules with the runner's clang
+steps it compiles the eleven board GPU and display modules with the runner's clang
 and runs their host tests (`test_sdm845gcc`, `test_sdm845gmuboardconfig`,
-`test_sdm845gpucc`, `test_sdm845dispcc`, `test_sdm845gmusmmu`, `test_sdm845gmu`,
-`test_sdm845gmupplatform`, `test_sdm845gpuwindows`,
-`test_sdm845gpubringup`, `test_sdm845gpuprobe`),
+`test_sdm845gpucc`, `test_sdm845dispcc`, `test_sdm845panelpower`,
+`test_sdm845gmusmmu`, `test_sdm845gmu`, `test_sdm845gmupplatform`,
+`test_sdm845gpuwindows`, `test_sdm845gpubringup`, `test_sdm845gpuprobe`),
 and it runs the four cross-repo
 checks that stand in for `dtc`/the kernel build (`check-opp-tables.py`,
-`check-dts-phandles.py`, `check-dts-structure.py`, `check-board-memory.py`), so
-a source regression fails before a fetch can mask it. The workflow needs the
+`check-dts-phandles.py`, `check-dts-structure.py`, `check-board-memory.py`), plus
+`check-archives-linked.py`, so a source regression fails before a fetch can mask it. The workflow needs the
 fork and the SoC layer published under the two repository names it names.
 
 ## Measured: the live device tree
@@ -514,6 +514,22 @@ register instead of reusing the probe snapshot; the test pins that the GPU bits 
 swallowed CFG write, cold and warm boards, the shared register, hwcg and NOC-FSM halt reporting, a stuck
 branch, the unsupported rows and the argument/I/O refusals — against a two-window fake that tells GCC and
 DISPCC apart by cookie, not by offset.
+
+## Panel power
+
+The panel node in `dts/enchilada.dts` selects `dsi_panel_pwr_supply_no_labibb_2` (phandle `0x45` in
+overlay entry 9), which declares exactly one supply: `vddio` at 1,850,000 µV (`0x1c3a90`) with a
+62,000 µA enable load. The four-supply `lab`/`ibb` table belongs to a different panel and is not
+referenced here. `package/Sdm845PanelPower.c` therefore does, in order: the rail, VCI on TLMM 26, POC
+on TLMM 25, then the `qcom,mdss-dsi-reset-sequence` `<1 5 0 2 1 12>` pairs on TLMM 6. Power-off runs
+the same order backwards with the reset pulse first and only the last pair's 12 ms.
+
+Every pin is read back after it is written, and a disagreement is `Sdm845PanelPowerStateMismatch`
+rather than an I/O error: the TLMM owns the mux, so a level that does not follow the write means
+another owner drives the pin. `package/test_sdm845panelpower.c` runs ten controls — both directions,
+a rail failure, an I/O failure at each step, a pin held by another owner, a latch that ignores the
+write, a delay failure, the reset-pair failure and the argument checks — against a fake that records
+levels, owners and elapsed milliseconds.
 
 ## GPUCC bring-up
 

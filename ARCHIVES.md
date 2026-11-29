@@ -44,9 +44,10 @@ and must be adapted to the format 2 tree layout; "drop" means the step is gone.
 3. `component:GopFramebuffer` can now be added: the board DTS describes the
    Samsung SOFEF00_M panel under `&dsi0` with the measured timings, the command
    blobs and the three DSI pins, the SoC dtsi carries `mdss`, `dsi0`,
-   `dsi0_phy`, `dsi0_pll` and `dispcc`, and `package/Sdm845Dispcc.c` votes the
-   DISPCC and GCC display clocks. What is still missing for a lit panel is the
-   PM8998 rail description and the DSI link/PHY PLL programming, both board code.
+   `dsi0_phy`, `dsi0_pll` and `dispcc`, `package/Sdm845Dispcc.c` votes the
+   DISPCC and GCC display clocks, and `package/Sdm845PanelPower.c` turns the
+   panel on (the single `vddio` rail at 1.85 V, VCI 26, POC 25, reset 6). What is
+   still missing for a lit panel is the DSI link/PHY PLL programming, board code.
 
 The count that matters for the resolver is the `[kernel] archives` array in
 `board.toml`; today it has 8 entries (2 arch, 3 components, 3 scripts). The
@@ -68,12 +69,12 @@ for twice, or when both force-loaded archives compile the same source.
 ## Board GPU cold start
 
 `package/Sdm845Gcc.c`, `package/Sdm845Gpucc.c`, `package/Sdm845Dispcc.c`,
-`package/Sdm845Gmu.c`, `package/Sdm845GmuSmmu.c`,
+`package/Sdm845PanelPower.c`, `package/Sdm845Gmu.c`, `package/Sdm845GmuSmmu.c`,
 `package/Sdm845GmuBoardConfig.c`, `package/Sdm845GmuPlatform.c`,
 `package/Sdm845GpuWindows.c`, `package/Sdm845GpuBringUp.c` and
 `package/Sdm845GpuProbe.c` are board code, not
 components: they need an archive entry of their own, `build-enchilada-gmu.py`,
-which compiles exactly those ten sources into `build/enchilada-gmu/libEnchiladaGmu.a`.
+which compiles exactly those eleven sources into `build/enchilada-gmu/libEnchiladaGmu.a`.
 
 `component:Adreno650` (entry 25, `scripts/build-adreno650.py`) is the other
 half: the driver's own objects, the three kits (ArmSmmu4K, AdrenoPM4 and the

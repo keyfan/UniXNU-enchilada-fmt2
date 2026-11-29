@@ -64,6 +64,14 @@ with `Sdm845GmuSmmuConfiguration` (SID 4, CBNdx 0, MAIR Normal non-cacheable), h
 freshly zeroed device, and runs `Sdm845GpuBringUp` with the default ops unless the caller overrides
 them. A board-config or SMMU refusal is reported before the first stage touches a register.
 
+`Sdm845PanelPower.c` / `Sdm845PanelPower.h` turn the panel on and off in the order the panel's own
+device-tree data gives: the `vddio` rail (1,850,000 µV — this panel selects
+`dsi_panel_pwr_supply_no_labibb_2`, which declares one supply, not the four-supply `lab`/`ibb` table),
+then `vci` (TLMM 26), then `poc` (TLMM 25), then the `qcom,mdss-dsi-reset-sequence` pairs
+`<1 5 0 2 1 12>` on TLMM 6, driving and reading each pin back. Power-off is the same order reversed,
+with the reset pulse first. A pin that reads back a different level is a `StateMismatch` and not an I/O
+error: another owner holds the mux, and the panel is not being driven by this sequence at all.
+
 `GpuPowerBoard.h` is the Sheng board's power/clock policy header and documents the two hard
 constraints:
 
@@ -86,6 +94,9 @@ Host tests (they build and run on any host, no device needed):
   re-program, a swallowed CFG write, the ten branch votes on a cold and on a warm board, the shared
   `0x52004` register (the GPU bits must survive), hardware-gated and NOC-FSM halt reporting, a stuck
   branch, the unsupported rows and the argument/I/O refusals.
+- `test_sdm845panelpower.c`: the rail, the two enable pins and the reset pulse in order, the reverse
+  order on power-off, a rail failure, an I/O failure at each step, a pin held by another owner, a pin
+  whose latch does not follow the write, and the argument refusals.
 - `test_sdm845gmusmmu.c`: the geometry checks, the install path, the refusals and the fault decode.
 - `test_sdm845gmuboardconfig.c`: the four-window layout and its refusals — a wrong IOVA, a short
   window, an unaligned span, the firmware sizes, the poll budget, CPU and IOVA aliasing, a firmware
@@ -104,10 +115,12 @@ Host tests (they build and run on any host, no device needed):
   board-config and SMMU refusals that must happen before any stage, the stop-at-first-failure order,
   and the default-ops fallback.
 
-Build entries: `scripts/build-enchilada-gmu.py` archives these ten sources for the kernel link, and
+Build entries: `scripts/build-enchilada-gmu.py` archives these eleven sources for the kernel link, and
 `scripts/build-adreno650.py` builds the kernel driver archive. The order to call them in is
 `Sdm845GccEnableGpu` → `Sdm845GpuccBringUp` → `Sdm845GmuSmmu` → `Sdm845GmuColdStart`: the GPLL0 gates
-feed the RCG the GPUCC step programs, and the GMU is only touched once both are live.
+feed the RCG the GPUCC step programs, and the GMU is only touched once both are live. The display side
+is independent of that order: `Sdm845DispccEnableDisplay` runs before the panel is powered, and
+`Sdm845PanelPowerOn` runs after it.
 `Sdm845GpuBringUp.c` / `Sdm845GpuBringUp.h` own exactly that order in one call
 (`Sdm845GpuBringUp`), so a caller does not repeat it, and `Sdm845GpuProbe` wraps that call with the
 board-config and SMMU-context assembly a probe needs.
