@@ -76,6 +76,10 @@ enum {
 #define OOB_DCVS_SET_REQUEST_LEGACY 23u
 #define OOB_DCVS_SET_ACK_LEGACY 31u
 #define DCVS_PERF_SETTING_MODE (3u << 28)
+/* a6xx_gmu_oob_bits' clear column: GPU_SET clears on 24 (legacy) or 31 (new), boot slumber on 30. */
+#define OOB_GPU_SET_CLEAR_LEGACY 24u
+#define OOB_GPU_SET_CLEAR_NEW 31u
+#define OOB_BOOT_SLUMBER_CLEAR 30u
 #define DCVS_BW_INVALID 0xffu
 
 #define ICACHE_IOVA 0x4000u
@@ -886,6 +890,51 @@ static void expect_power_gx_legacy(void)
     assert(fake.dcvs_request_seen == 1u && fake.dcvs_clear_seen == 1u);
 }
 
+/* a6xx_hw_init ends with a6xx_gmu_clear_oob(GMU_OOB_GPU_SET) and, on a legacy GMU, a second clear of
+ * GMU_OOB_BOOT_SLUMBER (a6xx_gpu.c:1460-1465). Both are level requests held in HOST2GMU_INTR_SET, so the
+ * release has to write the CLEAR bit through that same register: the answer word is only the acknowledgement.
+ * A legacy GMU clears 24 and then 30; a newer one clears 31 and nothing else. */
+static void expect_release_gpu(void)
+{
+    /* Legacy: two writes, GPU_SET's clear first and the boot-slumber clear second. */
+    reset_fake();
+    Sdm845GmuDevice device = new_device();
+    Sdm845GmuConfig config = legacy_config();
+    AdrenoHfiStartupConfig startup = new_startup();
+    Sdm845GmuStartupResult started;
+    Sdm845GmuResult released;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    assert(device.legacy == 1);
+    Sdm845GmuGxResult gx;
+    assert(Sdm845GmuPowerGx(&device, 7, &gx) == Sdm845GmuSuccess);
+    const unsigned before = fake.writes;
+    assert(Sdm845GmuReleaseGpu(&device, &released) == Sdm845GmuSuccess);
+    assert(fake.writes == before + 2u);
+    assert(fake.core[GMU_HOST2GMU_INTR_SET] == (1u << OOB_BOOT_SLUMBER_CLEAR));
+    assert(!(fake.core[GMU_GMU2HOST_INTR_INFO] & (1u << OOB_GPU_SET_ACK_LEGACY)));
+
+    /* Newer GMU: one write, the GPU_SET clear on 31; boot slumber was never requested. */
+    reset_fake();
+    Sdm845GmuDevice modern = new_device();
+    Sdm845GmuConfig modern_config = new_config(0x20010005u);
+    assert(Sdm845GmuColdStart(&modern, &modern_config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    assert(modern.legacy == 0);
+    assert(Sdm845GmuPowerGx(&modern, 7, &gx) == Sdm845GmuSuccess);
+    const unsigned modern_before = fake.writes;
+    assert(Sdm845GmuReleaseGpu(&modern, &released) == Sdm845GmuSuccess);
+    assert(fake.writes == modern_before + 1u);
+    assert(fake.core[GMU_HOST2GMU_INTR_SET] == (1u << OOB_GPU_SET_CLEAR_NEW));
+
+    /* Refusals write nothing, and a write that fails is reported as an I/O error. */
+    reset_fake();
+    const unsigned none = fake.writes;
+    assert(Sdm845GmuReleaseGpu(0, &released) == Sdm845GmuArgument);
+    assert(Sdm845GmuReleaseGpu(&device, 0) == Sdm845GmuArgument);
+    assert(fake.writes == none);
+    fake.write_budget = none + 1u;
+    assert(Sdm845GmuReleaseGpu(&device, &released) == Sdm845GmuIoError);
+}
+
 int main(void)
 {
     expect_success();
@@ -906,6 +955,7 @@ int main(void)
     expect_set_freq_legacy();
     expect_power_gx(0); expect_power_gx(1); expect_power_gx(2);
     expect_power_gx_legacy();
+    expect_release_gpu();
     puts("sdm845-gmu: load-and-start phases 1-8, the a630 bulk copy of the real image, the startup sequence "
          "each GMU family has (INIT/FW_VERSION/4/3/TEST with two-word rows here, the 4/3/14/10 pair on a newer "
          "one), and the frequency and GX votes passed, in both frequency paths");

@@ -3662,7 +3662,7 @@ gpu-sid), a free context bank and a free stream-match slot; bank=%u asid=%u sid=
 uses `c->cbndx`, and that the driver calls the bank selector; the host test covers an empty table (bank
 0), a table whose bank 0 belongs to stream 4 (stream 5 takes bank 1), a stream that keeps its own bank,
 a third bank, a full table that refuses with zero writes, and an install that reports
-`hr.cbndx == 1u && hr.bank_scanned == 8u && hr.smr_index == 1u`. Thirty-one mutations in
+`hr.cbndx == 1u && hr.bank_scanned == 8u && hr.smr_index == 1u`. Thirty-six mutations in
 `work/tmp/gmu_smmu_negatives.py` cover every rule.
 
 ## The command DB names its own version
@@ -3771,3 +3771,23 @@ the two the board passes or one of the three documented overrides, and the `gpu-
 must still be the gate of the cold-start block rather than a log line. Four of its mutations
 delete the opt-in from `board.toml`, pass ASID 0, pass a derived slot, and stop testing the
 `bringup` value.
+
+## The GMU keeps the GPU until the clear is written
+
+The out-of-band handshake is a request, not a toggle. `Sdm845GmuPowerGx` asks the GMU to hand the GPU
+over with `GMU_OOB_GPU_SET` (ack 24 legacy / 31 newer) and `gfx_rail_on` asks for `GMU_OOB_BOOT_SLUMBER`
+(ack 30); both are written through `GMU_HOST2GMU_INTR_SET`. Nothing in this port ever wrote the matching
+*clear* bit back to that register, so after the cold start the GMU still believed the host owned the GPU
+and its own power management never resumed. Linux ends `a6xx_hw_init()` with exactly those two clears
+(`a6xx_gpu.c:1460` and `:1462-1465`, legacy only), and `a6xx_gmu_clear_oob()` writes them to the request
+register - the same one the request used, with `a6xx_gmu_oob_bits` giving the clear offsets.
+
+`Sdm845GmuReleaseGpu()` is that tail: on a legacy GMU it writes `1u << 24` and then `1u << 30`, on a
+newer one `1u << 31`, and returns the I/O status. The service calls it in the CP-start success branch,
+before the execbuf is created, and logs `NativeAdreno: GMU did not take the GPU back` if the write fails.
+`package/test_sdm845gmu.c` pins the two legacy writes, the single newer write and the refusal paths;
+`scripts/check-gmu-power-on.py` holds the declaration, the three clear defines, the legacy guard, the
+call's place between `cp.run(` and `execbuf_=new NativeAdrenoSubmit;`, and the test pins. Five more
+mutations in `work/tmp/power_negatives.py` cover a clear that uses the newer bit on a legacy GMU, a
+boot-slumber request that is never retired, a service that never hands back, a duplicate hand-back, and
+a release case that stops pinning the two-write count.

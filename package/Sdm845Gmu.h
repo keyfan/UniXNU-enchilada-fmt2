@@ -122,6 +122,14 @@ Sdm845GmuStatus Sdm845GmuPowerGx(Sdm845GmuDevice *, unsigned perf_index, Sdm845G
  * than fails on; a non-legacy one gets HFI_H2F_MSG_GX_BW_PERF_VOTE {ack_type 1 (blocking), perf_index, bandwidth} and
  * nothing else. The OOB handshake here is DCVS's, not GMU_OOB_GPU_SET's (that one is power-on and belongs to PowerGx). */
 Sdm845GmuStatus Sdm845GmuSetFreq(Sdm845GmuDevice *, unsigned perf_index, Sdm845GmuGxResult *);
+/* Hands the GPU back to the GMU after the cold start: a6xx_hw_init() ends with
+ * a6xx_gmu_clear_oob(GMU_OOB_GPU_SET) and, on a legacy GMU, a further clear of GMU_OOB_BOOT_SLUMBER
+ * (a6xx_gpu.c:1460-1465). Both are level requests, not pulses: leaving either set keeps the GMU in the
+ * out-of-band mode the boot put it in, so its own power management never resumes and a later rail or
+ * frequency request answers a GMU that is still waiting for the host. The clear bits are written through
+ * HOST2GMU_INTR_SET, as a6xx_gmu_clear_oob does (a6xx_gmu_oob_bits: GPU_SET clear 24 legacy / 31 new,
+ * BOOT_SLUMBER clear 30). */
+Sdm845GmuStatus Sdm845GmuReleaseGpu(Sdm845GmuDevice *, Sdm845GmuResult *);
 /* The HFI tables for enchilada: the GPU levels of sdm845.dtsi's gpu_opp_table (257 to 710 MHz, RPMh levels 64 to 416) and
  * the GMU's 200 MHz at MIN_SVS (48), each with an off entry, voted from the command DB's gfx/mx and cx/mx level lists
  * (16-bit words); the bandwidth table is a6xx_build_bw_table's, which is the one an a630 gets: a single "off" level and the

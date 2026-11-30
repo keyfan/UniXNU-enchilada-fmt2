@@ -73,6 +73,9 @@ enum {
  * its level over through these words instead of an HFI command, because HFI v1 has no GX_BW_PERF_VOTE handler. */
 #define OOB_DCVS_SET_REQUEST_LEGACY 23
 #define OOB_DCVS_SET_ACK_LEGACY 31
+#define OOB_GPU_SET_CLEAR_LEGACY 24
+#define OOB_GPU_SET_CLEAR_NEW 31
+#define OOB_BOOT_SLUMBER_CLEAR 30
 #define DCVS_PERF_SETTING_MODE (3u << 28)   /* a6xx_gmu_set_freq: ((3 & 0xf) << 28) | perf_index */
 #define DCVS_BW_INVALID 0xffu               /* no bandwidth index: let the firmware pick */
 #define SPTPRAC_POWER_ON 0x00778000u   /* a6xx_sptprac_enable's GX_SPTPRAC_POWER_CONTROL value */
@@ -584,6 +587,22 @@ Sdm845GmuStatus Sdm845GmuPowerGx(Sdm845GmuDevice *d, unsigned perf_index, Sdm845
     r->gx_on = status == Sdm845GmuSuccess && !(r->gx_after & GX_OFF_BITS);
     if (status == Sdm845GmuSuccess && !r->gx_on) status = Sdm845GmuStateMismatch;
     return status;
+}
+
+Sdm845GmuStatus Sdm845GmuReleaseGpu(Sdm845GmuDevice *d, Sdm845GmuResult *r)
+{
+    if (!d || !r) return Sdm845GmuArgument;
+    const Sdm845GmuIo io = d->io;
+    /* a6xx_gmu_clear_oob writes the CLEAR bit through HOST2GMU_INTR_SET: the request register is the one the
+     * firmware watches, and the ack register only carries the answer. Leaving GPU_SET set keeps the GMU in the
+     * out-of-band mode the cold start put it in, so its own power management never takes the GPU back. */
+    const unsigned clear = d->legacy ? OOB_GPU_SET_CLEAR_LEGACY : OOB_GPU_SET_CLEAR_NEW;
+    if (core_write(d, GMU_HOST2GMU_INTR_SET, 1u << clear, r) || io.barrier(io.cookie)) return Sdm845GmuIoError;
+    /* A legacy GMU was also told a boot was coming (GMU_OOB_BOOT_SLUMBER); that request has to go with the other. */
+    if (d->legacy &&
+        (core_write(d, GMU_HOST2GMU_INTR_SET, 1u << OOB_BOOT_SLUMBER_CLEAR, r) || io.barrier(io.cookie)))
+        return Sdm845GmuIoError;
+    return Sdm845GmuSuccess;
 }
 
 AdrenoHfiStartupStatus Sdm845GmuBuildStartup(const uint8_t *gfx, size_t gfx_bytes, const uint8_t *mx, size_t mx_bytes,

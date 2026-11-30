@@ -728,6 +728,17 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                         IOLog("NativeAdreno: CP start stopped at 0x%x\n",ring_status);
                                                     else
                                                     {
+                                                        /* a6xx_hw_init ends by handing the GPU back to the GMU:
+                                                         * a6xx_gmu_clear_oob(GMU_OOB_GPU_SET) and, on a legacy
+                                                         * GMU, the same for GMU_OOB_BOOT_SLUMBER (a6xx_gpu.c:1460-1465).
+                                                         * Both are level requests in HOST2GMU_INTR_SET, so they stay
+                                                         * set until the clear is written and the GMU would never resume
+                                                         * its own power management. */
+                                                        Sdm845GmuResult released{};
+                                                        const Sdm845GmuStatus handback=Sdm845GmuReleaseGpu(&gmu_device_,&released);
+                                                        if(handback!=Sdm845GmuSuccess)
+                                                            IOLog("NativeAdreno: GMU did not take the GPU back (%d)\n",
+                                                                int(handback));
                                                         execbuf_=new NativeAdrenoSubmit;
                                                         core_=new NativeAdrenoUserClient;
                                                         if(execbuf_ && core_ &&

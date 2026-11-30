@@ -296,6 +296,62 @@ def check_level_mechanism(problems):
                         'would be told the vote failed without being told whether GX came up')
 
 
+def check_handback(problems):
+    """The GPU goes back to the GMU once the CP runs.
+
+    a6xx_hw_init() finishes with a6xx_gmu_clear_oob(GMU_OOB_GPU_SET) and, on a legacy GMU, the same for
+    GMU_OOB_BOOT_SLUMBER (a6xx_gpu.c:1460-1465). Both requests are levels held in HOST2GMU_INTR_SET: the ack
+    register carries the answer, and only the clear retires the request. Without it the GMU stays in the
+    out-of-band mode the cold start put it in and its own power management never resumes.
+    """
+    if not GMU.is_file():
+        problems.append(f'{GMU.name}: missing')
+        return
+    text = GMU.read_text(encoding='utf-8')
+    header = (ROOT / 'package' / 'Sdm845Gmu.h').read_text(encoding='utf-8')
+    if 'Sdm845GmuStatus Sdm845GmuReleaseGpu(Sdm845GmuDevice *, Sdm845GmuResult *);' not in header:
+        problems.append('package/Sdm845Gmu.h does not declare Sdm845GmuReleaseGpu')
+    release = body(text, 'Sdm845GmuStatus Sdm845GmuReleaseGpu(')
+    if not release:
+        problems.append('package/Sdm845Gmu.c: Sdm845GmuReleaseGpu is not defined')
+        return
+    for needle, why in (
+            ('d->legacy ? OOB_GPU_SET_CLEAR_LEGACY : OOB_GPU_SET_CLEAR_NEW',
+             'the GPU_SET clear bit the family uses (24 legacy, 31 new)'),
+            ('core_write(d, GMU_HOST2GMU_INTR_SET, 1u << clear, r)',
+             'the clear written through the request register, as a6xx_gmu_clear_oob does'),
+            ('OOB_BOOT_SLUMBER_CLEAR', 'the boot-slumber clear'),
+            ('if (d->legacy &&', 'the legacy-only guard on the boot-slumber clear')):
+        if needle not in release:
+            problems.append(f'Sdm845Gmu.c: Sdm845GmuReleaseGpu drops {why}')
+    for name, value in (('OOB_GPU_SET_CLEAR_LEGACY', '24'), ('OOB_GPU_SET_CLEAR_NEW', '31'),
+                        ('OOB_BOOT_SLUMBER_CLEAR', '30')):
+        if f'#define {name} {value}' not in text:
+            problems.append(f'Sdm845Gmu.c does not define {name} as {value}')
+    service = SERVICE.read_text(encoding='utf-8')
+    call = 'Sdm845GmuReleaseGpu(&gmu_device_,&released)'
+    if call not in service:
+        problems.append('NativeAdrenoService.cpp never hands the GPU back after the CP starts')
+    elif service.count(call) != 1:
+        problems.append('NativeAdrenoService.cpp hands the GPU back more than once; the request is '
+                        'cleared from one place, after the CP has run')
+    elif not service.find('cp.run(') < service.find(call) < service.find('execbuf_=new NativeAdrenoSubmit;'):
+        problems.append('NativeAdrenoService.cpp hands the GPU back outside the CP-start success branch; '
+                        'a6xx_hw_init clears the out-of-band request only after a6xx_cp_init')
+    case = body(GMU_TEST.read_text(encoding='utf-8'), 'static void expect_release_gpu(')
+    if not case:
+        problems.append('package/test_sdm845gmu.c has no release case')
+    else:
+        for needle, why in (
+                ('fake.writes == before + 2u', 'the legacy two-write count'),
+                ('1u << OOB_BOOT_SLUMBER_CLEAR', 'the last legacy write'),
+                ('fake.writes == modern_before + 1u', 'the newer one-write count'),
+                ('1u << OOB_GPU_SET_CLEAR_NEW', 'the newer clear bit'),
+                ('Sdm845GmuReleaseGpu(0, &released) == Sdm845GmuArgument', 'the null-device refusal')):
+            if needle not in case:
+                problems.append(f'package/test_sdm845gmu.c does not pin {why} in the release case')
+
+
 def check_board_test(problems):
     """The board test pins the mechanism, not just a success the host double can always give."""
     if not GMU_TEST.is_file():
@@ -339,6 +395,7 @@ def main():
     check_smoke(problems)
     check_level_mechanism(problems)
     check_board_test(problems)
+    check_handback(problems)
 
     if problems:
         for problem in problems:
@@ -349,7 +406,7 @@ def main():
           f'through ShengGmuBoardDevice/ShengGmuCopyDevice and refuse a null argument, the service '
           f'gates the ring path on gx_on instead of started alone, and the level a legacy GMU comes up at '
           f'is asked for in the DCVS registers and the GMU_OOB_DCVS_SET handshake rather than in an HFI '
-          f'message an a630 firmware does not implement')
+          f'message an a630 firmware does not implement, and the GPU is handed back to the GMU after the CP runs the way a6xx_hw_init ends')
     return 0
 
 
