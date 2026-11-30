@@ -16,6 +16,10 @@ enum : uint32_t {
     CpSqeInstrBase = 0x0830,
     CpSqeCntl = 0x0808,
     CpSqeEnable = 1u,
+    /* RBBM_SECVID_TRUST_CNTL (a6xx.xml.h:1677). a6xx_hw_init() clears it when it has no zap shader to
+     * run, and the register is what decides whether the CP treats host memory as secure. */
+    RbRbbmSecvidTrustCntl = 0x0f400,
+    TrustNonSecure = 0u,
     CpThreadControlOpcode = 0x17,
     CpMeInitOpcode = 0x48,
     CpConcurrentBinDisable = 1u << 27,
@@ -31,6 +35,21 @@ IOReturn NativeAdrenoCpInit::poison()
 uint32_t NativeAdrenoCpInit::meInitMask()
 {
     return (1u<<0)|(1u<<1)|(1u<<3)|(1u<<6)|(1u<<8);
+}
+IOReturn NativeAdrenoCpInit::trustNonSecure(const NativeAdrenoRingIo *io)
+{
+    /* a6xx_hw_init() prefers the zap shader: a6xx_zap_shader_init() either loads one (and then asks the
+     * CP to leave secure mode with CP_SET_SECURE_MODE 0) or returns -ENODEV, in which case the driver
+     * warns "Zap shader not enabled - using SECVID_TRUST_CNTL instead" and writes
+     * REG_A6XX_RBBM_SECVID_TRUST_CNTL = 0 (a6xx_gpu.c:1438-1448). This port carries no zap shader --
+     * firmware/ holds the GMU and SQE images only -- so it takes that second arm, and it must: the ring,
+     * the SQE and every context buffer are ordinary non-secure memory, and a CP still in secure mode
+     * faults on the first indirect buffer instead of fetching it. That failure has no CP-specific log
+     * line; it arrives as a fence that never came. The write is one dword, and the caller must hold
+     * exclusive MMIO. */
+    if(!io || !io->write32)return kIOReturnBadArgument;
+    if(io->write32(io->cookie,RbRbbmSecvidTrustCntl,TrustNonSecure))return poison();
+    return kIOReturnSuccess;
 }
 IOReturn NativeAdrenoCpInit::run(const NativeAdrenoRingIo *io,NativeAdrenoRing *ring,
     const NativeAdrenoCpInitConfig *config,uint32_t *fence,bool fenced)

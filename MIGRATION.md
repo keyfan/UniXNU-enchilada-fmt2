@@ -3817,3 +3817,32 @@ cannot pretend the GMU is fresh.
 `check-gmu-power-on.py` pins the wrapper (the board device, the translation, the board call and the copy-back) and
 refuses any `Sdm845Gmu*` entry point called with `&gmu_device_` in the service. That is the rule the kernel job was
 enforcing the hard way, and it now fails locally in under a second.
+
+
+## The GPU never left secure mode
+
+An a6xx CP starts life trusting only secure memory. Linux closes `a6xx_hw_init()` with
+`a6xx_zap_shader_init(gpu)` (`a6xx_gpu.c:1430`): when a zap image is available it loads it and asks the CP
+to leave secure mode with `CP_SET_SECURE_MODE` 0 (`:1432-1433`); when there is none the call returns
+`-ENODEV`, the driver warns `Zap shader not enabled - using SECVID_TRUST_CNTL instead`, and it writes
+
+    gpu_write(gpu, REG_A6XX_RBBM_SECVID_TRUST_CNTL, 0x0);
+
+instead (`:1447`). The comment above that arm is not reassuring, and it is right not to be.
+
+This port ships no zap image - `firmware/` holds `a630_gmu.bin` and `a630_sqe.fw` and nothing else - and it
+wrote no `RBBM_SECVID_TRUST_CNTL` at all: the name appeared only in the a7xx register table. The ring, the
+SQE microcode and every context buffer are ordinary non-secure memory, so a CP left in secure mode faults
+on the first indirect buffer instead of fetching it. That failure has no line of its own in any log: it
+arrives as `ring_.wait()` timing out on a CP that never advanced, which is the same shape as a hung engine
+and was being read as one.
+
+`NativeAdrenoCpInit::trustNonSecure()` is the second arm, and it is one dword: `RBBM_SECVID_TRUST_CNTL`
+(a6xx.xml.h:1677, offset `0x0f400`) set to `TrustNonSecure` (`0u`). The service calls it after the CP has
+completed `CP_ME_INIT` and before it attaches the interrupt line, and logs
+`NativeAdreno: could not take the GPU out of secure mode` when the write fails. The host case pins the
+offset, the value, the single write and both refusals (a missing `write32` must refuse before any MMIO).
+`scripts/check-cp-sqe-enable.py` now holds the enum, the write, the place between `cp.run(` and
+`irq_.attach(`, the "exactly once" count and the header declaration; the eight secure-mode mutations in
+`work/tmp/cp_sqe_enable_negatives.py` - the offset, the value, the write, the service call, its position,
+the test's two pins and the declaration - bring that suite to sixteen.

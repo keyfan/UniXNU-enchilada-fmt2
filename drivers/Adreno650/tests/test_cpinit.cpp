@@ -131,6 +131,20 @@ int main()
         NativeAdrenoCpInit init2;NativeAdrenoCpInitConfig bad{0x200000,0x300000,0,5};
         CHECK(init2.run(&io,&ring2,&bad,&fence)==kIOReturnBadArgument && peer.writes.size()==writes_before);
     }
+    /* Leaving secure mode: a6xx_hw_init()'s SECVID_TRUST_CNTL = 0 arm, the one this port takes because it ships no zap
+     * shader. The write is a single dword and every refusal precedes MMIO. */
+    {
+        reset();NativeAdrenoCpInit init;
+        CHECK(init.trustNonSecure(&io)==kIOReturnSuccess);
+        CHECK(peer.writes.size()==1 && peer.writes[0]==0x0f400 && peer.regs[0x0f400]==0);
+        CHECK(init.trustNonSecure(nullptr)==kIOReturnBadArgument);
+        NativeAdrenoRingIo no_write{&peer,nullptr,read32,barrier,nullptr,nullptr};
+        CHECK(init.trustNonSecure(&no_write)==kIOReturnBadArgument);
+        CHECK(peer.writes.size()==1);
+        peer.fail_write=peer.writes.size()+1;
+        CHECK(init.trustNonSecure(&io)==kIOReturnIOError && init.poisoned());
+    }
     std::printf("PASS: 1 exact CP_ME_INIT sequence with SQE base, 8 pre-MMIO refusals, 1 SQE write failure and 1 ring commit failure over a software CP register peer\n");
     std::printf("PASS: A6xx CP init sends one 8-dword CP_ME_INIT with no thread control and no power-up list\n");
+    std::printf("PASS: the SECVID_TRUST_CNTL write that leaves secure mode hits 0x0f400 exactly once and refuses without MMIO\n");
 }

@@ -29,10 +29,12 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULE = "drivers/Adreno650/NativeAdrenoCpInit.cpp"
 HEADER = "drivers/Adreno650/NativeAdrenoCpInit.h"
 TEST = "drivers/Adreno650/tests/test_cpinit.cpp"
+SERVICE = "drivers/Adreno650/NativeAdrenoService.cpp"
 
 SQE_BASE = 0x0830
 SQE_CNTL = 0x0808
 SQE_ENABLE = 1
+TRUST_CNTL = 0x0F400
 
 
 def mask_comments(text):
@@ -113,6 +115,44 @@ def check_test(test, problems):
 def check_header(header, problems):
     if "CP_SQE_CNTL = 1" not in header:
         problems.append(f"{HEADER}: the class comment does not say the SQE is started")
+    if "IOReturn trustNonSecure(const NativeAdrenoRingIo *);" not in header:
+        problems.append(f"{HEADER}: the class does not declare the secure-mode write")
+
+
+def check_secure_mode(module, service, test, problems):
+    """a6xx_hw_init() leaves secure mode after the CP is up, and this port has no zap shader to do it with."""
+    trust = body(module, "NativeAdrenoCpInit::trustNonSecure")
+    if trust is None:
+        problems.append(f"{MODULE}: no NativeAdrenoCpInit::trustNonSecure body")
+        return
+    if not re.search(rf"\bRbRbbmSecvidTrustCntl\s*=\s*0x0{TRUST_CNTL:04x}\b", module, re.I):
+        problems.append(f"{MODULE}: the enum does not define the RBBM_SECVID_TRUST_CNTL offset "
+                        f"0x{TRUST_CNTL:04x}")
+    if not re.search(r"\bTrustNonSecure\s*=\s*0u\b", module):
+        problems.append(f"{MODULE}: the enum does not define TrustNonSecure = 0u (a6xx_gpu.c:1447 "
+                        f"writes zero, and any other value leaves the CP trusting host memory as secure)")
+    if "io->write32(io->cookie,RbRbbmSecvidTrustCntl,TrustNonSecure)" not in trust:
+        problems.append(f"{MODULE}: trustNonSecure() does not write RBBM_SECVID_TRUST_CNTL to the "
+                        f"non-secure value")
+    if "if(!io || !io->write32)return kIOReturnBadArgument;" not in trust:
+        problems.append(f"{MODULE}: trustNonSecure() does not refuse a missing write32 before MMIO")
+    # The service must reach it through the object it just started, and only once the CP is up.
+    start = service.find("cp.run(&cp_io,&ring_,&cfg,&start_fence)")
+    call = service.find("ring_status=cp.trustNonSecure(&cp_io);")
+    attach = service.find("ring_status=irq_.attach(&cp_io);")
+    if call < 0:
+        problems.append(f"{SERVICE}: the service never takes the GPU out of secure mode")
+    elif start < 0 or attach < 0 or not (start < call < attach):
+        problems.append(f"{SERVICE}: the secure-mode write does not sit between the CP start and the "
+                        f"interrupt attach")
+    if service.count("cp.trustNonSecure(") != 1:
+        problems.append(f"{SERVICE}: cp.trustNonSecure appears {service.count('cp.trustNonSecure(')} "
+                        f"times, not once")
+    # And the host test must pin the offset, the value and the refusal.
+    if "peer.writes[0]==0x0f400 && peer.regs[0x0f400]==0" not in test:
+        problems.append(f"{TEST}: the case does not pin the SECVID_TRUST_CNTL write")
+    if "init.trustNonSecure(&no_write)==kIOReturnBadArgument" not in test:
+        problems.append(f"{TEST}: the case does not pin the missing-write32 refusal")
 
 
 def main():
@@ -123,7 +163,7 @@ def main():
     root = Path(args.repo).resolve()
 
     problems = []
-    paths = {name: root / name for name in (MODULE, HEADER, TEST)}
+    paths = {name: root / name for name in (MODULE, HEADER, TEST, SERVICE)}
     for name, path in paths.items():
         if not path.is_file():
             problems.append(f"{name}: missing")
@@ -135,11 +175,13 @@ def main():
     module = paths[MODULE].read_bytes().decode("utf-8")
     header = paths[HEADER].read_bytes().decode("utf-8")
     test = paths[TEST].read_bytes().decode("utf-8")
+    service = paths[SERVICE].read_bytes().decode("utf-8")
 
     check_constants(module, problems)
     check_sequence(module, problems)
     check_test(test, problems)
     check_header(header, problems)
+    check_secure_mode(module, service, test, problems)
 
     if problems:
         for problem in problems:
@@ -147,8 +189,10 @@ def main():
         print(f"check-cp-sqe-enable: {len(problems)} failure(s)")
         return 1
     print("ok: the a630's CP start programs CP_SQE_INSTR_BASE, enables the SQE with CP_SQE_CNTL = 1 "
-          "the way a6xx_hw_init does (a6xx_gpu.c:1417) and only then submits CP_ME_INIT, while the "
-          "a7xx sequence leaves the register alone")
+          "the way a6xx_hw_init does (a6xx_gpu.c:1417) and only then submits CP_ME_INIT, leaves "
+          "secure mode with RBBM_SECVID_TRUST_CNTL = 0 (0x0f400, the -ENODEV arm at a6xx_gpu.c:1447 "
+          "that this port takes because it ships no zap shader) once the packet has completed and "
+          "before the interrupt line is attached, while the a7xx sequence leaves both registers alone")
     return 0
 
 

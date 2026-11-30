@@ -36,6 +36,12 @@ public:
      * does with a6xx_idle; the restart after a hang uses it so the replayed submissions keep their fence numbers. */
     IOReturn run(const NativeAdrenoRingIo *,NativeAdrenoRing *,
         const NativeAdrenoCpInitConfig *,uint32_t *fence,bool fenced=true);
+    /* Takes the GPU out of secure mode the way a6xx_hw_init does when no zap shader is available:
+     * gpu_write(gpu, REG_A6XX_RBBM_SECVID_TRUST_CNTL, 0) (a6xx_gpu.c:1438-1448, the -ENODEV arm, whose
+     * comment warns that a wrong guess here is followed by a permissions violation). The CP holds the
+     * ring, the SQE and the context buffers as non-secure memory, so a CP left in secure mode faults on
+     * the first indirect buffer instead of fetching it -- which reads as "the fence never came". */
+    IOReturn trustNonSecure(const NativeAdrenoRingIo *);
     bool completed() const {return done_;}
     /* A GPU restart puts the CP back at reset, so CP_ME_INIT must be sent again: a6xx_recover() runs
      * a6xx_hw_init() and a6xx_cp_init() exactly as the first bring-up did. done_ was one-shot, which

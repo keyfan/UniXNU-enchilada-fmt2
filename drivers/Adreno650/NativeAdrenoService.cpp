@@ -715,6 +715,18 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                             kIOReturnSuccess:kIOReturnTimeout;
                                                     }
                                                     if(!ring_status) {
+                                                        /* a6xx_hw_init() runs the zap shader after a6xx_cp_init() and,
+                                                         * when there is none, writes RBBM_SECVID_TRUST_CNTL = 0 instead
+                                                         * (a6xx_gpu.c:1438-1448). This port ships no zap image, so the CP
+                                                         * would otherwise stay in secure mode and fault on the first
+                                                         * non-secure indirect buffer -- reported as a fence that never
+                                                         * came, with nothing in the log naming secure mode. */
+                                                        ring_status=cp.trustNonSecure(&cp_io);
+                                                        if(ring_status)
+                                                            IOLog("NativeAdreno: could not take the GPU out of secure mode (0x%x)\n",
+                                                                ring_status);
+                                                    }
+                                                    if(!ring_status) {
                                                         ring_status=irq_.attach(&cp_io);
                                                         /* An a630 gets the a6xx enable set: the a7xx default
                                                          * leaves CP_IB1/CP_IB2 masked, which is how a hang
