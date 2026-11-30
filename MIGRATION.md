@@ -261,8 +261,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: thirty-seven checks in the table, `all-checks True` over
-the thirty-nine rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: thirty-eight checks in the table, `all-checks True` over
+the forty rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -2707,6 +2707,24 @@ and uploads `kernel.macho` and its report as an artifact.  The first dispatch is
 what will tell us whether the kernel side compiles, separately from whether the
 board's checks pass; until it is green, "the pipeline runs `unixnu tree`" is the
 accurate claim, not "the pipeline builds the phone's kernel".
+
+### The archive builders do not assume a host
+
+Two recipes produce the archives the kernel links, and both spelled their binutils
+as if only one host existed.  `scripts/build-adreno650.py` ran `xcrun ar` and
+`xcrun nm`; `scripts/build-enchilada-gmu.py` ran `llvm-ar`.  On the Linux runner
+`xcrun` does not exist, and on a Windows checkout `llvm-ar` is only on `PATH`
+when the developer put it there.  The kernel build's own record names the
+compiler and every flag, but never the archiver or `nm`, so both recipes would
+have failed inside `unixnu build kernel` on a host where every check passed.
+
+Both now resolve the tool the same way: `$AR` / `$NM` first, then `llvm-ar` /
+`llvm-nm`, then `ar` / `nm`, then `gar` / `gnm`, and only then `xcrun` on macOS.
+An explicit override stays first so a cross build can name an unusual archiver
+without editing the recipe.  `scripts/check-build-toolchain.py` pins that order
+in both files and refuses a literal `['xcrun', 'ar']`, `['xcrun', 'nm']` or
+`['llvm-ar', 'rcs'` step; eight mutations under `work/tmp/build_toolchain_negatives.py`
+cover each removal and each regression.
 
 ## The composition
 

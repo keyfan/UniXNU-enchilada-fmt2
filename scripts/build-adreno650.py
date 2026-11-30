@@ -18,10 +18,34 @@ A650GmuColdStart.
 No firmware is embedded here: the GMU, SQE and zap images are inputs of the board bring-up, not of
 this archive.
 """
-import json, os, re, subprocess, sys
+import json, os, re, shutil, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def tool(name, *fallbacks):
+    """The archiver or nm, without assuming which host is running this.
+
+    The kernel build gives the compiler, but not the binutils: macOS keeps them behind
+    xcrun, the Linux runner has llvm-ar/llvm-nm or the GNU pair, and a Windows checkout
+    has the LLVM-MinGW ones on PATH.  An explicit $AR/$NM still wins.
+    """
+    override = os.environ.get(name.upper())
+    if override:
+        return [override]
+    for candidate in (name,) + fallbacks:
+        found = shutil.which(candidate)
+        if found:
+            return [found]
+    if shutil.which('xcrun'):
+        return ['xcrun', name]
+    raise SystemExit(f'no {name} on PATH and no ${name.upper()} override')
+
+
+AR = tool('ar', 'llvm-ar', 'gar')
+NM = tool('nm', 'llvm-nm', 'gnm')
+
 out = ROOT / 'build/adreno740'
 driver = Path(os.environ.get('ADRENO650_DRIVER', str(ROOT / 'drivers/Adreno650')))
 KITS = Path(os.environ.get('ADRENO650_KITS', str(ROOT / 'kits')))
@@ -97,11 +121,11 @@ for source in sources:
 
 archive = out / 'libAdreno740.a'
 archive.unlink(missing_ok=True)
-subprocess.run(['xcrun', 'ar', 'rcs', archive, *objects], check=True)
+subprocess.run(AR + ['rcs', archive, *objects], check=True)
 print('PASS: %d NativeAdreno a650 objects archived' % len(objects))
 
 # Every NativeAdreno or kit symbol the objects use must be defined by them; the rest is the kernel's.
-nm = subprocess.run(['xcrun', 'nm', '-gP', archive], capture_output=True, text=True, check=True).stdout.splitlines()
+nm = subprocess.run(NM + ['-gP', archive], capture_output=True, text=True, check=True).stdout.splitlines()
 defined = {f.split()[0] for f in nm if len(f.split()) > 1 and f.split()[1] in 'TSDBC'}
 undefined = {f.split()[0] for f in nm if len(f.split()) > 1 and f.split()[1] == 'U'}
 pattern = r'NativeAdreno|native_adreno|ArmSmmu4K|AdrenoPM4|AdrenoHfi|AdrenoFirmware'

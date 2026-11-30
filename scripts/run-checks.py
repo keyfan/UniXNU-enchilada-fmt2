@@ -76,6 +76,7 @@ CHECKS = [
     ("gmu-bw-table", "check-gmu-bw-table.py", [], ("pre",), False),
     ("gmu-hfi-v1", "check-gmu-hfi-v1.py", [], ("pre",), False),
     ("driver-symbols", "check-driver-symbols.py", [], ("pre",), False),
+    ("build-toolchain", "check-build-toolchain.py", [], ("pre",), False),
     ("gmu-abi-shim", "check-gmu-abi-shim.py", [], ("pre",), False),
     ("gmu-clock-order", "check-gmu-clock-order.py", [], ("pre",), True),
     ("gmu-power-on", "check-gmu-power-on.py", [], ("pre",), False),

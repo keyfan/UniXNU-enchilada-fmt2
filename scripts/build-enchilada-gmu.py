@@ -22,12 +22,33 @@ the source and the output object are substituted.
 """
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'build/enchilada-gmu'
+
+
+def archiver():
+    """The archiver, without assuming the host that runs this script.
+
+    $AR wins; otherwise llvm-ar or ar on PATH; on macOS the xcrun shim.  The kernel
+    build's record supplies the compiler, but never the binutils.
+    """
+    override = os.environ.get('AR')
+    if override:
+        return [override]
+    for candidate in ('llvm-ar', 'ar', 'gar'):
+        found = shutil.which(candidate)
+        if found:
+            return [found]
+    if shutil.which('xcrun'):
+        return ['xcrun', 'ar']
+    raise SystemExit('no archiver on PATH and no $AR override')
+
 OUT.mkdir(parents=True, exist_ok=True)
 RECORD = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
 
@@ -110,7 +131,7 @@ def main():
     archive = OUT / 'libEnchiladaGmu.a'
     if archive.exists():
         archive.unlink()
-    run(['llvm-ar', 'rcs', str(archive)] + [str(obj) for _, obj in SOURCES])
+    run(archiver() + ['rcs', str(archive)] + [str(obj) for _, obj in SOURCES])
     print(f'{archive} ({archive.stat().st_size} bytes)')
 
 
