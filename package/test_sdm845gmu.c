@@ -538,8 +538,10 @@ static void expect_legacy_image(void)
     assert(TestHfiIdCount == 5);
     assert(TestHfiIds[0] == 0 && TestHfiIds[1] == 1 && TestHfiIds[2] == 4 && TestHfiIds[3] == 3 && TestHfiIds[4] == 5);
     assert(TestHfiWords[0] == 4 && TestHfiWords[1] == 1 && TestHfiWords[2] == 42 && TestHfiWords[3] == 159 && TestHfiWords[4] == 0);
+    /* The last word is the boot state, and COLD is 1 (a6xx_gmu.h:31): this path just wrote the image into ITCM and
+     * took the CM3 out of reset, so the firmware is booting cold whatever the field would otherwise say. */
     assert(TestHfiPayload[0][0] == 0u && TestHfiPayload[0][1] == 0x60000000u && TestHfiPayload[0][2] == 0x4000u &&
-           TestHfiPayload[0][3] == 0u);
+           TestHfiPayload[0][3] == 1u);
     assert(TestHfiPayload[1][0] == ((1u << 28) | (1u << 19) | (1u << 17)));
 }
 

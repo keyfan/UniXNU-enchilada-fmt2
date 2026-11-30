@@ -216,11 +216,12 @@ static void expect_legacy_payloads(void)
 {
     AdrenoHfiStartupConfig c = build();
     /* What Sdm845GmuColdStart puts in the config it hands the protocol for an a630: the flag, the debug
-     * buffer INIT reports, and the cold boot state (a warm boot would need GMU_GENERAL_7 read back as 1). */
+     * buffer INIT reports, and the boot state. COLD is 1 (a6xx_gmu.h:31), not 0: this path has just
+     * written the image into ITCM and taken the CM3 out of reset, so the firmware is booting cold. */
     c.legacy = 1;
     c.debug_address = 0x60000000u;
     c.debug_size = 0x4000u;
-    c.boot_state = 0u;
+    c.boot_state = ADRENO_HFI_COLD_BOOT;
 
     uint32_t payload[159];
     uint32_t id = 0;
@@ -234,7 +235,16 @@ static void expect_legacy_payloads(void)
     CHECK_EQ(payload[0], 0u);             /* seg_id */
     CHECK_EQ(payload[1], 0x60000000u);
     CHECK_EQ(payload[2], 0x4000u);
-    CHECK_EQ(payload[3], 0u);             /* GMU_COLD_BOOT */
+    CHECK_EQ(payload[3], 1u);             /* GMU_COLD_BOOT, which is 1 and not 0 */
+
+    /* The same INIT with a warm state: the encoder must carry whatever the caller set, so the one word
+     * above is a fact about the board's choice and not a constant the encoder invents. */
+    c.boot_state = ADRENO_HFI_WARM_BOOT;
+    CHECK_EQ(AdrenoHfiStartupEncode(&c, AdrenoHfiStageInit, &id, payload, 159, &words),
+             AdrenoHfiStartupSuccess);
+    CHECK_EQ(words, 4u);
+    CHECK_EQ(payload[3], 0u);
+    c.boot_state = ADRENO_HFI_COLD_BOOT;
 
     /* FW_VERSION: one word, the version the driver says it supports, "1.10". */
     CHECK_EQ(AdrenoHfiStartupEncode(&c, AdrenoHfiStageFwVersion, &id, payload, 159, &words),

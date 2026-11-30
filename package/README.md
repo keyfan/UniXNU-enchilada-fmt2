@@ -290,7 +290,9 @@ Host tests (they build and run on any host, no device needed):
   the bandwidth table's counts, masks, CNOC and DDR addresses with their commit rows at words
   11/17 and 31..33, the zero core-start handle and the empty start message. A second scenario sets
   the config the way the board sets it for this chip and pins the other sequence: INIT's
-  `{seg_id, dbg_buffer_addr, dbg_buffer_size, boot_state}`, the `0x100a0000` version word, the
+  `{seg_id, dbg_buffer_addr, dbg_buffer_size, boot_state}`, where the state word is
+  `ADRENO_HFI_COLD_BOOT` (1) and the test re-encodes with `ADRENO_HFI_WARM_BOOT` to show the encoder
+  carries the caller's choice, the `0x100a0000` version word, the
   v1 table's two-word rows over 42 words, TEST's empty payload, and the refusal of
   CORE_FW_START/START here and of INIT/FW_VERSION/TEST on the modern path. The addresses
   are the ones `a6xx_build_bw_table` writes for an a630 — the firmware's own BCM block, `0x50000` and

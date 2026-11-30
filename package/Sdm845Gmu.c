@@ -477,14 +477,18 @@ Sdm845GmuStatus Sdm845GmuColdStart(Sdm845GmuDevice *d, const Sdm845GmuConfig *c,
     d->boot_vote = config->gpu_count ? config->gpu[config->gpu_count - 1].vote : 0;
     /* The sequence itself is the chip's. On this a630 it is HFI v1's: INIT, FW_VERSION, the two-word performance table,
      * the bandwidth table and TEST, none of CORE_FW_START or START (a6xx_hfi_start sends that pair only to a newer GMU).
-     * INIT carries the debug buffer the firmware writes its log into; a cold start boots cold, since a warm one would
-     * need GMU_GENERAL_7 read back as 1 before phase 3 writes it. */
+     * INIT carries the debug buffer the firmware writes its log into, and the boot state. The state is COLD, not warm:
+     * this path has just written the image into ITCM and taken the CM3 out of reset, so the firmware is booting cold
+     * whatever the field says -- and a6xx_gmu_resume, which is where the field comes from on Linux, sends
+     * GMU_COLD_BOOT for exactly this case. Phase 3's GMU_GENERAL_7 = 1 is the DRIVER's marker for its own next resume
+     * (a6xx_gmu_resume reads it back to choose warm), not a claim about this boot. Sending 0 here said "warm" to the
+     * firmware on a cold boot, which is the one reading a6xx_hfi_send_gmu_init never intends. */
     AdrenoHfiStartupConfig effective = *config;
     if (c->legacy) {
         effective.legacy = 1;
         effective.debug_address = (uint32_t)c->debug.iova;
         effective.debug_size = (uint32_t)c->debug.bytes;
-        effective.boot_state = 0;
+        effective.boot_state = ADRENO_HFI_COLD_BOOT;
     }
     Sdm845GmuStatus status = Sdm845GmuLoadAndStartHfi(d, c, &r->load);
     if (status != Sdm845GmuSuccess) return status;

@@ -204,7 +204,9 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
       `bw = 0`. `scripts/check-gmu-bw-table.py` holds all of it.
 - [x] The startup sequence the chip has: HFI v1's five messages, chosen by `a6xx_hfi_start`'s
       `if (gmu->legacy)` (`a6xx_hfi.c:620-653`). INIT (0) carries
-      `{seg_id = 0, dbg_buffer_addr, dbg_buffer_size, boot_state = 0}` from the config's debug span,
+      `{seg_id = 0, dbg_buffer_addr, dbg_buffer_size, boot_state = ADRENO_HFI_COLD_BOOT}` from the config's
+      debug span, where 1 is `GMU_COLD_BOOT` (`a6xx_gmu.h:31`) -- the value `a6xx_gmu_resume` sends on a cold
+      boot and the one this path had been sending as 0,
       FW_VERSION (1) asks for `(1 << 28) | (1 << 19) | (1 << 17)`, the performance table (4) uses the v1
       layout -- two words per level with no `acd` word, over 16 GPU and 4 GMU rows, 42 words -- then the
       bandwidth table (3) and TEST (5) with no payload. CORE_FW_START (14) and START (10) are never sent to

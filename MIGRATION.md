@@ -1993,9 +1993,9 @@ any id it is handed.
 
 What the board does now: `Sdm845GmuColdStart` builds the config it runs with, marking
 it `legacy`, filling `debug_address`/`debug_size` from the config's debug span and
-`boot_state = 0` (a warm boot would need `GMU_GENERAL_7` read back as 1 *before* phase
-3 writes it), and runs the protocol on that copy. The kit encodes INIT, FW_VERSION and
-TEST, the v1 performance table, and refuses CORE_FW_START/START for a legacy config --
+`boot_state = ADRENO_HFI_COLD_BOOT`, and runs the protocol on that copy. The kit
+encodes INIT, FW_VERSION and TEST, the v1 performance table, and refuses
+CORE_FW_START/START for a legacy config --
 and refuses INIT/FW_VERSION/TEST for a modern one, so a config cannot silently ask for
 a message its firmware does not have. `Sdm845GmuBoardConfigInit` hands the debug span
 to the config from the arena's dummy page, which is the same 16 KiB an a630's
@@ -2004,7 +2004,7 @@ other part of this chip uses.
 
 The tests pin the consequence rather than the shape: `test_sdm845gmu.c` asserts the
 five ids `0, 1, 4, 3, 5` with word counts `4, 1, 42, 159, 0` and INIT's own payload
-(`seg_id` 0, the debug iova, 0x4000, a cold boot state), the two composition tests
+(`seg_id` 0, the debug iova, 0x4000, the cold boot state 1), the two composition tests
 assert the same five ids for the board's cold start, and
 `package/test_sdm845hfipayload.c` grew a legacy scenario that walks the 42-word table
 row by row, the `0x100a0000` version word and the refusals in both directions (471
@@ -2013,6 +2013,42 @@ per-family skips, the cold start's effective config, the arena carve and the fou
 pins together; its twelve mutations, in `work/tmp/hfi_v1_negatives.py`, were all
 caught -- including one that only the checker's own case-label anchor could see, since
 `unsigned message=0;` in the encoder makes a bare `message=0` needle match anywhere.
+Seven more were added with the boot state below, for nineteen in all.
+
+### The cold boot told the firmware it was warm
+
+INIT's last word is `boot_state`, and the two values it may take are named in
+`a6xx_gmu.h`:
+
+    #define GMU_WARM_BOOT 0
+    #define GMU_COLD_BOOT 1
+
+`a6xx_gmu_resume` (`a6xx_gmu.c:982-997`) is where Linux's value comes from: it reads
+`REG_A6XX_GMU_GENERAL_7`, takes 1 to mean the GMU already ran once and 0 to mean it did
+not, forces `GMU_COLD_BOOT` for a non-legacy GMU, and hands the result to
+`a6xx_gmu_fw_start` and then `a6xx_hfi_start`. `a6xx_hfi_send_gmu_init`
+(`a6xx_hfi.c:192-202`) puts that word into the INIT payload unchanged, so on a cold
+boot Linux's firmware is told `1`.
+
+This port told it `0`. The board's `Sdm845GmuColdStart` set
+`effective.boot_state = 0` with a comment reasoning that "a cold start boots cold,
+since a warm one would need GMU_GENERAL_7 read back as 1 before phase 3 writes it" --
+which is true of the *driver's* decision, and says nothing about the word the message
+carries. Worse, phase 3 writes `GMU_GENERAL_7 = 1` (`Sdm845Gmu.c:330`) *before* phase
+6 releases the firmware, so a firmware that consults that register sees the warm
+marker too: both halves of the message this path sends said "warm" on a path that had
+just written the image into ITCM and toggled `CM3_SYSRESET` from 0.
+
+The fix names the pair in `kits/AdrenoFirmware/AdrenoHfiStartup.h`
+(`ADRENO_HFI_WARM_BOOT 0u`, `ADRENO_HFI_COLD_BOOT 1u`), sends
+`ADRENO_HFI_COLD_BOOT`, and says why in the comment. `package/test_sdm845hfipayload.c`
+now pins `payload[3] == 1u` for the board's config and then re-encodes the same INIT
+with `ADRENO_HFI_WARM_BOOT` and requires `payload[3] == 0u` -- so the word is a fact
+about the caller's choice, not a constant the encoder invents.
+`scripts/check-gmu-hfi-v1.py` pins the two `#define`s, the constant in the cold start,
+both payload pins, and refuses a bare `effective.boot_state = <number>` outright: the
+literal is what let 0 travel.
+
 
 ## Board memory spans
 

@@ -22,6 +22,14 @@ typedef struct {
     unsigned legacy;
     uint32_t debug_address,debug_size,boot_state;
 } AdrenoHfiStartupConfig;
+/* The two values a6xx_hfi_msg_gmu_init_cmd.boot_state may take, named. a6xx_gmu.h:28,31 defines
+ * GMU_WARM_BOOT 0 and GMU_COLD_BOOT 1, and a6xx_gmu_resume passes whichever one it decided on into
+ * a6xx_hfi_start -> a6xx_hfi_send_gmu_init, which puts it in the INIT message unchanged. The pair is
+ * named here because the bare 0 reads as "nothing to say" and got sent on a cold boot for exactly
+ * that reason: a GMU whose image has just been written into ITCM and which has just come out of
+ * reset is booting cold whatever the field says, and the firmware is entitled to act on it. */
+#define ADRENO_HFI_WARM_BOOT 0u
+#define ADRENO_HFI_COLD_BOOT 1u
 typedef enum {
     AdrenoHfiStageNone,AdrenoHfiStageInit,AdrenoHfiStageFwVersion,
     AdrenoHfiStagePerformance,AdrenoHfiStageBandwidth,AdrenoHfiStageTest,

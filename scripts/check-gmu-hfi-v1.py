@@ -60,8 +60,15 @@ RUN_SKIP_LEGACY = ("if(c->legacy) {", "if(step==AdrenoHfiStageCoreStart || step=
 RUN_SKIP_MODERN = ("step==AdrenoHfiStageInit || step==AdrenoHfiStageFwVersion",
                    "step==AdrenoHfiStageTest)continue;")
 COLD_START = ("effective.legacy = 1;", "effective.debug_address = (uint32_t)c->debug.iova;",
-              "effective.debug_size = (uint32_t)c->debug.bytes;", "effective.boot_state = 0;",
+              "effective.debug_size = (uint32_t)c->debug.bytes;",
+              "effective.boot_state = ADRENO_HFI_COLD_BOOT;",
               "AdrenoHfiStartupRun(&d->startup, &d->hfi, &effective,")
+BOOT_STATE_DEFINES = ("#define ADRENO_HFI_WARM_BOOT 0u", "#define ADRENO_HFI_COLD_BOOT 1u")
+PAYLOAD_BOOT_STATE = ("c.boot_state = ADRENO_HFI_COLD_BOOT;", "CHECK_EQ(payload[3], 1u);",
+                      "c.boot_state = ADRENO_HFI_WARM_BOOT;", "CHECK_EQ(payload[3], 0u);")
+# A bare literal in the board's cold start is what let 0 travel as the cold state; the named constant is
+# the whole point, so the literal is refused wherever the board sets the field.
+BARE_BOOT_STATE = re.compile(r"effective\.boot_state\s*=\s*\d")
 BOARD_CARVE = "out->debug = out->dummy;"
 BOARD_VALIDATE = "if (c->legacy && (c->debug.bytes != 0x4000 || !c->debug.iova"
 KIT_VALIDATE = ("if(!c->debug_size || (c->debug_size&4095u)", "c->boot_state>1")
@@ -70,6 +77,7 @@ UNIT_IDS = ("TestHfiIds[0] == 0 && TestHfiIds[1] == 1 && TestHfiIds[2] == 4 && T
 UNIT_WORDS = ("TestHfiWords[0] == 4 && TestHfiWords[1] == 1 && TestHfiWords[2] == 42 && "
               "TestHfiWords[3] == 159 && TestHfiWords[4] == 0",)
 PAYLOAD_PINS = ("AdrenoHfiStageInit", "0x100a0000u", "CHECK_EQ(words, 42u);")
+UNIT_BOOT_STATE = ("TestHfiPayload[0][3] == 1u",)
 
 
 def fail(message):
@@ -126,6 +134,10 @@ def check_board(module, header, board, failures):
         if squashed(needle) not in body:
             fail(f"Sdm845GmuColdStart does not {needle}")
             failures.append(1)
+    if BARE_BOOT_STATE.search(strip_comments(module)):
+        fail("Sdm845GmuColdStart sets effective.boot_state to a bare number; the named family constant is what "
+             "says which boot this is, and 0 in that field is what the board used to send on a cold boot")
+        failures.append(1)
     if squashed(BOARD_VALIDATE) not in body:
         fail("the module does not require a legacy boot to carry a 16 KiB debug span")
         failures.append(1)
@@ -156,16 +168,20 @@ def check_kit_header(header, kit, failures):
         if squashed(needle) not in kit_body:
             fail(f"the kit's validation does not refuse {needle}")
             failures.append(1)
+    for needle in BOOT_STATE_DEFINES:
+        if squashed(needle) not in body:
+            fail(f"AdrenoHfiStartup.h does not define {needle}")
+            failures.append(1)
 
 
 def check_tests(unit, payload, failures):
     unit_body = squashed(strip_comments(unit))
-    for needle in UNIT_IDS + UNIT_WORDS:
+    for needle in UNIT_IDS + UNIT_WORDS + UNIT_BOOT_STATE:
         if squashed(needle) not in unit_body:
             fail(f"test_sdm845gmu.c does not pin {needle}")
             failures.append(1)
     payload_body = squashed(strip_comments(payload))
-    for needle in PAYLOAD_PINS:
+    for needle in PAYLOAD_PINS + PAYLOAD_BOOT_STATE:
         if squashed(needle) not in payload_body:
             fail(f"test_sdm845hfipayload.c does not pin {needle}")
             failures.append(1)
@@ -193,10 +209,11 @@ def main(argv):
         return 1
     if not quiet:
         print("ok: the startup sequence is the chip's own -- an a630 (HFI v1) is sent INIT with its 16 KiB "
-              "debug buffer, FW_VERSION with the 1.10 word, the 42-word two-row performance table, the "
-              "bandwidth table and TEST, and is never sent CORE_FW_START or START, while a newer GMU gets the "
-              "58-word table, both of those and none of INIT, FW_VERSION or TEST; the cold start marks the "
-              "config and the board carves the buffer the firmware logs into")
+              "debug buffer and the COLD boot state (1, not 0), FW_VERSION with the 1.10 word, the 42-word "
+              "two-row performance table, the bandwidth table and TEST, and is never sent CORE_FW_START or "
+              "START, while a newer GMU gets the 58-word table, both of those and none of INIT, FW_VERSION or "
+              "TEST; the cold start marks the config with the named constant and the board carves the buffer "
+              "the firmware logs into")
     return 0
 
 
