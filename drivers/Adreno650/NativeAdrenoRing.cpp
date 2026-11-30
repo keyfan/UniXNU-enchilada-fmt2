@@ -163,18 +163,21 @@ IOReturn NativeAdrenoRing::readRptr(uint32_t *value)
      * full after its first submission (fix122: [gpu wptr] writes=6, CP_RB_RPTR stuck at 0x68,
      * [swap queue] no-request=131), which is only possible if the CP writes it. The measurement is the
      * authority; Linux's quirk table describes a different part and is not evidence about this one. */
-    if(fence_ && generation_==6) {
+    /* Whichever ring asks, when the answer lives in the fence page the CPU must invalidate the page BEFORE reading it.
+     * msm_rbmemptrs.rptr (the page's first word) is written by the CP, so a cached line holds whatever this CPU last put
+     * there -- attach()'s zeroing -- and a clean line is a HIT that keeps returning it. Without the invalidate the read
+     * pointer never moves, `used` grows with every submission, and the ring reports kIOReturnNoResources once it wraps:
+     * a stall whose only symptom is a full ring. Every other reader of this page in this file already invalidates first
+     * (wait(), observeFence(), fenceValue(), timeline(), resetExecutedTable()); this one did not. */
+    const bool from_page=fence_ && (generation_==6 || secondary_ || preempt_);
+    if(from_page) {
+        if(cache_.acquire(cache_.cookie,fence_,fence_bytes_))return poison();
         const uint32_t shadow=fence_[0];
         if(shadow>=ring_bytes_/4)return poison(); /* unusable read pointer */
         *value=shadow;rptr_shadow_=shadow;return kIOReturnSuccess;
     }
     uint32_t rptr=0;
-    /* A secondary ring has no CP_RB_RPTR of its own: the CP keeps its read pointer in the ring's record, whose rptr shadow the CP
-     * writes to msm_rbmemptrs.rptr (the fence page's first word, the address the record names) whenever it switches away. */
-    if(secondary_ || preempt_) {
-        if(cache_.acquire(cache_.cookie,fence_,fence_bytes_))return poison();
-        rptr=fence_[0];
-    } else if(io_.read32(io_.cookie,RingRptr,&rptr))return poison();
+    if(io_.read32(io_.cookie,RingRptr,&rptr))return poison();
     if(rptr>=ring_bytes_/4)return poison(); /* unusable read pointer */
     *value=rptr;rptr_shadow_=rptr;return kIOReturnSuccess;
 }
@@ -409,6 +412,12 @@ IOReturn NativeAdrenoRing::attach(const NativeAdrenoRingIo *io,const NativeAdren
     ring_bytes_=ring_bytes;ring_iova_=ring_iova;
     fence_=static_cast<volatile uint32_t *>(fence);fence_bytes_=fence_bytes;fence_iova_=fence_iova;
     for(size_t i=0;i<fence_bytes_/4;++i)fence_[i]=0;
+    /* The zeroing above lives in the CPU's cache until it is published. program() asks readRptr() for the CP's read pointer,
+     * and on an A6xx that answer is the shadow word in THIS page, read only after invalidating it -- an invalidate discards a
+     * dirty line without writing it back, so without this publish the zeros (and the ring's own starting rptr) would be
+     * thrown away and the CP would inherit whatever the page held from the previous boot. restart() already publishes both
+     * pages before calling program() for the same reason. */
+    if(cache_.publish(cache_.cookie,fence_,fence_bytes_))return poison();
     control_=(uint32_t)(ilog2(ring_bytes_/8)&0x3f)|(ilog2(RingBlockBytes/8)<<8);
     IOReturn status=program();
     if(status)return status;
@@ -430,6 +439,9 @@ IOReturn NativeAdrenoRing::attachSecondary(const NativeAdrenoRingIo *io,const Na
     fence_=static_cast<volatile uint32_t *>(fence);fence_bytes_=fence_bytes;fence_iova_=fence_iova;
     for(size_t i=0;i<ring_bytes_/4;++i)ring_[i]=0;
     for(size_t i=0;i<fence_bytes_/4;++i)fence_[i]=0;
+    /* Both zeroings have to reach memory before the first invalidate: readRptr() discards a dirty line without writing it back,
+     * so an unpublished zero would be replaced by whatever the page held before. */
+    if(cache_.publish(cache_.cookie,fence_,fence_bytes_) || cache_.publish(cache_.cookie,ring_,ring_bytes_))return poison();
     control_=(uint32_t)(ilog2(ring_bytes_/8)&0x3f)|(ilog2(RingBlockBytes/8)<<8);
     next_=0;rptr_shadow_=0;seqno_=0;completed_=0;submissions_=0;
     secondary_=true;current_=false;attached_=true;

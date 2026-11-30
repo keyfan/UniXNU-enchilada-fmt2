@@ -2940,6 +2940,71 @@ driver's behaviour is right for a reason the upstream source does not predict, t
 record is the measurement — with its numbers — and an explicit note that upstream would
 do something else.
 
+### The read pointer was read through a stale cache line
+
+`NativeAdrenoRing::readRptr()` asked the fence page for the CP's read pointer on
+generation 6 and on the secondary and preempt rings.  The secondary and preempt arms
+invalidated the page first; the generation-6 arm did not:
+
+    if(fence_ && generation_==6) {
+        const uint32_t shadow=fence_[0];        /* no cache_.acquire() before this */
+        ...
+    }
+
+Neither the ring nor the fence page is write-combined — `git grep makeWriteCombined`
+over `NativeAdrenoService.cpp` and `NativeAdrenoRing.cpp` finds nothing — so the fence
+page is ordinary cacheable memory, and `attach()` has just filled it from the CPU with
+`for(size_t i=0;i<fence_bytes_/4;++i)fence_[i]=0;`.  A clean cached line is a HIT, so
+`fence_[0]` kept returning that zero no matter what the CP wrote.  The consequence is
+a stall with no error line: `used=(next_-rptr)&mask` grows with every submission, the
+ring never reuses a word, and once the write pointer wraps the next submission returns
+`kIOReturnNoResources` — the ring looks full because the driver never saw it drain.
+
+Every other reader of that page in the same file already invalidated first — `wait()`
+(`:749`), `observeFence()` (`:731`), `fenceValue()` (`:578`), `timeline()` (`:568`),
+`resetExecutedTable()` (`:463`), `executedTable()` (`:473`), and `readRptr()`'s own
+secondary arm (`:175`).  The generation-6 arm was the single exception, which is why
+nothing else in the file showed the bug.
+
+The fix is one arm instead of two: `from_page` names all three cases, and the
+invalidate happens before the word is read.
+
+    const bool from_page=fence_ && (generation_==6 || secondary_ || preempt_);
+    if(from_page) {
+        if(cache_.acquire(cache_.cookie,fence_,fence_bytes_))return poison();
+        const uint32_t shadow=fence_[0];
+        if(shadow>=ring_bytes_/4)return poison(); /* unusable read pointer */
+        *value=shadow;rptr_shadow_=shadow;return kIOReturnSuccess;
+    }
+
+The invalidate is page-granular because it has to be: `acquireDeviceWrites()` refuses
+`(offset|bytes)&4095`, so the call covers `fence_bytes_` exactly as `fence_acquire`
+does.
+
+Invalidating a page the CPU has just dirtied creates the mirror-image bug, and the
+first version of this fix had it.  An invalidate DISCARDS a dirty line without writing
+it back, so `attach()`'s zeroing — and the ring's starting read pointer inside it —
+would have been thrown away and the CP would have inherited whatever the page held from
+the previous boot.  `attach()` therefore publishes the fence page before `program()`
+calls `readRptr()`, and `attachSecondary()` publishes both pages it zeroes.  `restart()`
+and `restartSecondary()` already did this, for the same reason; `attach()` was relying
+on the generation-6 read never invalidating.
+
+The host fakes had to widen: they asserted one publish size (`bytes==32768`), and a
+4096-byte fence publish tripped that `CHECK` in `test_cpinit.cpp`, `test_client.cpp`,
+`test_userclient.cpp` and `test_gpu.cpp`.  Two cases also failed the *first* publish
+(`fail_publish=1`), which after this change would fail `attach()` instead of the ring
+commit they meant to break, so both became relative (`peer.publish+1`), and
+`test_ring.cpp`'s first case now pins `peer.publish==2` — the fence page from
+`attach()`, then the ring from the submission.
+
+`scripts/check-ring-no-update.py` gained three rules and nine mutations under
+`work/tmp/ring_rptr_negatives.py` fail them: `readRptr()` must invalidate before it
+reads `fence_[0]`, the invalidate must cover the whole page, and both attach paths must
+publish what they zeroed — the fence page in `attach()`, the fence page and the ring in
+`attachSecondary()`.  The `from_page` predicate is pinned too, because narrowing it back
+to `generation_==6` is exactly how the bug was written the first time.
+
 ### The Linux pipeline is green
 
 The first fully green run of `.github/workflows/format2.yml` is

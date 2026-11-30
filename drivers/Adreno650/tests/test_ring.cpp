@@ -104,7 +104,7 @@ int main()
         CHECK(op(ring[37])==0x46 && ring[38]==(0x31u|(1u<<27)|(1u<<31)));
         CHECK(ring[39]==0x108004 && ring[40]==0 && ring[41]==1);   /* msm_rbmemptrs.fence, where wait() reads */
         CHECK(op(ring[42])==0x17 && ring[43]==3 && op(ring[44])==0x65 && ring[45]==0x100);
-        CHECK(peer.publish==1);
+        CHECK(peer.publish==2);   /* attach()'s fence-page publish, then this submission's ring publish */
         /* Cache publication precedes the barrier, which precedes WPTR. */
         CHECK(peer.order.size()==3 && !std::strcmp(peer.order[0],"publish") &&
             !std::strcmp(peer.order[1],"barrier") && !std::strcmp(peer.order[2],"write"));
@@ -257,7 +257,7 @@ int main()
         /* Publication, barrier and WPTR failures poison after partial commit. */
         for(unsigned kind=0;kind<3;++kind) {
             reset();NativeAdrenoRing r;CHECK(attach(r)==kIOReturnSuccess);
-            if(kind==0)peer.fail_publish=1;
+            if(kind==0)peer.fail_publish=peer.publish+1;   /* attach() publishes the fence page, so fail the next one */
             if(kind==1)peer.fail_barrier=1;
             if(kind==2)peer.fail_write=peer.writes.size()+1;
             const uint32_t one=0x1234;uint32_t end=0;

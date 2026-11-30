@@ -23,7 +23,9 @@ The rules:
   3. program() ORs the override on top of the cached word, and nothing tests the cached word for zero;
   4. readRptr() takes the shadow on an A6xx core and says why in terms of the measurement;
   5. no file justifies any of it with ADRENO_QUIRK_HAS_HW_APRIV or the A650's chip id;
-  6. the host test pins the default word without the bit and the override case with it.
+  6. the host test pins the default word without the bit and the override case with it;
+  7. readRptr() invalidates the fence page before it reads the shadow, and both attach paths publish
+     the zeroed page first, because an invalidate discards a dirty line instead of writing it back.
 """
 from __future__ import annotations
 
@@ -117,6 +119,63 @@ def opening_comment(text: str, at: int) -> str:
     return "" if end < 0 else text[i : end + 2]
 
 
+def check_shadow_acquire(rptr: str, problems: list[str]) -> None:
+    """The shadow word is written by the CP, so the page must be invalidated before it is read."""
+    call = re.search(r"cache_\.acquire\(\s*cache_\.cookie\s*,\s*fence_\s*,\s*([^)]*?)\s*\)", rptr)
+    acquire = call.start() if call else -1
+    shadow = rptr.find("fence_[0]")
+    if not call:
+        problems.append(
+            "NativeAdrenoRing.cpp: readRptr() reads the CP-written shadow without invalidating the fence page, "
+            "so a cached line keeps returning attach()'s zero and the read pointer never moves "
+            "(the ring then reports kIOReturnNoResources once it wraps)"
+        )
+    elif shadow < 0:
+        problems.append("NativeAdrenoRing.cpp: readRptr() does not read the shadow word")
+    elif shadow < acquire:
+        problems.append(
+            "NativeAdrenoRing.cpp: readRptr() reads fence_[0] before the invalidate, so the read is a cache hit "
+            "on whatever this CPU last wrote into the page"
+        )
+    if call and call.group(1) != "fence_bytes_":
+        problems.append(
+            "NativeAdrenoRing.cpp: readRptr()'s invalidate does not cover the whole fence page; "
+            "acquireDeviceWrites() refuses anything that is not page-granular"
+        )
+
+
+def check_attach_publish(masked: str, problems: list[str]) -> None:
+    """An invalidate discards a dirty line, so a zeroed page has to be published before the first read."""
+    attach = body(masked, "IOReturn NativeAdrenoRing::attach(")
+    if attach:
+        zero = attach.find("fence_[i]=0")
+        publish = attach.find("cache_.publish(cache_.cookie,fence_,fence_bytes_)")
+        program = attach.find("program()")
+        if zero >= 0 and publish < 0:
+            problems.append(
+                "NativeAdrenoRing.cpp: attach() zeroes the fence page and never publishes it, so readRptr()'s "
+                "invalidate throws the zeros away and the CP inherits the page from the previous boot"
+            )
+        elif publish >= 0 and program >= 0 and publish > program:
+            problems.append(
+                "NativeAdrenoRing.cpp: attach() publishes the fence page after program(), which is the call that "
+                "invalidates it"
+            )
+    secondary = body(masked, "IOReturn NativeAdrenoRing::attachSecondary(")
+    if secondary:
+        zero = secondary.find("fence_[i]=0")
+        publish = secondary.find("cache_.publish(cache_.cookie,fence_,fence_bytes_)")
+        if zero >= 0 and publish < 0:
+            problems.append(
+                "NativeAdrenoRing.cpp: attachSecondary() zeroes the fence page and never publishes it, so the "
+                "secondary ring's first readRptr() discards its own zero"
+            )
+        if publish >= 0 and secondary.find("cache_.publish(cache_.cookie,ring_,ring_bytes_)") < 0:
+            problems.append(
+                "NativeAdrenoRing.cpp: attachSecondary() publishes the fence page but not the ring it also zeroed"
+            )
+
+
 def check_header(problems: list[str]) -> None:
     raw = read(HEADER)
     check_foreign(raw, "NativeAdrenoRing.h", problems)
@@ -136,6 +195,7 @@ def check_source(problems: list[str]) -> None:
     check_foreign(raw, "NativeAdrenoRing.cpp", problems)
     masked = mask_comments(raw)
     attach = body(masked, "IOReturn NativeAdrenoRing::attach(")
+    check_attach_publish(masked, problems)
     if not attach:
         problems.append("NativeAdrenoRing.cpp: attach() not found")
     elif "RingNoUpdate" in attach:
@@ -158,10 +218,23 @@ def check_source(problems: list[str]) -> None:
     if not rptr:
         problems.append("NativeAdrenoRing.cpp: readRptr() not found")
     else:
-        if not re.search(r"if\s*\(\s*fence_\s*&&\s*generation_\s*==\s*6\s*\)", rptr):
-            problems.append("NativeAdrenoRing.cpp: readRptr() no longer takes the shadow on an A6xx core")
-        if "fence_[0]" not in rptr:
-            problems.append("NativeAdrenoRing.cpp: readRptr() does not read the shadow word")
+        check_shadow_acquire(rptr, problems)
+        if not re.search(r"if\s*\(\s*from_page\s*\)", rptr):
+            problems.append("NativeAdrenoRing.cpp: readRptr() does not branch on the page predicate")
+        if not re.search(
+            r"const\s+bool\s+from_page\s*=\s*fence_\s*&&\s*\(\s*generation_\s*==\s*6\s*\|\|\s*"
+            r"secondary_\s*\|\|\s*preempt_\s*\)",
+            rptr,
+        ):
+            problems.append(
+                "NativeAdrenoRing.cpp: readRptr()'s from_page predicate no longer names all three cases "
+                "(generation 6, secondary, preempt), so some ring reads the shadow without invalidating it"
+            )
+        if not re.search(r"io_\.read32\(\s*io_\.cookie\s*,\s*RingRptr", rptr):
+            problems.append(
+                "NativeAdrenoRing.cpp: readRptr() no longer falls back to the CP_RB_RPTR register, so a ring "
+                "without a fence page has no read pointer at all"
+            )
     # The claim is the comment at the top of readRptr()'s own body; it has to carry the measurement and the chip id.
     tail = opening_comment(raw, raw.find("{", raw.find("IOReturn NativeAdrenoRing::readRptr(")))
     if MEASURED not in tail:
@@ -183,6 +256,11 @@ def check_test(problems: list[str]) -> None:
         problems.append("test_ring.cpp: no CP_RB_CNTL expectation is pinned")
     elif any("1u<<27" in row or "1u << 27" in row for row in rows):
         problems.append("test_ring.cpp: a default CP_RB_CNTL expectation still carries NO_UPDATE")
+    if not re.search(r"CHECK\(peer\.publish==2\);", masked):
+        problems.append(
+            "test_ring.cpp: the first submission case no longer pins two publishes, so nothing notices if "
+            "attach() stops publishing the fence page before program() invalidates it"
+        )
     if "leaves NO_UPDATE off" not in raw:
         problems.append("test_ring.cpp: the PASS line still says the ring takes NO_UPDATE, which its default word does not")
 
@@ -214,7 +292,9 @@ def main() -> int:
         "ok: the ring reads its read pointer from the shadow the CP writes on chip 0x06030001 (no hardware APRIV "
         "in Linux's table, no WHERE_AM_I in its SQE, so the evidence is fix122's measurement and not an A650's "
         "quirk), keeps NO_UPDATE off by default with the setNoUpdate() override and alioth-gpu-no-update OR-ed "
-        "onto the cached CP_RB_CNTL, and the host test pins both words"
+        "onto the cached CP_RB_CNTL, invalidates the fence page before reading the shadow and publishes the "
+        "zeroed page from both attach paths first (an invalidate discards a dirty line), and the host test pins "
+        "both words and the fence-page publish"
     )
     return 0
 

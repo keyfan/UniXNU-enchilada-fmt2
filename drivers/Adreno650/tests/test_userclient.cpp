@@ -50,7 +50,7 @@ static int cread(void *c,uint32_t reg,uint32_t *v)
 {CHECK(c==&cp && v && reg<cp.regs.size());*v=cp.regs[reg];return 0;}
 static int cbarrier(void *c){CHECK(c==&cp);++cp.barriers;return 0;}
 static int cpublish(void *c,const volatile uint32_t *w,size_t bytes)
-{CHECK(c==&cp && w && bytes==32768);++cp.publish;return cp.publish==cp.fail_publish;}
+{CHECK(c==&cp && w && (bytes==32768 || bytes==4096));++cp.publish;return cp.publish==cp.fail_publish;}
 static int cacquire(void *c,volatile uint32_t *w,size_t bytes)
 {CHECK(c==&cp && w && bytes==4096);++cp.acquire;return 0;}
 static uint64_t cnow(void *c){CHECK(c==&cp);return clock_us;}

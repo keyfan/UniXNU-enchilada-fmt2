@@ -41,7 +41,7 @@ static int read32(void *c,uint32_t reg,uint32_t *value)
 {CHECK(c==&regs && value && reg<regs.values.size());*value=regs.values[reg];return 0;}
 static int barrier(void *c){CHECK(c==&regs);++regs.barriers;return 0;}
 static int publish(void *c,const volatile uint32_t *words,size_t bytes)
-{CHECK(c==&regs && words && bytes==sizeof(ringmem));++regs.publish;return 0;}
+{CHECK(c==&regs && words && (bytes==sizeof(ringmem) || bytes==sizeof(fencemem)));++regs.publish;return 0;}
 static int acquire(void *c,volatile uint32_t *words,size_t bytes)
 {CHECK(c==&regs && words && bytes==sizeof(fencemem));++regs.acquire;return 0;}
 static int timeRead(void *c,uint32_t address,uint32_t *value)

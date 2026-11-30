@@ -23,7 +23,7 @@ static int read32(void *c,uint32_t reg,uint32_t *v)
 {CHECK(c==&peer && v);*v=peer.regs[reg];return 0;}
 static int barrier(void *c){CHECK(c==&peer);++peer.barriers;return 0;}
 static int publish(void *c,const volatile uint32_t *w,size_t bytes)
-{CHECK(c==&peer && w && bytes==32768);++peer.publish;return peer.publish==peer.fail_publish;}
+{CHECK(c==&peer && w && (bytes==32768 || bytes==4096));++peer.publish;return peer.publish==peer.fail_publish;}
 static int acquire(void *c,volatile uint32_t *w,size_t bytes)
 {CHECK(c==&peer && w && bytes==4096);++peer.acquire;return 0;}
 /* The GMU core window, addressed by BYTE offset: GPU_GMU_GX_SPTPRAC_CLOCK_CONTROL is dword 0x80, and the
@@ -105,7 +105,7 @@ int main()
     {
         reset();NativeAdrenoRing ring;CHECK(ring.attach(&io,&cache,ringmem,sizeof(ringmem),0x100000,fencemem,sizeof(fencemem),0x108000)==kIOReturnSuccess);
         NativeAdrenoCpInit init;NativeAdrenoCpInitConfig config{0x200000,0x300000,0};uint32_t fence=0;
-        peer.fail_publish=1;
+        peer.fail_publish=peer.publish+1;   /* attach() publishes the fence page, so fail the ring commit's publish */
         CHECK(init.run(&io,&ring,&config,&fence)==kIOReturnIOError && init.poisoned());
         CHECK(ring.poisoned() && ring.detach()==kIOReturnBusy);
     }
