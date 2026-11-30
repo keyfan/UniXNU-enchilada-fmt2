@@ -14,7 +14,7 @@ Linux waits differently.  `a6xx_hfi_wait_for_ack()` in `a6xx_hfi.c` is
 
 and `gmu_poll_timeout(gmu, addr, val, cond, interval, timeout)` is
 `readl_poll_timeout(mmio + (addr << 2), val, cond, interval, timeout)` -- so a 100 us
-interval with a 5000 us timeout, up to fifty reads, for ONE message.
+interval with a 5000 us timeout, up to fifty-one reads, for ONE message.
 
 The failure this check exists to prevent is not a crash.  A firmware that takes longer
 than 300 us to answer its first INIT produces `AdrenoHfiStartupTimeout` at stage INIT,

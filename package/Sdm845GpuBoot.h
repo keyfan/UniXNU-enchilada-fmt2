@@ -10,7 +10,8 @@
  *     else gets an Argument refusal before a single register is touched,
  *   - the SMMU context is the board's measured one, the same pair Sdm845GpuProbe documents,
  *   - a caller that leaves poll_budget zero gets SDM845_GPU_BOOT_POLL_BUDGET, which is the cold
- *     start's own budget expressed once instead of at every call site.
+ *     start's own budget expressed once instead of at every call site, and which the board
+ *     config gate accepts.
  *
  * The entry does not own the register windows: they come from the caller's Sdm845Gcc/Sdm845Gpucc/
  * Sdm845Gmu/Sdm845GmuSmmuIo, because only the kernel knows what it mapped.  It owns the policy.
@@ -36,8 +37,13 @@ extern "C" {
 /* The context Sdm845GpuSmmuConfiguration installs: the GMU's stream id and the first CBNDX. */
 #define SDM845_GPU_BOOT_SMMU_SID 4u
 #define SDM845_GPU_BOOT_CBNDX 0u
-/* Sdm845GmuColdStart's own poll budget for the ten startup messages. */
-#define SDM845_GPU_BOOT_POLL_BUDGET 200000u
+/* Sdm845GmuColdStart's poll budget for the ten startup messages.  The budget is a READ
+ * COUNT at Sdm845Gmu's 100 us interval, and its own 10000 us wall clock caps the useful
+ * count at 10000/100 + 1 = 101, which is also what Linux's gmu_poll_timeout(.., 100, 10000)
+ * reaches.  200000 was a number that meant "no limit" written where a count was expected:
+ * Sdm845GmuBoardConfigInit refuses anything above 1024, so a caller that left the field
+ * zero got a PollBudget refusal before a single register was touched. */
+#define SDM845_GPU_BOOT_POLL_BUDGET 101u
 
 typedef struct {
     const Sdm845GccIo *gcc;

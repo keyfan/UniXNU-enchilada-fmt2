@@ -589,7 +589,7 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                         gmu_device_.io=gmu_io_;
                                         gmu_device_.services=services;
                                         /* The budget is the board's, not a second copy of it:
-                                         * Sdm845GpuAttach.h holds Linux's ack wait (50 reads of 100 us,
+                                         * Sdm845GpuAttach.h holds Linux's ack wait (51 reads of 100 us,
                                          * 5000 us per command) next to the numbers the SM8550 kit shipped,
                                          * and this is the path that runs on the machine. */
                                         ShengGmuStartupLimits limits{SDM845_GPU_ATTACH_POLLS_PER_COMMAND,

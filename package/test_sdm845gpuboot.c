@@ -71,10 +71,27 @@ static int case_defaults(void)
 static int case_poll_budget(void)
 {
     Sdm845GpuBootPlan boot = valid_plan();
-    boot.poll_budget = 1234;
     Sdm845GpuProbePlan probe;
+    Sdm845GmuConfig config;
+    memset(&config, 0, sizeof config);
+    boot.poll_budget = 512;
     CHECK(Sdm845GpuBootPlanInit(&boot, &probe) == Sdm845GpuProbeSuccess);
-    CHECK(probe.poll_budget == 1234u);
+    CHECK(probe.poll_budget == 512u);
+    /* The default is not just recorded, it is handed to the gate that consumes it.  The old
+     * 200000 was refused here with Sdm845GmuBoardConfigPollBudget, and no test noticed because
+     * every case either stopped at the initialiser or failed on the arena before this check. */
+    boot = valid_plan();
+    CHECK(Sdm845GpuBootPlanInit(&boot, &probe) == Sdm845GpuProbeSuccess);
+    CHECK(probe.poll_budget == SDM845_GPU_BOOT_POLL_BUDGET);
+    CHECK(probe.poll_budget == 101u);
+    CHECK(Sdm845GmuBoardArenaInit(g_arena, (uint32_t)sizeof g_arena, g_firmware,
+                                  SDM845_GPU_BOOT_FIRMWARE_BYTES, probe.poll_budget,
+                                  &config) == Sdm845GmuBoardConfigSuccess);
+    CHECK(config.poll_budget == 101u);
+    /* And the count the 10 ms wall clock can reach is exactly the default, so nothing above it
+     * is reachable: 101 reads at 100 us is 10 ms of reads. */
+    CHECK((probe.poll_budget - 1u) * 100u >= 10000u);
+    CHECK((probe.poll_budget - 2u) * 100u < 10000u);
     return 0;
 }
 

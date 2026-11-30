@@ -3059,7 +3059,9 @@ image is and which SMMU context the board measured for the GMU. Both are board f
 already appeared in more than one file. `package/Sdm845GpuBoot.h` now says them once:
 `SDM845_GPU_BOOT_FIRMWARE_BYTES` 32768 (`firmware/a630_gmu.bin` is exactly 32 KiB),
 `SDM845_GPU_BOOT_SMMU_SID` 4 and `SDM845_GPU_BOOT_CBNDX` 0 (the pair `Sdm845GpuProbe.h` documents),
-and `SDM845_GPU_BOOT_POLL_BUDGET` 200000 for the ten startup messages.
+and `SDM845_GPU_BOOT_POLL_BUDGET` 101 for the ten startup messages -- the read count the
+cold start's own 10000 us bound reaches at its 100 us interval, and one the board config
+gate accepts (see the next subsection for why 200000 was neither).
 
 `Sdm845GpuBootPlanInit()` zeroes its output first, refuses any other image length with
 `Sdm845GpuProbeArgument`, and fills the plan's SMMU pair and poll budget from those constants;
@@ -3072,6 +3074,49 @@ refusal and the defaults, the forwarding call, the recipe, the test table and th
 eight mutations in `work/tmp/gpu_boot_negatives.py` move the image length, the SID, the CBNDX and
 the budget, drop the zeroing, forward to the wrong function, remove the recipe line and forget the
 test.
+
+### A default the gate it feeds refuses
+
+`SDM845_GPU_BOOT_POLL_BUDGET` was `200000`. The gate that consumes it is
+`Sdm845GmuBoardConfigInit()`, and its rule is `if (!poll_budget || poll_budget > 1024) return
+Sdm845GmuBoardConfigPollBudget;`. So a caller who did the documented thing -- left `poll_budget`
+zero and let the entry fill in the board's default -- was refused before a single register was
+touched, and `Sdm845GpuBoot()` reported `Sdm845GpuProbeBoardConfig`. Measured with a two-line
+harness over the real gate:
+
+| budget | `Sdm845GmuBoardArenaInit` |
+| --- | --- |
+| `0` | `PollBudget` |
+| `1` | `Success` |
+| `101` | `Success` |
+| `1024` | `Success` |
+| `1025` | `PollBudget` |
+| `200000` | `PollBudget` |
+
+The number was not merely too big, it was meaningless: `Sdm845Gmu`'s `poll()` reads once per
+100 us and returns `Sdm845GmuTimeout` as soon as `now - start >= 10000`, so the most reads the
+cold start can ever perform is `10000/100 + 1 = 101` -- the `+1` because the first read happens
+before the first sleep, exactly as `readl_poll_timeout()` counts. `200000` was a number that
+means "no limit" written where a count was expected, and `1024` was picked as "ten times the
+time bound", so the two disagreed with each other and neither was derived from the loop.
+
+The default is now `101`, which is simultaneously the reachable count and inside the gate. Both
+bounds are checks rather than comments: `scripts/check-gpu-boot.py` fails when the default
+exceeds `GATE_CEILING`, when it exceeds `WALL_CLOCK_US // INTERVAL_US + 1`, and when it is not
+equal to that reachable count -- so the default cannot drift away from the loop again.
+
+The reason no test caught it is worth keeping. `package/test_sdm845gpuboot.c` asserted
+`probe.poll_budget == SDM845_GPU_BOOT_POLL_BUDGET`, which is a tautology, and its one
+`Sdm845GpuBoot()` case used `arena_bytes = 0x1000`, below the arena minimum, so the probe failed
+at `Sdm845GmuBoardConfigWindow` *before* reaching the budget check. Every other host test that
+does exercise the gate passes a small literal (64, 512) and never the board's default. The test
+now hands `probe.poll_budget` to `Sdm845GmuBoardArenaInit()` and requires
+`Sdm845GmuBoardConfigSuccess`, plus the two arithmetic bounds on the constant itself.
+
+`work/tmp/gpu_boot_negatives.py` grew from eight cases to thirteen. The three new ones mutate
+the header and the checker together, because a rule that compares a source constant with the
+checker's own copy is only reachable when both move: a budget above the ceiling (`5000`), one
+above the wall-clock count (`200`), and one that no longer equals the reachable count (`50`).
 
 ### The cold start ends before the rail is up
 
