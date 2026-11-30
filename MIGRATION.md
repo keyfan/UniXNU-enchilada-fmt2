@@ -2748,7 +2748,7 @@ into the GMU context's VM. That is the wrong space as well as an empty one: the 
 `iommus = <&adreno_smmu 5>` and carry the firmware's traffic, while the ring, the SQE image and
 the power-up list are read by the CP through the GPU's own streams, `iommus = <&adreno_smmu 0>`.
 So the join calls `NativeAdrenoGpuContextBringupRoutes()` with stream id **0** -- not the
-`gpu-sid` boot argument, which names the GMU's stream -- then takes the four addresses from
+GMU's stream, which the node's own `iommus` supplies -- then takes the four addresses from
 `NativeAdrenoGpuContextBuffers()`: buffer 0 is the SQE, 1 is the ring, 2 is memptrs and 3 is the
 power-up list. `fence_iova` is buffer 2 and not a fourth allocation because the ring's fence word
 is memptrs `+4`. Everything downstream (`ring_.attach`, the pwrup mapping, `execbuf_->attach`,
@@ -3592,7 +3592,7 @@ or the selector.
 ## One stream-match slot routes one stream
 
 The driver builds two SMMU contexts on the same window. The GMU context carries the firmware's stream
-(`iommus = <&adreno_smmu 5>` in the SoC tree, the `gpu-sid` boot argument on the driver side). The GPU
+(`iommus = <&adreno_smmu 5>` in the SoC tree). The GPU
 context carries the CP's own stream, which is 0 (`iommus = <&adreno_smmu 0>`), because the ring, the
 SQE image and the power-up list are read through it. `NativeAdrenoService.cpp` passed
 `const unsigned gpu_slots[1]={slot};` - the GMU context's slot - to the second attach.
@@ -3611,3 +3611,29 @@ entry that already routes exactly this SID is reused, else the first invalid ent
 carrying a second copy. The driver binds the live window through `Sdm845GmuSmmuIo` and asks for the
 GPU's slot before the attach; a full table logs `no free stream-match slot for the GPU stream` and
 leaves the ring unbuilt rather than attaching on top of another master's route.
+
+## Only the bank and the asid are the payload's to state
+
+The bring-up used to demand four boot arguments - `gpu-bank`, `gpu-asid`, `gpu-sid`, `gpu-slot` - and
+`board.toml`'s `kernel_args` names none of them, so on the device `start()` never entered the block at
+all. Two of those four were never the payload's to state. The stream is the GMU node's own `iommus`
+(`iommus = <&adreno_smmu 5>`), which `start()` was already parsing, logging as `%lu stream IDs from
+iommus, first %u`, and then throwing away. The slot is whatever the live stream-match table says is
+free - the same `Sdm845GmuSmmuSelectSlot()` the board install uses, which reads and writes nothing.
+Asking the payload to repeat either one is redundant, and `gpu-sid` is exactly the number whose
+hand-typed copy stopped the phone in R359/R360.
+
+So the gate now requires only `gpu-bank` and `gpu-asid`; `sid` falls back to `tree_sid_` (recorded when
+the `iommus` parse succeeds) and `slot` comes from the selector, with `gpu-sid` and `gpu-slot` kept as
+optional overrides for a slot already known to be right. A refusal now says which of the four is
+missing: `bring-up needs a context bank and an asid, a stream to route (iommus or gpu-sid) and a free
+stream-match slot`. The same `pick_io` and window are reused by the GPU-context block below instead of
+being constructed twice.
+
+`scripts/check-gmu-smmu.py` pins the fallback line, the `tree_sid_=sids[0];tree_sid_valid_=true;`
+record, that `gpu-sid` and `gpu-slot` appear exactly once each in the file (as overrides - a second
+occurrence means the gate demands them again), that the `configured` conjunction names the bank and the
+asid, and that the GMU context takes its slot from the selector. Four more mutations in
+`work/tmp/gmu_smmu_negatives.py` cover the fallback, the record, a re-added `gpu-sid` gate and a GMU
+context that stops asking - seventeen cases in all, every one caught.
+

@@ -82,6 +82,12 @@ class NativeAdrenoGpuService : public IOService {
     OSSharedPtr<IOMemoryMap> clock_maps_[2];
     ShengGmuClockWindow clock_windows_[2]{};
     bool clock_ready_=false;
+    /* The GMU node's own iommus, read once from the device tree: the tree names the stream the firmware's
+     * traffic carries (iommus = <&adreno_smmu 5>), so the bring-up below does not ask the payload to repeat
+     * it. tree_sid_valid_ stays false when the property is missing or unusable, and then only a boot
+     * argument can supply the stream. */
+    uint16_t tree_sid_=0;
+    bool tree_sid_valid_=false;
     bool gmu_io_bound_=false,firmware_valid_=false,ready_=false;
     /* Set only once a separate GPU-stream context exists; until then the CP path below is refused. */
     bool gpu_context_ready_=false;
@@ -298,20 +304,28 @@ bool NativeAdrenoGpuService::start(IOService *provider)
         size_t sid_count=0;
         if(cells && iommus && NativeAdrenoBoard::parseIommus(
             static_cast<const uint8_t *>(iommus->getBytesNoCopy()),iommus->getLength(),
-            cells->unsigned32BitValue(),sids,8,&sid_count)==kIOReturnSuccess)
+            cells->unsigned32BitValue(),sids,8,&sid_count)==kIOReturnSuccess) {
             IOLog("NativeAdreno: %lu stream IDs from iommus, first %u\n",
                 static_cast<unsigned long>(sid_count),sid_count?sids[0]:0);
-        else
+            /* Remembered, not just logged: this is the stream the GMU node owns, and the bring-up below
+             * prefers it to a boot argument the payload would have to copy out of the same tree. */
+            if(sid_count){tree_sid_=sids[0];tree_sid_valid_=true;}
+        } else
             IOLog("NativeAdreno: iommus are not usable\n");
         smmu->release();
     } else {
         IOLog("NativeAdreno: SMMU node not published yet\n");
     }
-    /* Explicit opt-in (gpu-bringup=1). Without the bank/asid/sid/slot arguments the SMMU window is only read
-     * (identity and fault registers). With all four arguments the sequence below PROGRAMS the SMMU: it prepares a context
-     * bank, attaches the stream and maps the GMU payloads. Do not run it before the read-only power/clock observation
-     * (gpu-power, docs/gpu-hardware-plan.md) shows the GPU SMMU powered and writable: the apps SMMU on this board is
-     * hypervisor-managed (docs/native-ufs.md) and the adreno SMMU has not been shown to differ. */
+    /* Explicit opt-in (gpu-bringup=1). Two of the four numbers the sequence needs are not the payload's to
+     * state: the stream is the node's own iommus (read above) and the stream-match slot is whatever the SMMU
+     * table says is free (Sdm845GmuSmmuSelectSlot, which writes nothing). A boot argument may still override
+     * either one -- gpu-sid and gpu-slot -- but their absence is no longer a refusal. What remains the
+     * payload's policy is the context bank and the address space id. Without those two the SMMU window is
+     * only read (identity and fault registers). With them the sequence below PROGRAMS the SMMU: it prepares
+     * a context bank, attaches the stream and maps the GMU payloads. Do not run it before the read-only
+     * power/clock observation (gpu-power, docs/gpu-hardware-plan.md) shows the GPU SMMU powered and
+     * writable: the apps SMMU on this board is hypervisor-managed (docs/native-ufs.md) and the adreno SMMU
+     * has not been shown to differ. */
     uint32_t bringup=0;
     if(PE_parse_boot_argn("gpu-bringup",&bringup,sizeof(bringup)) && bringup) {
         /* The clock tree first. The GMU window is mapped and its bases published, but not one GMU
@@ -385,13 +399,24 @@ bool NativeAdrenoGpuService::start(IOService *provider)
             IOLog("NativeAdreno: SMMU id0=%08x id1=%08x id2=%08x scr0=%08x fault=%08x window=%lu\n",
                 id0,id1,id2,scr0,fault,static_cast<unsigned long>(smmu_bytes));
             uint32_t bank=0,asid=0,sid=0,slot=0;
+            /* Only the context bank and the address space are the payload's to state. */
             const bool configured=
                 PE_parse_boot_argn("gpu-bank",&bank,sizeof(bank)) &&
-                PE_parse_boot_argn("gpu-asid",&asid,sizeof(asid)) &&
-                PE_parse_boot_argn("gpu-sid",&sid,sizeof(sid)) &&
-                PE_parse_boot_argn("gpu-slot",&slot,sizeof(slot));
-            if(!configured || bank>63 || !asid || asid>0xffff || sid>0xffff || slot>127) {
-                IOLog("NativeAdreno: bring-up needs bank/asid/sid/slot arguments\n");
+                PE_parse_boot_argn("gpu-asid",&asid,sizeof(asid));
+            /* The stream is the node's own iommus, read above; gpu-sid is an override, not a requirement. */
+            if(!PE_parse_boot_argn("gpu-sid",&sid,sizeof(sid))) sid=tree_sid_valid_?tree_sid_:0u;
+            NativeAdrenoSmmuWindow window{smmu_base,smmu_bytes};
+            Sdm845GmuSmmuIo pick_io{&window,smmu_read32,smmu_write32,smmu_barrier,
+                NativeAdrenoKernelTime::wait_us};
+            /* The slot is whatever the live stream-match table says is free, chosen by the same selector
+             * the board install uses; gpu-slot is an override for a slot already known to be right. */
+            unsigned scanned=0;
+            const bool slot_known=PE_parse_boot_argn("gpu-slot",&slot,sizeof(slot)) ||
+                Sdm845GmuSmmuSelectSlot(&pick_io,sid,&slot,&scanned);
+            if(!configured || bank>63 || !asid || asid>0xffff || sid>0xffff || !slot_known || slot>127) {
+                IOLog("NativeAdreno: bring-up needs a context bank and an asid, a stream to route "
+                    "(iommus or gpu-sid) and a free stream-match slot; bank=%u asid=%u sid=%u slot=%u\n",
+                    bank,asid,sid,slot);
             } else {
                 /* The GMU context at its fixed a6xx_gmu.c addresses (NativeAdrenoGmuContext). The ring, fence,
                  * SQE and power-up list are read by the CP through the GPU's own streams (iommus 0/1) and need
@@ -405,7 +430,6 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                 [[maybe_unused]] const uint64_t sqe_bytes=(reinterpret_cast<uintptr_t>(&native_adreno_sqe_firmware_image_size)&&
                     reinterpret_cast<uintptr_t>(native_adreno_sqe_firmware_image))?
                     ((native_adreno_sqe_firmware_image_size+0xfff)&~UINT64_C(0xfff)):0;
-                NativeAdrenoSmmuWindow window{smmu_base,smmu_bytes};
                 ArmSmmu4KIo smmu_io{&window,smmu_bytes,smmu_read32,smmu_read64,
                     smmu_write32,smmu_write64,smmu_barrier};
                 NativeAdrenoGmuContextReport report{};
@@ -432,10 +456,8 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                         NativeAdrenoGmuContextReport gpu_report{};
                         /* One stream-match entry routes one stream id, so the GPU context cannot borrow
                          * the GMU's slot: the attach would find a valid SMR for a different SID and
-                         * refuse with Busy. Ask the same selector the board install uses where stream 0
+                         * refuse with Busy. The selector built above (pick_io) answers where stream 0
                          * can live; it reads the table and writes nothing. */
-                        Sdm845GmuSmmuIo pick_io{&window,smmu_read32,smmu_write32,smmu_barrier,
-                            NativeAdrenoKernelTime::wait_us};
                         uint32_t gpu_slot=0;
                         unsigned gpu_scanned=0;
                         if(!Sdm845GmuSmmuSelectSlot(&pick_io,0u,&gpu_slot,&gpu_scanned)) {

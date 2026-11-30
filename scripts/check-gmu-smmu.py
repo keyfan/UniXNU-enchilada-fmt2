@@ -271,6 +271,25 @@ def check_driver(root, problems):
         problems.append(f"{SERVICE}: the GPU context still borrows the GMU's stream-match slot")
     if "no free stream-match slot for the GPU stream" not in raw:
         problems.append(f"{SERVICE}: a full table does not stop the GPU context from attaching")
+    # The GMU's own stream is in the node's iommus. Demanding it again as gpu-sid is the redundancy
+    # this rule removes: the tree already answered, and a payload copy can only disagree with it.
+    if "tree_sid_=sids[0];tree_sid_valid_=true;" not in service:
+        problems.append(f"{SERVICE}: the iommus parse does not keep the node's stream")
+    if 'if(!PE_parse_boot_argn("gpu-sid",&sid,sizeof(sid))) sid=tree_sid_valid_?tree_sid_:0u;' not in raw:
+        problems.append(f"{SERVICE}: the stream does not fall back to the node's iommus")
+    # The boot argument names appear once each: in the override lines. A second occurrence means the gate
+    # (or anything else) demands a number the tree or the live table already answers.
+    for name in ("gpu-sid", "gpu-slot"):
+        if raw.count(f'"{name}"') != 1:
+            problems.append(f"{SERVICE}: {name} appears {raw.count(chr(34) + name + chr(34))} times, "
+                "not once as an optional override")
+    start = raw.find("const bool configured=")
+    gate = raw[start : raw.find(";", start)] if start >= 0 else ""
+    if 'PE_parse_boot_argn("gpu-bank"' not in gate or 'PE_parse_boot_argn("gpu-asid"' not in gate:
+        problems.append(f"{SERVICE}: the bank and the asid are no longer the two payload arguments")
+
+    if "Sdm845GmuSmmuSelectSlot(&pick_io,sid,&slot,&scanned)" not in service:
+        problems.append(f"{SERVICE}: the GMU context does not take its slot from the selector")
     # The kit's contract is why one slot cannot carry two streams; quote it so the rule has a reason.
     streams = read(root / STREAMS)
     if "implicit slot selection" not in streams:
@@ -298,8 +317,10 @@ def main():
         "ok: the GMU SMMU code writes the eleven-word context in order, chooses the stream-match "
         "slot through one selector instead of assuming slot 0 (reusing a match, taking the first "
         "free entry, refusing a full table before any write), the driver asks that selector for the "
-        "GPU's own stream instead of borrowing the GMU's slot, and the board default (stream 5) "
-        "agrees with the tree while the measured SMR0 = 0x80000004 stays recorded"
+        "GPU's own stream instead of borrowing the GMU's slot, takes the GMU's stream from the node's "
+        "iommus and its slot from the same selector so only the bank and the asid remain boot "
+        "arguments, and the board default (stream 5) agrees with the tree while the measured "
+        "SMR0 = 0x80000004 stays recorded"
     )
     return 0
 
