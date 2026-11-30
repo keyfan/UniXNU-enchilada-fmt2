@@ -2698,6 +2698,16 @@ not compile `drivers/Adreno650/*.cpp` against real IOKit headers — the job's
 steps stop at assembling the tree and writing `unixnu.lock`.  Those two remain
 the next Linux-only gates, and they need the kernel step, not another checker.
 
+The workflow now carries that step as a second job, `kernel`, dispatched by hand
+(`gh workflow run format2.yml`, or the Run workflow button) rather than on every
+push because the first `scripts/linux/setup-toolchain.py` compiles a patched
+LLVM from source.  It installs the toolchain, repeats `defconfig`/`fetch`/`tree`
+in its own workspace, runs `unixnu build kernel` — the step this host refuses —
+and uploads `kernel.macho` and its report as an artifact.  The first dispatch is
+what will tell us whether the kernel side compiles, separately from whether the
+board's checks pass; until it is green, "the pipeline runs `unixnu tree`" is the
+accurate claim, not "the pipeline builds the phone's kernel".
+
 ## The composition
 
 Every module has a host test and `test_sdm845gpuattach.c` runs the production steps over one fake

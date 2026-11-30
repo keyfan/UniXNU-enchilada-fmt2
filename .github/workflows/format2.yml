@@ -126,3 +126,75 @@ jobs:
           name: unixnu-lock
           path: device/unixnu.lock
           if-no-files-found: warn
+
+  kernel:
+    # The kernel step is the second Linux-only gate: it compiles XNU with the patched
+    # clang that scripts/linux/setup-toolchain.py builds.  The first install compiles
+    # LLVM from source, so this job is dispatched by hand instead of running on every
+    # push; a push run stays a few minutes, this one is hours on a hosted runner.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Check out the UniXNU fork
+        uses: actions/checkout@v4
+        with:
+          repository: keyfan/UniXNU-fmt2
+          path: UniXNU-fmt2
+          token: ${{ secrets.GITHUB_TOKEN }}
+          submodules: recursive
+
+      - name: Check out the SDM845 SoC layer
+        uses: actions/checkout@v4
+        with:
+          repository: keyfan/UniXNU-sdm845-common
+          path: UniXNU-sdm845-common
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # One-time, as root: apt packages, the patched clang (__builtin_xnu_type_*),
+      # cctools-port's ld64, mig, iig, lzfse and the xcrun/plutil/codesign shims.
+      - name: Install the Linux toolchain
+        run: sudo python3 UniXNU-fmt2/scripts/linux/setup-toolchain.py
+
+      - name: Select the defconfig
+        working-directory: device
+        run: python ../UniXNU-fmt2/unixnu defconfig enchilada_defconfig -D "$PWD"
+
+      - name: Fetch modules
+        working-directory: device
+        run: python ../UniXNU-fmt2/unixnu fetch -D "$PWD"
+
+      - name: Assemble the build tree
+        working-directory: device
+        run: python ../UniXNU-fmt2/unixnu tree -D "$PWD"
+
+      # This is the step no Windows host can run: it replays XNU's own makefiles with
+      # the patched clang and links the kernel, including the Adreno650 archives.
+      - name: Build the kernel
+        working-directory: device
+        run: python ../UniXNU-fmt2/unixnu build kernel -D "$PWD"
+
+      - name: Report what was built
+        working-directory: device
+        run: |
+          find out -name '*.macho' -o -name 'kernel*.json' | head -20
+          ls -l out/*/*/*/kernel/ || true
+
+      - name: Upload the kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-macho
+          path: |
+            device/out/**/kernel/kernel.macho
+            device/out/**/kernel/*.json
+          if-no-files-found: warn
