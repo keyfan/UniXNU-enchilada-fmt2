@@ -296,3 +296,10 @@ and then refused the archive because `NativeAdrenoBoard::parseReg`, `NativeAdren
 are in the list now, the four globals are named as supplied by `build/enchilada-gmu/libEnchiladaGmu.a`,
 and `scripts/check-adreno-archive.py` makes every remaining `drivers/Adreno650/*.cpp` an
 explicit, reasoned exclusion rather than a silent omission.
+
+The tree that a build assembles was the third: `unixnu tree` links the module directories
+and copies `scripts/`, and the copied generators resolve `ROOT` to the tree, so
+`archive-08-build-enchilada-gmu` died on `tree/firmware/a630_gmu.bin` — a directory the
+tree never carried, in a repository where the file had been committed all along.  The
+framework now links every remaining top-level board directory, and
+`scripts/check-tree-layout.py` fails when a build recipe reads one the tree leaves out.

@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: forty-five checks in the table, `all-checks True` over
-the forty-seven rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: forty-seven checks in the table, `all-checks True` over
+the forty-nine rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -2104,6 +2104,17 @@ the caller's set untouched. `package/test_sdm845gpuwindows.c` pins the six windo
 the three adapters, the bounds at the last word of each window, the minimum-size and
 alignment refusals and the wait accounting.
 
+The phone's own `/proc/iomem`, read on serial `27f4f45d` in recovery on 2026-11-30, publishes
+thirteen of these windows with their exact extents — GCC `0x00100000+0x001f0000`, GPU
+`0x05000000+0x00040000`, GPUCC `0x05090000+0x00009000`, the Adreno SMMU `0x05040000+0x00010000`,
+UFS `0x01d84000+0x00002500`, UFS PHY `0x01d87000+0x00000da8`, UFS ICE `0x01d90000+0x00008000`,
+DISPCC `0x0af00000+0x00010000`, both RSC mailboxes' `0x100` and `0x3000` pairs, and the apps
+SMMU `0x15000000+0x00080000` — and `MemTotal: 5767708 kB` against the 5.96 GiB the two DRAM
+banks fold to. `docs/device-iomem.md` records the lines verbatim; `scripts/check-device-iomem.py`
+compares each one with the node that describes it in the SoC tree, so a window that grows or
+shrinks in either place fails. The two windows the recovery kernel does not map (`mdss@ae00000`
+and `gmu@506a000`) are named in the document as absent-by-recovery, not as unmeasured.
+
 ## GMU host tests
 
 `package/test_sdm845gmu.c` drives `Sdm845GmuLoadAndStartHfi` through phases 1-8
@@ -2921,6 +2932,45 @@ host tests), the six helpers must be listed, the four globals must be named, the
 must stay at `build/adreno740/libAdreno740.a` and no `package/Sdm845*.c` may enter it.
 Eight mutations under `work/tmp/adreno_archive_negatives.py` cover each rule and each
 regression.
+
+### The assembled tree did not carry `firmware/`
+
+The kernel run after the archive fix got through the toolchain, the defconfig, the
+fetch, the tree, the XNU bootstrap and all 67 patches, and then died in
+`archive-08-build-enchilada-gmu`:
+
+```
+FileNotFoundError: .../out/enchilada/ipados-17.7.11-21H461/enchilada/tree/firmware/a630_gmu.bin
+```
+
+`scripts/unixnu/tree.py` does not copy the device repository: it links the module
+directories it resolved (`drivers`, `kits`, `patches`, `refer`, `package`), links the
+framework's `components.toml` and `.cache/firmware`, and copies every `scripts/`
+directory over the tree's own.  A copied script resolves `ROOT` to the TREE, so
+`scripts/gen-gmu-firmware.py`'s `ROOT / 'firmware' / 'a630_gmu.bin'` pointed at a
+directory the tree never had.  Every local check passed because they run in the
+repository, where `firmware/` is right there; the tree only exists inside a build.
+
+Two things changed.  The framework now links every remaining top-level directory of the
+device repository into the tree, skipping the module directories it already owns and the
+tree's own (`build`, `scripts`, `.cache`), so board data a script reads is present by
+construction rather than by a list somebody has to remember to extend.
+`scripts/check-tree-layout.py` then holds the two sides together without running a build:
+it reads the rule out of `scripts/unixnu/tree.py`, collects every top-level directory
+this board's build recipes reach through `ROOT` (validators are excluded — they run at
+the checkout root, which is why `board.toml` and `MIGRATION.md` reads are not build
+inputs), and fails when a recipe reads a directory the tree leaves out, a directory that
+does not exist here, or repository metadata.  Six mutations under
+`work/tmp/tree_layout_negatives.py` cover the carry loop removed, `firmware/` added to
+the provided set, the provided set emptied, a recipe reading a missing directory, a
+recipe reading `.git`, and a framework without a tree assembler.  The measured answer is
+one board directory — `firmware` — plus six references that are modules or the tree's
+own.
+
+The general lesson is the one the archive section states in a different form: a check
+that runs where the author works cannot see what a build assembles.  `unixnu tree` is
+the only step that decides what a build can read, so the repository has to state what it
+expects the tree to contain.
 
 ### The prelink names an artifact the build does not produce
 

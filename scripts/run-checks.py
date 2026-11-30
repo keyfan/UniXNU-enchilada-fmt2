@@ -79,6 +79,8 @@ CHECKS = [
     ("driver-symbols", "check-driver-symbols.py", [], ("pre",), False),
     ("adreno-archive", "check-adreno-archive.py", [], ("pre",), False),
     ("device-baseline", "check-device-baseline.py", [], ("pre",), False),
+    ("device-iomem", "check-device-iomem.py", [], ("pre",), False),
+    ("tree-layout", "check-tree-layout.py", [], ("pre",), False),
     ("build-toolchain", "check-build-toolchain.py", [], ("pre",), False),
     ("prelink-kernel", "check-prelink-kernel.py", [], ("pre",), False),
     ("kernel-closures", "check-kernel-closures.py", [], ("pre",), False),
