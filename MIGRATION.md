@@ -23,6 +23,42 @@ images until this path resolves and builds.
 | `scripts/package.sh` | upstream template | byte-identical, never edited |
 | `porting.toml` | rewritten | 13 schema-1 areas describing this format-2 tree; `porting-record.py check` passes |
 
+## What the device has already run
+
+The format 1 repository (`keyfan/UniXNU-enchilada-bringup`) is not a paper
+design: it booted XNU on this handset. Its `README.md` State table and the
+`evidence/` files beside it — all captured on this phone (serial `27f4f45d`)
+through the SHLOG001 window — record:
+
+- **Kernel boot, 2026-11-03.** A 51,822,592-byte CI-built image with `__TEXT`
+  at `0xfffffff007004000` and entry `0xfffffff0073ec488` reaches `_bsd_init`,
+  starts launchd (pid 1) and runs the full **19-task boot chain** through
+  `tzinit` (fsck, mount phases, data protection, keybag, usermanagerd …).
+- **Storage, same day.** `UFS requests=234185 verified4K=1084341 failures=0
+  integrity=0 published=2 skips=0` — 1,084,341 4 KiB blocks, **4,235 MiB**
+  verified, and a writable Data RAM disk (`writes=235843 errors=0
+  flushes=630`).
+- **Software display and userland, same day.** `DISPLAY stage=10 PM=4 calls=4
+  callbacks=1 guard=0 owned=1`, 22,380,544 B retired per frame at 2048×2732,
+  the 3.29 GB dyld shared cache ready (53 sub-caches), SpringBoard and
+  backboardd running on the panel. This is the legacy software composition
+  path, not the GPU.
+- **GPU, not enabled.** `CONFIG_XNU_NATIVE_ADRENO=n` in that tree; the driver
+  was never loaded. The furthest device evidence is a probe (round 96) in
+  which the GPU CX domain came up once and the log line carries
+  `up_fail=5` — the ordered power-up stopped at its fifth op, and the rail was
+  raised by the collapse-clear write rather than the plan's tail.
+- Touch, Wi-Fi, audio and the power drivers are likewise still absent.
+
+The consequence for this repository is narrow but load-bearing: the platform
+baseline (boot chain, UFS read path, software display) is a measured fact that a
+format 2 build must preserve, while everything in `drivers/Adreno650` and
+`package/Sdm845Gmu*.c` — including the HFI v1 startup — has **no device
+precedent yet** and is host-verified work waiting for its first hardware run.
+`docs/device-baseline.md` carries the table with its provenance, and
+`scripts/check-device-baseline.py` keeps both files from drifting or from
+denying the boot record.
+
 ## Board amendments vs. the reference skeleton
 
 - `[components] include` adds `Adreno650`, `AdrenoPM4`, `AdrenoFirmware`
@@ -263,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: forty-four checks in the table, `all-checks True` over
-the forty-six rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: forty-five checks in the table, `all-checks True` over
+the forty-seven rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 

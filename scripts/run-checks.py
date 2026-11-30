@@ -78,6 +78,7 @@ CHECKS = [
     ("gmu-hfi-v1", "check-gmu-hfi-v1.py", [], ("pre",), False),
     ("driver-symbols", "check-driver-symbols.py", [], ("pre",), False),
     ("adreno-archive", "check-adreno-archive.py", [], ("pre",), False),
+    ("device-baseline", "check-device-baseline.py", [], ("pre",), False),
     ("build-toolchain", "check-build-toolchain.py", [], ("pre",), False),
     ("prelink-kernel", "check-prelink-kernel.py", [], ("pre",), False),
     ("kernel-closures", "check-kernel-closures.py", [], ("pre",), False),
