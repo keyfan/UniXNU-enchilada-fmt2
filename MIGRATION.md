@@ -545,8 +545,8 @@ wrong cell is invisible until a kernel resolves it.
 
 `python scripts/check-clock-cells.py --soc ../UniXNU-sdm845-common` exits 0 and
 prints `ok: 10 clock consumers name 39 cells (39 parents, 38 ids checked against 4
-controllers), 8 power domains and 2 resets resolve in enchilada.dts,
-sdm845.dtsi`. It carries the Linux v6.6 binding headers by hand
+controllers), 9 power domains (7 consumers pinned to the domain their node owns),
+2 resets resolve in enchilada.dts, sdm845.dtsi`. It carries the Linux v6.6 binding headers by hand
 (`qcom,gcc-sdm845.h`, `qcom,gpucc-sdm845.h`, `qcom,dispcc-sdm845.h`,
 `qcom,rpmh.h`, and the GDSC/reset halves of the same files) and holds every
 number to them: each parent's label must be a provider it knows, each id must be
@@ -569,7 +569,7 @@ sets `gpu_clk_src` to the 200 MHz row off `GCC_GPU_GPLL0_DIV_CLK_SRC`;
 programs the PHY PLL that feeds `dsi0_phy` cells 0 and 1. The device tree now
 says the same thing in the language a kernel reads.
 
-Eighteen mutations under `work/tmp/clock_cells_negatives.py` exit 1 and restore
+Nineteen mutations under `work/tmp/clock_cells_negatives.py` exit 1 and restore
 the file byte for byte. The clock family: a GCC id nobody declares (`&gcc 23 is
 not a clock of that controller`), a GMU clock left without its name (`4 clock
 entries but 3 clock names`), a power domain the controller does not own (`&gpucc
@@ -590,6 +590,25 @@ not a clock of that controller`), its aux gate losing its name (`2 clock entries
 but 1 clock names`), its reset naming a line the controller does not own (`&ufshc
 [1] is not a reset of that controller`) and the controller dropping
 `#reset-cells` while the PHY still hangs its reset off it.
+
+An id check can only say a domain exists on its controller, and `gcc` exports two
+UFS GDSCs — `UFS_CARD_GDSC 2` and `UFS_PHY_GDSC 3` — so a tree that swapped them
+would pass every rule above. The checker now also pins which node owns which
+domain, from the lines upstream spells with the binding's names: `ufs_mem_hc`
+takes `<&gcc UFS_PHY_GDSC>` (`sdm845.dtsi:2581`) and the QMP PHY declares no
+`power-domains` at all, `gcc` takes `<&rpmhpd SDM845_CX>` (`:1183`), `mdss` takes
+`<&dispcc MDSS_GDSC>` (`:4460`) beside the MDP's `<&rpmhpd SDM845_CX>` (`:4505`,
+which this tree merges into one node), `mdss_dsi0` takes `<&rpmhpd SDM845_CX>`
+(`:4382`), `adreno_smmu` takes `<&gpucc GPU_CX_GDSC>` (`:4860`) and `gmu` takes
+both `<&gpucc GPU_CX_GDSC>` and `<&gpucc GPU_GX_GDSC>` (`:4881-4882`). The rule
+also runs the other way: a consumer that takes a power domain the table does not
+pin fails, so adding one to the tree means writing down which domain it may
+have. Writing that table caught me: I had briefly "fixed" the controller to
+`<&gcc 2>` and given the PHY `<&gcc 3>` on the theory that the PHY's own GDSC
+belongs to the PHY, edited `scripts/check-ufs.py` to agree, and both were wrong —
+upstream gives the controller the PHY domain, because the controller is what
+drops it in and out. Both files were reverted; the table is the evidence that
+the reverted state is the right one.
 
 The UFS PHY's two gates are the newest cells and the smallest: upstream's
 `ufs_phy` node takes `GCC_UFS_MEM_CLKREF_CLK` (128) and

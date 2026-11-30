@@ -139,6 +139,25 @@ PROVIDERS = {
     'dsi0_phy': (1, DSI_PHY, {}, {}),
 }
 
+# label -> [(provider, id)], the power domain(s) that consumer owns.  Measured from Linux
+# v6.6 arch/arm64/boot/dts/qcom/sdm845.dtsi, not from memory: gcc:1183 (rpmhpd SDM845_CX),
+# ufs_mem_hc:2581 (UFS_PHY_GDSC -- the CONTROLLER holds it, the QMP PHY holds none),
+# mdss:4460 (dispcc MDSS_GDSC) plus mdss_mdp:4505 (rpmhpd SDM845_CX, merged into this tree's
+# single mdss node), mdss_dsi0:4382 (rpmhpd SDM845_CX), adreno_smmu:4860 (gpucc GPU_CX_GDSC)
+# and gmu:4881-4882 (GPU_CX_GDSC and GPU_GX_GDSC).  ufs_ice is the vendor node, whose
+# vdd-hba-supply points at ufs_phy_gdsc.  Two of these ids are valid on their controller
+# (gcc's UFS_CARD_GDSC 2 and UFS_PHY_GDSC 3), so only the pairing can tell a swap from a
+# correct tree -- which is why this table exists on top of the id checks above.
+EXPECTED_DOMAINS = {
+    'gcc': [('rpmhpd', 3)],
+    'ufshc': [('gcc', 3)],
+    'ufs_ice': [('gcc', 3)],
+    'adreno_smmu': [('gpucc', 0)],
+    'gmu': [('gpucc', 0), ('gpucc', 1)],
+    'mdss': [('dispcc', 0), ('rpmhpd', 3)],
+    'dsi0': [('rpmhpd', 3)],
+}
+
 LABEL = re.compile(r'(?m)^[ \t]*([A-Za-z_][\w-]*):[ \t]*[A-Za-z0-9,_@.-]*[ \t]*\{')
 GROUP = r'(?:<[^>]*>\s*,?\s*)+'
 CLOCKS = re.compile(r'\bclocks\s*=\s*(' + GROUP + r');')
@@ -370,6 +389,45 @@ def check_corners(path, text, nodes, problems):
         problems.append(f'{path}: the corner table does not declare {", ".join(missing)}')
 
 
+def check_domain_consumers(files, problems):
+    """Every consumer that takes a power domain takes the one its node owns."""
+    declared = {}
+    for path, (text, _nodes, found) in files.items():
+        for label, span in found.items():
+            declared.setdefault(label, (path, text, span[0], span[1]))
+    pinned = set()
+    for label, expected in EXPECTED_DOMAINS.items():
+        pinned.add(label)
+        if label not in declared:
+            problems.append(f'{label}: expected power-domain consumer is missing from both trees')
+            continue
+        path, text, start, end = declared[label]
+        body = text[start:end]
+        match = POWER.search(body)
+        if match is None:
+            problems.append(f'{path}:{line_of(text, start)}: {label} owns {expected} and declares no power-domains')
+            continue
+        try:
+            groups = parse_phandles(match.group(1))
+        except ValueError as error:
+            problems.append(f'{path}:{line_of(text, start)}: {label}: power-domains cell {error} is not a phandle group')
+            continue
+        actual = [(provider, ids[0] if ids else None) for provider, ids in groups]
+        if actual != expected:
+            wanted = ', '.join(f'&{provider} {ident}' for provider, ident in expected)
+            problems.append(f'{path}:{line_of(text, start)}: '
+                            f'{label} takes {actual}, the binding gives it {wanted}')
+    # A consumer nobody pinned is a consumer nobody checked: a new node that takes a domain has to
+    # be added here with the binding line that gives it that domain.
+    for path, (text, nodes, _found) in files.items():
+        for match in POWER.finditer(text):
+            node = owner(nodes, match.start())
+            label = node[0] if node else None
+            if label and label not in pinned:
+                problems.append(f'{path}:{line_of(text, match.start())}: '
+                                f'{label} takes a power domain and EXPECTED_DOMAINS does not pin it')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--soc', type=Path, default=ROOT.parent / 'UniXNU-sdm845-common',
@@ -387,6 +445,7 @@ def main():
     for path in paths:
         files[path] = scan(path)
     check_providers(files, problems)
+    check_domain_consumers(files, problems)
     for path, (text, nodes, _declared) in files.items():
         check_file(path, text, nodes, problems, counts)
     soc = args.soc / 'dts/sdm845.dtsi'
@@ -396,7 +455,8 @@ def main():
         raise SystemExit('\n'.join(problems))
     print(f'ok: {counts["consumers"]} clock consumers name {counts["names"]} cells '
           f'({counts["entries"]} parents, {counts["cells"]} ids checked against 4 controllers), '
-          f'{counts["domains"]} power domains and {counts["resets"]} resets resolve in '
+          f'{counts["domains"]} power domains ({len(EXPECTED_DOMAINS)} consumers pinned to the domain '
+          f'their node owns), {counts["resets"]} resets resolve in '
           + ', '.join(str(p.name) for p in paths))
     return 0
 
