@@ -135,6 +135,17 @@ typedef struct {
     uint16_t entries;
 } Sdm845CmdDb;
 
+/*
+ * The reader is a C implementation, and one of its callers is C++
+ * (drivers/Adreno650/NativeAdrenoService.cpp, through ShengGmu.h).  Without
+ * this guard the C++ side mangles Sdm845CmdDbAttach/Lookup and the link asks
+ * for __Z17Sdm845CmdDbAttach... while the archive holds _Sdm845CmdDbAttach:
+ * the kernel link failed with exactly that pair on 2026-11-30.
+ */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 Sdm845CmdDbStatus Sdm845CmdDbAttach(Sdm845CmdDb *db, Sdm845CmdDbIo io,
                                    uint32_t base, uint32_t size);
 Sdm845CmdDbStatus Sdm845CmdDbLookup(const Sdm845CmdDb *db, const char *id,
@@ -145,5 +156,9 @@ Sdm845CmdDbStatus Sdm845CmdDbReadAux(const Sdm845CmdDb *db,
                                      const Sdm845CmdDbEntry *entry, void *dst,
                                      uint32_t capacity, uint32_t *copied);
 const char *Sdm845CmdDbStatusName(Sdm845CmdDbStatus status);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* SDM845_CMD_DB_H */

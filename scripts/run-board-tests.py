@@ -126,6 +126,10 @@ TESTS = {
                                        'package/Sdm845GmuPlatform.c', 'package/Sdm845GpuWindows.c',
                                        'package/Sdm845GpuBringUp.c', 'package/Sdm845GpuProbe.c',
                                        'package/test_sdm845gpupath.c'] + HFI,
+    # The platform answers the components ask for by name: one module, one test, no
+    # other object needed.
+    'test_sdm845kernelhooks': COMMON + ['package/Sdm845KernelHooks.c',
+                                        'package/test_sdm845kernelhooks.c'],
     # The payload test reads the four startup messages word by word, so it needs the encoder
     # itself and nothing that talks to a register.
     'test_sdm845hfipayload': WITH_KITS + ['package/Sdm845Gmu.c',

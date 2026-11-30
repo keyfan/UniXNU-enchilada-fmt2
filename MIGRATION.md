@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: forty-eight checks in the table, `all-checks True` over
-the fifty rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: forty-nine checks in the table, `all-checks True` over
+the fifty-one rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -2985,6 +2985,52 @@ C translation to stay in place.  Six mutations under
 `work/tmp/board_archive_negatives.py` cover a dropped source, a phantom source, a renamed
 object, the board list losing the archive, the link losing it, and the C++ language
 returning.
+
+### The kernel link needs the board to answer six questions
+
+The first run that got every archive built and every patch applied reached `ld` and
+stopped there:
+
+```
+ld: symbol(s) not found for architecture arm64
+  "_arm64_platform_sleep_hook", referenced from: _armcpu_start in ArmCpu.o
+  "_boot_log_export_put", referenced from: ... in NativeAdrenoPublish.o
+  "_native_gop_handoff_call", referenced from: ... in NativeAdrenoPublish.o
+  "_native_gop_handoff_memory", referenced from: ... in NativeAdrenoPublish.o
+  "_native_gpu_dcvs", referenced from: ... in NativeAdrenoSubmit.o
+  "_native_pmap_user_mappings", referenced from: ... in NativeAdrenoMemory.o
+```
+
+None of these is a missing source file; every one is a hook a *component* expects its
+*platform* to answer, and no archive in this port answered them because this is the first
+board to build these components together.  `package/Sdm845KernelHooks.c` is the
+enchilada's answer to all six, and every answer is honest about what the board cannot do:
+
+| symbol | answer | why |
+| --- | --- | --- |
+| `native_pmap_user_mappings` | `0` | no pmap walk exists here; every caller reads 0 as "no user mapping to report" |
+| `native_gpu_dcvs` | 15 zero words | no frequency governor runs yet; the array is a report slot, not a state source |
+| `boot_log_export_put` | `0` | the boot-log instrument (`CONFIG_XNU_BOOT_PROGRESS`) is off; 0 means "not stored", not a false success |
+| `native_gop_handoff_call` | `0xE00002C7` | `kIOReturnUnsupported`: this board builds no display presenter |
+| `native_gop_handoff_memory` | `NULL` | no scanout memory exists without that presenter |
+| `arm64_platform_sleep_hook` | `NULL` | ArmCpu installs its own fallback when the pointer is present; a missing symbol is a link error instead |
+
+The same link also exposed a second, unrelated defect: `_Sdm845CmdDbAttach` and
+`_Sdm845CmdDbLookup` were present in `libEnchiladaGmu.a` but the link asked for
+`__Z17Sdm845CmdDbAttachP11Sdm845CmdDb13Sdm845CmdDbIojj` — the C++ spelling.  The board's
+reader is compiled as C; the driver includes `Sdm845CmdDb.h` from C++ through `ShengGmu.h`,
+and the header had no `extern "C"` guard, so the declaration got C++ linkage.  The guard is
+now around the five declarations, with a comment naming the two spellings the linker
+compared.
+
+`scripts/check-kernel-hooks.py` holds both halves: each of the six symbols is defined with
+the answer above, the file never claims a success (`kIOReturnSuccess` or `return 1`), the
+DCVS array is the 15-word volatile array, the sleep hook is a pointer initialised to NULL,
+the C++ header keeps its `extern "C"` guard before the first declaration, and the archive
+recipe still compiles the file.  Eight mutations under `work/tmp/kernel_hooks_negatives.py`
+cover a pmap that claims a page, an export that claims storage, a hand-off that reports
+success, hand-off memory that hands out a pointer, a sleep hook that is only a declaration,
+a shrunken DCVS array, a header that loses its guard, and a recipe that drops the file.
 
 ### The assembled tree did not carry `firmware/`
 
