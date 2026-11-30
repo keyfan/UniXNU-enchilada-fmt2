@@ -18,7 +18,9 @@ transport would be invisible until the Linux CI ran.  This check closes that gap
 Both checks are cheap; neither has ever run before.
 """
 import argparse
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -115,12 +117,29 @@ def compile_object(clang, source, target, extra):
     return result.returncode, result.stdout + result.stderr, obj
 
 
+def default_clang():
+    """A compiler for the two probes, without assuming where the developer keeps theirs.
+
+    The Linux runner installs clang on PATH; a Windows checkout uses the bundled
+    LLVM-MinGW.  An explicit --clang still wins.
+    """
+    for variable in ("CLANG", "CC"):
+        candidate = os.environ.get(variable)
+        if candidate and Path(candidate).is_file():
+            return candidate
+    for name in ("clang", "clang.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return str(ROOT.parents[1] / "tools" / "llvm-mingw" / "bin" / "clang.exe")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--clang",
-        default=str(ROOT.parents[1] / "tools" / "llvm-mingw" / "bin" / "clang.exe"),
-        help="clang to cross-compile the kit with",
+        default=default_clang(),
+        help="clang to cross-compile the kit with (default: $CLANG, $CC, clang on PATH, then the developer toolchain)",
     )
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args()
