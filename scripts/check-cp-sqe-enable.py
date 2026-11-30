@@ -155,6 +155,33 @@ def check_secure_mode(module, service, test, problems):
         problems.append(f"{TEST}: the case does not pin the missing-write32 refusal")
 
 
+def check_start_budget(header, service, problems):
+    """The start gets Linux's budget, and it waits the way a6xx_cp_init() does."""
+    if not re.search(r"\bNativeAdrenoCpStartTimeoutUs\s*=\s*1000000u\b", header):
+        problems.append(f"{HEADER}: the start budget is not NativeAdrenoCpStartTimeoutUs = 1000000u "
+                        f"(ADRENO_IDLE_TIMEOUT is one second, adreno_gpu.h:188)")
+    if "NativeAdrenoCpStartTimeoutUs" not in service:
+        problems.append(f"{SERVICE}: the CP start wait does not use the one-second budget")
+    if re.search(r"ring_\.wait\(\s*start_fence\s*,\s*&clock\s*,\s*2000\s*,", service):
+        problems.append(f"{SERVICE}: the CP start wait is still 2000 microseconds, which is shorter "
+                        f"than a cold start's first packet")
+    wait = service.find("ring_.wait(start_fence,&clock,")
+    idle = service.find("ring_.idle(&clock,")
+    trust = service.find("ring_status=cp.trustNonSecure(&cp_io);")
+    if wait < 0:
+        problems.append(f"{SERVICE}: the CP start is not waited on")
+    elif idle < 0 or not (wait < idle):
+        problems.append(f"{SERVICE}: the start is not followed by a6xx_idle's drain-and-idle "
+                        f"(a6xx_gpu.c:1048-1049)")
+    elif trust >= 0 and not (idle < trust):
+        problems.append(f"{SERVICE}: the idle wait does not precede the secure-mode write")
+    if service.count("ring_.idle(") != 1:
+        problems.append(f"{SERVICE}: ring_.idle appears {service.count('ring_.idle(')} times in the "
+                        f"start, not once")
+    if "CP start never became visible" not in service:
+        problems.append(f"{SERVICE}: a start that never became visible is not logged as such")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", default=str(ROOT))
@@ -182,6 +209,7 @@ def main():
     check_test(test, problems)
     check_header(header, problems)
     check_secure_mode(module, service, test, problems)
+    check_start_budget(header, service, problems)
 
     if problems:
         for problem in problems:
@@ -192,7 +220,10 @@ def main():
           "the way a6xx_hw_init does (a6xx_gpu.c:1417) and only then submits CP_ME_INIT, leaves "
           "secure mode with RBBM_SECVID_TRUST_CNTL = 0 (0x0f400, the -ENODEV arm at a6xx_gpu.c:1447 "
           "that this port takes because it ships no zap shader) once the packet has completed and "
-          "before the interrupt line is attached, while the a7xx sequence leaves both registers alone")
+          "before the interrupt line is attached, waits with ADRENO_IDLE_TIMEOUT's one second rather "
+          "than two milliseconds and then drains and idles the core the way a6xx_cp_init does "
+          "(adreno_gpu.h:188, a6xx_gpu.c:1048-1049), while the a7xx sequence leaves both registers "
+          "alone")
     return 0
 
 

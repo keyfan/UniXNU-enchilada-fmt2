@@ -12,6 +12,14 @@ struct NativeAdrenoCpInitConfig {
      * eight words with no CP_THREAD_CONTROL and no list. */
     uint32_t generation;
 };
+/* How long a caller gives the start to become visible, in microseconds. Linux bounds the same two
+ * observations with ADRENO_IDLE_TIMEOUT = msecs_to_jiffies(1000) through spin_until()
+ * (adreno_gpu.h:188-200): a6xx_cp_init() ends with a6xx_flush() and a6xx_idle(), and a6xx_idle()
+ * waits for adreno_idle() (the CP read every ring word) and then for RBBM_STATUS to drop
+ * GPU_BUSY_IGN_AHB (a6xx_gpu.c:18-50, 1048-1049). A second, not two milliseconds: the first
+ * packet after a cold start runs with every cache cold, and a budget short enough to lose it
+ * reports a working CP as a hang. */
+enum : uint32_t {NativeAdrenoCpStartTimeoutUs = 1000000u};
 /* One-shot A7XX command-processor start sequence, not a GPU power or reset
  * driver. The caller must have completed GMU boot, powered GX/core clocks,
  * released the CP reset, loaded and hash-verified the SQE microcode into the

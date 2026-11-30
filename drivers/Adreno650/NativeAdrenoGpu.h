@@ -27,7 +27,10 @@ struct NativeAdrenoGpuConfig {
     NativeAdrenoRingCache cache;       /* PoC publication for ring/fence */
     NativeAdrenoTimeIo time;           /* optional GPU counter window */
     NativeAdrenoRingClock clock;       /* required: bounds the CP start wait */
-    uint32_t start_timeout_us;         /* required: CP start fence timeout */
+    uint32_t start_timeout_us;         /* required: CP start fence timeout. Linux budgets ADRENO_IDLE_TIMEOUT, one
+                                        * second (adreno_gpu.h:188), which NativeAdrenoCpStartTimeoutUs carries; a
+                                        * budget short enough to lose a cold start's first packet reports a working
+                                        * CP as a hang. */
     void *ring;
     size_t ring_bytes;
     uint64_t ring_iova;

@@ -710,9 +710,26 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                     ring_status=cp.run(&cp_io,&ring_,&cfg,&start_fence);
                                                     if(!ring_status) {
                                                         NativeAdrenoRingClock clock{nullptr,ring_now,nullptr};
-                                                        ring_status=ring_.wait(start_fence,&clock,2000,nullptr)
+                                                        /* The budget Linux gives the same observation: ADRENO_IDLE_TIMEOUT
+                                                         * is one second (adreno_gpu.h:188), and a6xx_cp_init() spends it
+                                                         * twice, once draining the ring and once waiting for the core to
+                                                         * report idle (a6xx_gpu.c:1048-1049). Two milliseconds was the
+                                                         * whole start's budget here, which is shorter than a cold cache's
+                                                         * first packet: a working CP came back as a timeout. */
+                                                        ring_status=ring_.wait(start_fence,&clock,
+                                                            NativeAdrenoCpStartTimeoutUs,nullptr)
                                                             ==NativeAdrenoRingFenceComplete?
                                                             kIOReturnSuccess:kIOReturnTimeout;
+                                                        /* a6xx_idle() is the second half: the fence says the packet ran,
+                                                         * the idle word says the core finished with it. A CP that wrote its
+                                                         * timestamp but left RBBM_STATUS busy is not ready for the next
+                                                         * packet, and the ring's idle() is that same pair. */
+                                                        if(!ring_status)
+                                                            ring_status=ring_.idle(&clock,
+                                                                NativeAdrenoCpStartTimeoutUs);
+                                                        if(ring_status)
+                                                            IOLog("NativeAdreno: CP start never became visible (0x%x)\n",
+                                                                ring_status);
                                                     }
                                                     if(!ring_status) {
                                                         /* a6xx_hw_init() runs the zap shader after a6xx_cp_init() and,

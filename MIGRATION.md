@@ -3846,3 +3846,73 @@ offset, the value, the single write and both refusals (a missing `write32` must 
 `irq_.attach(`, the "exactly once" count and the header declaration; the eight secure-mode mutations in
 `work/tmp/cp_sqe_enable_negatives.py` - the offset, the value, the write, the service call, its position,
 the test's two pins and the declaration - bring that suite to sixteen.
+
+## The start gets a second, not two milliseconds
+
+The CP start is the one step whose success is not a register the driver can read back: it is a
+packet the ring hands to the SQE and a timestamp the CP writes when it has run it. Whether that
+timestamp arrives inside the wait is therefore the whole of "did the GPU start", and the wait's
+budget decides the answer.
+
+This port gave the whole start two milliseconds:
+
+```c
+ring_status=ring_.wait(start_fence,&clock,2000,nullptr)
+    ==NativeAdrenoRingFenceComplete?kIOReturnSuccess:kIOReturnTimeout;
+```
+
+Linux gives the same two observations a second each. `ADRENO_IDLE_TIMEOUT` is
+`msecs_to_jiffies(1000)` (`adreno_gpu.h:188`) and every `spin_until()` in the driver spins to that
+deadline (`:190-200`). `a6xx_cp_init()` then spends it twice:
+
+```c
+a6xx_flush(gpu, ring);
+return a6xx_idle(gpu, ring) ? 0 : -EINVAL;
+```
+(`a6xx_gpu.c:1048-1049`)
+
+`a6xx_idle()` (`:36-50`) first waits for `adreno_idle()` — the read pointer catching the write
+pointer, i.e. the ring drained — and then for `_a6xx_check_idle()`, the GMU reporting idle and
+`RBBM_STATUS` losing `CP_AHB_BUSY_CX_MASTER`. Two seconds of patience, in other words, against this
+port's two milliseconds once.
+
+Two milliseconds is shorter than a cold cache's first packet. The packet has to be fetched from an
+uncached ring buffer, decoded by an SQE that has just been enabled, and answered by a CP whose
+microcode was loaded moments earlier; a start that takes eight milliseconds is healthy and this
+port called it a hang. Worse, the failure was reported as `kIOReturnTimeout` with nothing
+distinguishing "the CP is slow" from "the CP never ran at all".
+
+So the budget is now named once, in `NativeAdrenoCpInit.h`, and both waits use it:
+
+```c
+enum : uint32_t {NativeAdrenoCpStartTimeoutUs = 1000000u};
+```
+
+and the service waits the way the driver does, fence first and idle second:
+
+```c
+ring_status=ring_.wait(start_fence,&clock,NativeAdrenoCpStartTimeoutUs,nullptr)
+    ==NativeAdrenoRingFenceComplete?kIOReturnSuccess:kIOReturnTimeout;
+if(!ring_status)
+    ring_status=ring_.idle(&clock,NativeAdrenoCpStartTimeoutUs);
+if(ring_status)
+    IOLog("NativeAdreno: CP start never became visible (0x%x)\n", ring_status);
+```
+
+The second half matters on its own: a CP that wrote its timestamp and left `RBBM_STATUS` busy has
+finished the packet but is not ready for the next one, and `NativeAdrenoRing::idle()` is exactly
+that pair (read pointer caught up, `GpuBusyIgnAhb` clear). The ring's `idle()` reads `CP_RB_RPTR`
+on an a7xx and the memptrs shadow on an a6xx (`NativeAdrenoRing.cpp:159-163`), which is the same
+word the ring already publishes its timestamps through, so no new mapping is involved.
+
+`NativeAdrenoGpu::start()` has the same wait and takes its budget from
+`NativeAdrenoGpuConfig::start_timeout_us`. Its comment now names `ADRENO_IDLE_TIMEOUT` and warns
+that a short budget reports a working CP as a hang; the code was left alone because this class has
+no production caller and its only test drives a fake clock that never advances the read pointer,
+so an idle wait there would spin to its timeout rather than pass.
+
+`scripts/check-cp-sqe-enable.py` pins the constant, its one-second value, the service's use of it,
+the absence of the old literal, the fence-then-idle order and the log line. Six mutations cover
+it, for twenty-two in all: the constant back to two milliseconds, the wait back to its own
+literal, the idle call removed, the idle call spent twice, the log line dropped, and the
+secure-mode write moved ahead of the idle wait.

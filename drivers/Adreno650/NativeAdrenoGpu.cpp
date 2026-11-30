@@ -42,7 +42,9 @@ IOReturn NativeAdrenoGpu::start(const NativeAdrenoGpuBoard *board,
     steps_=4;
     NativeAdrenoCpInitConfig cp{config->sqe_iova,config->pwrup_reglist_iova,0,generation};
     if((status=cp_.run(&config->mmio,&ring_,&cp,&fence_)))return fail(status);
-    /* A started CP is not ready until its init fence is actually observed. */
+    /* A started CP is not ready until its init fence is actually observed. The budget is the
+     * caller's, and Linux's own is ADRENO_IDLE_TIMEOUT, one second (adreno_gpu.h:188); this class
+     * has no production caller yet, so the service's own start is where the constant is applied. */
     const NativeAdrenoRingFence started=ring_.wait(fence_,&config->clock,
         config->start_timeout_us,nullptr);
     if(started!=NativeAdrenoRingFenceComplete)
