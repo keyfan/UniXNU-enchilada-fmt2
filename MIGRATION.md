@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: fifty-five checks in the table, `all-checks True` over
-the fifty-seven rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: fifty-six checks in the table, `all-checks True` over
+the fifty-eight rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -3744,3 +3744,30 @@ bank 0, stream 5 in bank 1, and stream 0 answered with bank 2.
 `scripts/check-gmu-smmu.py` holds the two calls and forbids the GPU context attaching on `bank`; three
 more mutations in `work/tmp/gmu_smmu_negatives.py` cover the borrowed bank, a driver that stops asking
 the selector, and the deleted test case.
+
+## The cold start is opt-in, and the payload never opted in
+
+`drivers/Adreno650/NativeAdrenoService.cpp` opens its GPU sequence with
+
+    uint32_t bringup=0;
+    if(PE_parse_boot_argn("gpu-bringup",&bringup,sizeof(bringup)) && bringup) {
+
+and `board.toml`'s `payload.kernel_args` - the only command line the payload builds - named
+twenty-five arguments and none of them was `gpu-bringup`. The driver therefore loaded, matched
+its provider, powered the clock tree and returned: the cold start never ran, the GMU stayed in
+reset and no log line said so. The opt-in is deliberate (a broken GPU must not take the boot
+down with it) but an opt-in nobody passes is a feature that exists only in the source.
+
+Two arguments are the payload's to give. `gpu-bringup=1` says the experiment is wanted.
+`gpu-asid=1` is the one context number the driver cannot derive: the stream comes from the GMU
+node's `iommus`, and the stream-match slot and the context bank come from the live SMMU table,
+but an address space id is a choice, and ASID 0 is the SMMU's "no translation" value. The
+board now passes exactly those two. `gpu-bank`, `gpu-sid` and `gpu-slot` remain accepted by the
+driver as manual overrides for reproducing a measurement, and `scripts/check-gpu-boot-args.py`
+refuses a `board.toml` that passes any of them.
+
+The checker also holds the other direction: every `gpu-*` name the driver reads must be one of
+the two the board passes or one of the three documented overrides, and the `gpu-bringup` read
+must still be the gate of the cold-start block rather than a log line. Four of its mutations
+delete the opt-in from `board.toml`, pass ASID 0, pass a derived slot, and stop testing the
+`bringup` value.

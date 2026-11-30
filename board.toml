@@ -272,7 +272,12 @@ dram_size = "0x17d4a0000"
 # offset that puts the home indicator inside the panel, and rpmhrsc/rpmhtcs give
 # the RPMh message/RCS windows.  Rebuilt payload without them boots with an empty
 # command line: no console, no log ring, no root volume (run 42957359561 emitted
-# args = "" for exactly this reason).
+# args = "" for exactly this reason).  gpu-bringup=1 is the Adreno650 driver's
+# explicit opt-in: without it the whole cold-start block is skipped and the GPU
+# stays unprogrammed, with no log line saying so.  gpu-asid=1 is the one number
+# the driver cannot derive from the device tree or the SMMU table -- the stream,
+# the slot and the context bank all come from those.  ASID 0 is the SMMU's
+# "no translation" value, so the first real context uses 1.
 kernel_args = [
   "debug=0xc",
   "serial=3",
@@ -298,6 +303,8 @@ kernel_args = [
   "rpmhrsc=0x179e0000",
   "rpmhtcs=0x179e0d00",
   "sweetfb_offy=156",
+  "gpu-bringup=1",
+  "gpu-asid=1",
 ]
 # A panic before the root volume is mounted leaves no trace anywhere: the sweetlog
 # ring lives in the root volume's last blocks (patches/0047), so it cannot be
