@@ -84,7 +84,7 @@ static void expect_handoff(void)
     char in[4] = {0};
     char out[8] = {0};
 
-    CHECK_EQ(native_gop_handoff_call(0x7000u, NULL, in, sizeof in, out, sizeof out),
+    CHECK_EQ((uint32_t)native_gop_handoff_call(0x7000u, NULL, in, sizeof in, out, sizeof out),
              0xE00002C7u);
     CHECK(native_gop_handoff_memory() == NULL);
 }

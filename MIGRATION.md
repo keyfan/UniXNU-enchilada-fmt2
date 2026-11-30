@@ -3032,6 +3032,12 @@ cover a pmap that claims a page, an export that claims storage, a hand-off that 
 success, hand-off memory that hands out a pointer, a sleep hook that is only a declaration,
 a shrunken DCVS array, a header that loses its guard, and a recipe that drops the file.
 
+The first Linux run of that test then failed on the hand-off alone: `0xE00002C7` does not
+fit in an `int`, so the function returned `0xFFFFFFFFE00002C7` once the caller promoted it
+to 64 bits, and the test compared it with the unsigned literal.  The test now casts the
+return to `uint32_t` before comparing, which is what `kern_return_t` is; the implementation
+still returns `(int)SDM845_KERNEL_HOOKS_UNSUPPORTED`.
+
 ### The assembled tree did not carry `firmware/`
 
 The kernel run after the archive fix got through the toolchain, the defconfig, the
