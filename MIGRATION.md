@@ -3637,3 +3637,34 @@ asid, and that the GMU context takes its slot from the selector. Four more mutat
 `work/tmp/gmu_smmu_negatives.py` cover the fallback, the record, a re-added `gpu-sid` gate and a GMU
 context that stops asking - seventeen cases in all, every one caught.
 
+## The command DB names its own version
+
+The cold-start block had one more argument nobody could supply: `gpu-cmddb-version`. The shim's
+`ShengGmuCommandDbInputs()` took an `expected` version and refused the table with
+`if (db.version != expected) return ShengGmuDbTruncated;`. On the SM8550 that is reasonable - its table
+sits at a documented address a caller can read first. On this board it is circular. The live FDT's
+`/soc/qcom,cmd-db@861e0000` declares `reg = <0xc3f000c 0x8>`: one address, eight bytes, impossible for the
+144-byte header the reader needs, and the named address falls inside `removed_region`
+(`0x85fc0000+0x4b40000`). The table is whatever the firmware publishes at boot, and the port's window
+(`drivers/Adreno650/ShengGmuCommandDbSource.h`) is an inference, not something a payload can read before the
+boot. So the only way to learn the version was the argument that the argument itself gated - a boot that can
+never be completed without a guess, on a board where a wrong guess is not diagnosable.
+
+The demand is gone. `ShengGmuCommandDbInputs(const uint8_t *data, size_t bytes, ShengGmuVoteInputs *out)` now
+reports the header's le32 in `out->version`, and the service logs it:
+`NativeAdreno: command-db version 0x%x, gfx=%u mx=%u cx=%u bytes`. What the reader still validates is what it
+can validate without the number: the four magic bytes `db 30 03 0c`, a slave walk bounded by
+`SDM845_CMD_DB_MAX_SLAVES` and ended by a zero slave id, and the presence of all three level lists
+(`gfx.lvl`, `mx.lvl`, `cx.lvl`) plus the four BCM blocks. A wrong table is refused as `ShengGmuDbBadMagic`,
+`ShengGmuDbMissing` or a range error - just no longer on a version nobody knew.
+
+`tests/host/cmddb_inputs_smoke.c` builds a one-slave table with all seven keys and pins the reported version
+`0x00040013`, the three aux spans, the four BCM addresses, a bad magic, a missing `cx.lvl`, a short region and
+both null arguments. `scripts/check-gmu-abi-shim.py` gained `check_command_db_version()`: the shim must keep
+the three-argument shape, must not name `expected` anywhere, must assign `out->version = db.version;`,
+`ShengGmuVoteInputs` must carry `version`, the service must not mention `gpu-cmddb-version`, must call the
+shim with three arguments and must log the version it read, and the smoke test must still pin its four
+needles. Five more mutations in `work/tmp/shim_negatives.py` cover each rule in turn - and running that
+suite again also caught a stale anchor left by the SMMU include added in the previous round, which is the
+same drift class this checker exists to find in the tree.
+

@@ -519,12 +519,12 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                     IOLog("NativeAdreno: GMU rules not generated for this build\n");
 #endif
 #ifdef NATIVE_ADRENO_HAVE_COMMAND_DB
-                    uint32_t version=0;
+                    /* The table's version is read, not demanded: its address is a firmware value this board
+                     * cannot read before the boot (ShengGmuCommandDb.h), so a gpu-cmddb-version argument could
+                     * only be a guess. The reader validates what it can -- magic, the bounded slave walk, and
+                     * the presence of all three level lists -- and reports the header's le32 below. */
                     if(!firmware_valid_ || !gmu_io_bound_) {
                         IOLog("NativeAdreno: GMU boot needs firmware and bound windows\n");
-                    } else if(!PE_parse_boot_argn("gpu-cmddb-version",&version,
-                        sizeof(version)) || !version) {
-                        IOLog("NativeAdreno: GMU boot needs gpu-cmddb-version\n");
                     } else {
                         IODeviceMemory *db=IODeviceMemory::withRange(
                             SHENG_GMU_COMMAND_DB_BASE,SHENG_GMU_COMMAND_DB_BYTES);
@@ -540,10 +540,14 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                 ShengGmuVoteInputs inputs{};
                                 const ShengGmuDbStatus parsed=ShengGmuCommandDbInputs(
                                     reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(db_map->getVirtualAddress())),
-                                    SHENG_GMU_COMMAND_DB_BYTES,version,&inputs);
+                                    SHENG_GMU_COMMAND_DB_BYTES,&inputs);
                                 if(parsed!=ShengGmuDbSuccess) {
                                     IOLog("NativeAdreno: command-db refused (%d)\n",parsed);
                                 } else {
+                                    IOLog("NativeAdreno: command-db version 0x%x, gfx=%u mx=%u cx=%u bytes\n",
+                                        inputs.version,static_cast<unsigned>(inputs.gfx.length),
+                                        static_cast<unsigned>(inputs.mx.length),
+                                        static_cast<unsigned>(inputs.cx.length));
 #ifdef NATIVE_ADRENO_HAVE_GMU_VOTES
                                     inputs.chip_id=SHENG_GMU_VOTES_CHIP_ID;
                                     inputs.enable_acd=1;

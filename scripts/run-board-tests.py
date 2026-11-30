@@ -165,6 +165,10 @@ TESTS = {
                                 'kits/AdrenoFirmware/AdrenoHfiStartup.c',
                                 'kits/AdrenoFirmware/AdrenoHfiVotes.c',
                                 'tests/host/power_smoke.c'],
+    # The shim's command-DB inputs: the version is reported from the header, because nothing on this board can
+    # read 0x861e0000 before the boot to learn the number a demand would want.
+    'cmddb_inputs_smoke': WITH_KITS + ['-I', 'drivers/Adreno650', 'package/Sdm845CmdDb.c',
+                                       'tests/host/cmddb_inputs_smoke.c'],
 }
 
 

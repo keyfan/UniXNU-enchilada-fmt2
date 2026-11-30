@@ -314,6 +314,53 @@ def check_command_db_header(header: str, problems: list[str]) -> None:
                         "in nothing")
 
 
+# The table's version is the header's word, reported rather than demanded. The SM8550 kit takes an `expected`
+# version because its table sits at a documented address a caller can read first; this board's does not
+# (ShengGmuCommandDb.h: the live node's reg is eight bytes), so a demand would make the boot depend on a guess.
+SMOKE = "tests/host/cmddb_inputs_smoke.c"
+
+
+def check_command_db_version(files: dict[str, str], problems: list[str]) -> None:
+    shim = mask_comments(files["ShengGmu.h"])
+    service = mask_comments(files["NativeAdrenoService.cpp"])
+
+    if not re.search(r"static inline ShengGmuDbStatus ShengGmuCommandDbInputs\(const uint8_t \*data, size_t bytes,\s*"
+                     r"ShengGmuVoteInputs \*out\)", shim):
+        problems.append("ShengGmuCommandDbInputs no longer has the (data, bytes, out) shape, so a caller has to supply "
+                        "the table's version again")
+    if "expected" in shim:
+        problems.append("ShengGmu.h still names an `expected` version, which nothing on this board can know before the "
+                        "boot")
+    if "out->version = db.version;" not in shim:
+        problems.append("ShengGmuCommandDbInputs does not report the header's version in out->version")
+    if not re.search(r"typedef struct \{[^}]*uint32_t version;", shim, re.S):
+        problems.append("ShengGmuVoteInputs carries no version field, so the reported word has nowhere to go")
+
+    if '"gpu-cmddb-version"' in service:
+        problems.append("NativeAdrenoService.cpp still demands gpu-cmddb-version, a boot argument no board.toml names "
+                        "and no payload can compute")
+    if "ShengGmuCommandDbInputs(" in service:
+        call = service[service.find("ShengGmuCommandDbInputs("):]
+        call = call[:call.find(");") + 2]
+        if call.count(",") != 2:
+            problems.append(f"NativeAdrenoService.cpp calls ShengGmuCommandDbInputs with {call.count(',') + 1} "
+                            f"arguments, not the three the shim takes")
+    else:
+        problems.append("NativeAdrenoService.cpp never calls ShengGmuCommandDbInputs")
+    if "command-db version 0x%x" not in service:
+        problems.append("NativeAdrenoService.cpp does not log the command-DB version it read, so a boot log cannot say "
+                        "which table the firmware published")
+
+    smoke = files.get(SMOKE, "")
+    if not smoke:
+        problems.append(f"{SMOKE} does not exist, so the reported-version contract has no test")
+        return
+    for needle in ("CHECK_EQ(inputs.version, TABLE_VERSION);", "ShengGmuDbBadMagic", "ShengGmuDbMissing",
+                   "ShengGmuDbArgument"):
+        if needle not in smoke:
+            problems.append(f"{SMOKE} no longer pins {needle}")
+
+
 # The two memory profiles a6xx_gmu_memory_probe allocates, by family. A profile the assembler cannot describe is a
 # profile this board never boots: NativeAdrenoGmuConfig.cpp used to hold its own copy of the a650 numbers, so an
 # a630 allocation was refused inside the driver before Sdm845Gmu.c's validate() could accept it.
@@ -395,6 +442,9 @@ def main() -> int:
     driver_text = "\0".join((args.driver / name).read_text(encoding="utf-8") for name in DRIVER_FILES)
     service = (args.driver / "NativeAdrenoService.cpp").read_text(encoding="utf-8")
     profile_files = {name: (args.driver / name).read_text(encoding="utf-8") for name in PROFILE_FILES}
+    smoke = ROOT / SMOKE
+    version_files = {"ShengGmu.h": headers["ShengGmu.h"], "NativeAdrenoService.cpp": service,
+                     SMOKE: smoke.read_text(encoding="utf-8") if smoke.is_file() else ""}
 
     problems: list[str] = []
     wanted = check_coverage(driver_text, headers, problems)
@@ -407,6 +457,7 @@ def main() -> int:
     check_command_db(headers["ShengGmuCommandDbSource.h"], problems)
     check_command_db_header(headers["ShengGmuCommandDb.h"], problems)
     check_driver_join(service, problems)
+    check_command_db_version(version_files, problems)
     check_memory_profile(profile_files, problems)
 
     if problems:
@@ -423,7 +474,8 @@ def main() -> int:
           f"{0x4000:#x} at {LEGACY_DEBUG_IOVA:#x}), picks one from the chip id's major 6 minor 3, the assembler reads "
           f"the layout instead of a second copy of the numbers, and the service passes {CHIP_ID:#010x} into it "
           f"(the clock join in ShengGmuClock.h and ShengGmuClockSource.h, and the GX power-on in "
-          f"ShengGmuPower.h, carry their own names too)")
+          f"ShengGmuPower.h, carry their own names too), and the command DB's version is read and logged from the "
+          f"header rather than demanded as a boot argument no payload can know")
     return 0
 
 

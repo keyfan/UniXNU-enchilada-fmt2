@@ -138,6 +138,10 @@ typedef struct {
     ShengGmuBcmInput sh0, mc0, acv;
     uint32_t cn0_address;
     uint32_t chip_id;
+    /* The header's own version, reported rather than demanded: the table lives at an address nothing on this
+     * board can read before the boot, so no caller can know the number to ask for. See the note above
+     * ShengGmuCommandDbInputs. */
+    uint32_t version;
     unsigned enable_acd, enable_ifpc;
 } ShengGmuVoteInputs;
 
@@ -183,8 +187,14 @@ static inline int ShengGmuDbWindowRead(const void *cookie, uint32_t offset, void
 }
 
 /* The four level lists the a630 startup votes from, plus the four BCM blocks it does not. Missing level lists are
- * a refusal, not a fallback: Sdm845GmuBuildStartup builds the tables from these spans and nothing else. */
-static inline ShengGmuDbStatus ShengGmuCommandDbInputs(const uint8_t *data, size_t bytes, uint32_t expected,
+ * a refusal, not a fallback: Sdm845GmuBuildStartup builds the tables from these spans and nothing else.
+ *
+ * The table's version is REPORTED, not demanded. The SM8550 kit takes an `expected` version because its table sits at
+ * a documented address a caller can read first; this board's does not (ShengGmuCommandDb.h), so asking the payload
+ * for a number it cannot know would make the boot depend on a guess. The header is still validated where it can be:
+ * a bad magic is a refusal, the slave walk is bounded, and the three level lists and four BCM blocks must all be
+ * found. `out->version` carries the le32 the header declared. */
+static inline ShengGmuDbStatus ShengGmuCommandDbInputs(const uint8_t *data, size_t bytes,
     ShengGmuVoteInputs *out)
 {
     static const char *const kLevels[3] = {"gfx.lvl", "mx.lvl", "cx.lvl"};
@@ -206,7 +216,7 @@ static inline ShengGmuDbStatus ShengGmuCommandDbInputs(const uint8_t *data, size
         status = Sdm845CmdDbAttach(&db, io, 0, (uint32_t)bytes);
     }
     if (status != Sdm845CmdDbSuccess) return (ShengGmuDbStatus)status;
-    if (db.version != expected) return ShengGmuDbTruncated;
+    out->version = db.version;
 
     level_out[0] = &out->gfx;
     level_out[1] = &out->mx;
