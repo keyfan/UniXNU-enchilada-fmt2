@@ -261,8 +261,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: thirty-nine checks in the table, `all-checks True` over
-the forty-one rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: forty checks in the table, `all-checks True` over
+the forty-two rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -2676,6 +2676,33 @@ through `NativeAdrenoRing::wait`, so a zero mask costs nothing today; when an
 interrupt source is installed, the call site flips to `true` and the checker's last
 rule — which fails if `registerInterrupt` or `getInterruptHandler` ever appears —
 stops the policy from outliving its reason.
+
+### The ring's NO_UPDATE switch was a dead boot argument
+
+`NativeAdrenoRing::program()` writes `CP_RB_CNTL` from a cached `control_` word that
+`attach()` fills, then ORs `RingNoUpdate` (bit 27) in only for generation 6 and only
+when the diagnostic boot argument `alioth-gpu-no-update` is set.  The expression that
+did this read
+
+    const uint32_t control=control_?control_:(ilog2(...))|(generation_==6 && noUpdate?RingNoUpdate:0);
+
+— so the boot argument was unreachable: `attach()` always fills `control_`, the
+`control_ ? control_ :` branch always wins, and the bit could never be set.  Keeping
+the bit OFF is the correct default (`fix122` measured a ring that looked full after one
+submission when it was on, because a part with hardware APRIV must let the CP keep
+writing its read-pointer shadow), but a diagnostic switch that cannot be switched is
+not a default, it is dead code.  `drivers/Adreno650/tests/test_ring.cpp` also still
+expected the bit in the default a6xx word — a test that would have failed the first
+time anyone ran the driver's own host tests, which nothing on this host or in CI does.
+
+`NativeAdrenoRing` gained `bool no_update_` and `setNoUpdate(bool)`, `program()` now
+computes `control_ | ((generation_==6 && (no_update_ || noUpdate)) ? RingNoUpdate : 0)`,
+and the host test pins both words: the default one without bit 27 and the override one
+with it.  `scripts/check-ring-no-update.py` holds the whole story — the header's member
+and setter, `attach()` never baking the bit into the cached word, `program()` OR-ing
+the override rather than being shadowed by the cache, the boot-argument read, and the
+two test expectations; eight mutations under `work/tmp/ring_no_update_negatives.py`
+fail it.
 
 ### The Linux pipeline is green
 

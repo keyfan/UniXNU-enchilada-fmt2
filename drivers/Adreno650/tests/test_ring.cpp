@@ -308,10 +308,11 @@ int main()
         reset();NativeAdrenoRing r;
         CHECK(r.setGeneration(6)==kIOReturnSuccess && r.generation()==6);
         CHECK(attach(r)==kIOReturnSuccess);
-        /* Same register order as A7XX; CP_RB_CNTL (0x0802) carries NO_UPDATE (bit 27) as a6xx_hw_init writes it. */
-        /* CP_RB_WPTR (0x0807) is not written: mainline never zeroes it (a6xx_flush writes a computed wptr). */
+        /* CP_RB_CNTL (0x0802) carries NO_UPDATE (bit 27) only on demand: this part has hardware APRIV, so the CP
+         * must keep writing the RPTR shadow (fix122 measured a ring that looked full after one submission when the
+         * bit was on). The override is exercised two blocks below. */
         const uint32_t expected[][2]={
-            {0x0800,0x100000},{0x0801,0},{0x0802,(12u)|(2u<<8)|(1u<<27)},
+            {0x0800,0x100000},{0x0801,0},{0x0802,(12u)|(2u<<8)},
             {0x0804,0x108000},{0x0805,0},{0x0885,0}};
         CHECK(peer.writes.size()==sizeof(expected)/sizeof(expected[0]));
         for(size_t i=0;i<peer.writes.size();++i)
@@ -336,6 +337,19 @@ int main()
         CHECK(ring[27]==0x00108004u && ring[28]==0u && ring[29]==1u);
         /* submitFramed's third argument is the fence number it assigned, and the submission is outstanding until it retires. */
         CHECK(end==1 && r.outstanding()==1);
+    }
+    /* The diagnostic override is reachable: set before attach(), it puts NO_UPDATE back into CP_RB_CNTL, which is
+     * what makes fix122's measurement reproducible instead of a dead boot argument. */
+    {
+        reset();NativeAdrenoRing r;
+        CHECK(r.setGeneration(6)==kIOReturnSuccess);
+        r.setNoUpdate(true);
+        CHECK(attach(r)==kIOReturnSuccess);
+        bool found=false;uint32_t value=0;
+        for(const auto &w:peer.writes)
+            if(w.first==0x0802) {found=true;value=w.second;}
+        CHECK(found && (value&(1u<<27))!=0u);
+        CHECK((value&0x3fu)==12u && ((value>>8)&0x3fu)==2u);
     }
     /* The generation is refused once attached, and anything but 6 or 7 is refused. */
     {

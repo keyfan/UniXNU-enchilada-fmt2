@@ -60,6 +60,9 @@ class NativeAdrenoRing final {
     /* The core generation this ring drives: 7 (the default, this driver's own target) or 6 (an A6xx core, set by setGeneration()
      * before attach()). It decides the prologue, the fence form and CP_RB_CNTL's NO_UPDATE; see the A6xx constants in the .cpp. */
     unsigned generation_=7;
+    /* Forces CP_RB_CNTL's NO_UPDATE on an A6xx core. Off by default: this part has hardware APRIV and the CP must
+     * keep writing its read-pointer shadow (fix122). The diagnostic boot argument alioth-gpu-no-update=1 sets it. */
+    bool no_update_=false;
     /* The GPU page table the CP runs (TTBR0 with its ASID in bits 63:48) and whether the next framed prologue must switch to it. */
     uint64_t table_=0;
     bool table_pending_=false;
@@ -95,6 +98,10 @@ public:
     /* The core generation this ring drives, 6 or 7 (7 is the default). Only before attach(): the value decides the ring's register
      * programming and the form of every submission, so it cannot change under a running ring. */
     IOReturn setGeneration(unsigned generation);
+    /* The a6xx NO_UPDATE override, for comparison only, and only before attach(): with it on, the CP stops writing
+     * the read-pointer shadow at CP_RB_RPTR_ADDR, the ring looks full after its first submission and every later
+     * submission returns kIOReturnBusy. That is fix122's measurement, kept reproducible rather than assumed. */
+    void setNoUpdate(bool on) {no_update_=on;}
     /* A raw register read for the hang report: what the CP's pointers and status were at the moment it stopped, and what the
      * command processor was executing. Zero when the ring has no register access or the read fails, which reads as "no data". */
     uint32_t peek(uint32_t reg) const {uint32_t value=0;return io_.read32 && io_.read32(io_.cookie,reg,&value)==0?value:0u;}

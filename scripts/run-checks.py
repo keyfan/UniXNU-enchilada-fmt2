@@ -83,6 +83,7 @@ CHECKS = [
     ("gmu-power-on", "check-gmu-power-on.py", [], ("pre",), False),
     ("gpu-context-join", "check-gpu-context-join.py", [], ("pre",), True),
     ("irq-mask-generation", "check-irq-mask-generation.py", [], ("pre",), False),
+    ("ring-no-update", "check-ring-no-update.py", [], ("pre",), False),
     ("gpu-windows", "check-gpu-windows.py", [], ("pre",), True),
     ("hfi-wire", "check-hfi-wire.py", [], ("pre",), False),
     ("config", "check-selected-config.py", [], ("post",), True),

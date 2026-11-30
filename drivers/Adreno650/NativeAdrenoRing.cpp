@@ -501,8 +501,9 @@ IOReturn NativeAdrenoRing::program()
      * [swap queue] no-request=131. This used to default to 1; alioth-gpu-no-update=1 restores that for comparison. */
     unsigned noUpdate = 0;
     PE_parse_boot_argn("alioth-gpu-no-update", &noUpdate, sizeof noUpdate);
-    const uint32_t control=control_?control_:(uint32_t)(ilog2(ring_bytes_/8)&0x3f)|(ilog2(RingBlockBytes/8)<<8)|
-        (generation_==6 && noUpdate?RingNoUpdate:0);
+    /* control_ already holds the ring-size and block-size fields from attach(); the override goes on top of it.
+     * Testing control_ for zero first made the boot argument dead, because attach() always fills it. */
+    const uint32_t control=control_|((generation_==6 && (no_update_ || noUpdate)) ? RingNoUpdate : 0);
     const uint32_t base_lo=(uint32_t)ring_iova_,base_hi=(uint32_t)(ring_iova_>>32);
     const uint32_t rptr_lo=(uint32_t)fence_iova_,rptr_hi=(uint32_t)(fence_iova_>>32);
     /* CP_RB_WPTR is deliberately NOT written here. Mainline never zeroes it: every write to it
