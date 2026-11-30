@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: fifty-two checks in the table, `all-checks True` over
-the fifty-four rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: fifty-three checks in the table, `all-checks True` over
+the fifty-five rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -3006,6 +3006,31 @@ refusal and the defaults, the forwarding call, the recipe, the test table and th
 eight mutations in `work/tmp/gpu_boot_negatives.py` move the image length, the SID, the CBNDX and
 the budget, drop the zeroing, forward to the wrong function, remove the recipe line and forget the
 test.
+
+### The cold start ends before the rail is up
+
+`Sdm845GpuBoot` stops when the HFI handshake is complete, and that is where Linux starts the
+second half: `a6xx_gmu_init()` is followed by `a6xx_gmu_set_oob(GMU_OOB_GPU_SET)` and then
+`a6xx_gmu_set_initial_freq()`, which leaves `current_perf_index` at `nr_gpu_freqs - 1` — level 7 of
+the seven-row OPP table, 710 MHz. Nothing in this repository ran those two steps, so the two
+tested modules `Sdm845GmuPowerGx` and `Sdm845GmuSetFreq` had no caller and a chip that stopped at
+the handshake would have answered the first vote, accepted it, and changed nothing, because a
+collapsed GX has no clock to raise.
+
+`package/Sdm845GpuStart.c` owns the order and nothing else: the cold start, then the rail, then the
+vote. Its steps are injectable so a host test can pass stubs and record the order (`"BPF"`), the
+defaults are the three real package functions (`default_boot`, `default_power_gx`,
+`default_set_freq`), a partial ops table is an `Argument` refusal rather than a mix of stubs and
+silicon, `SDM845_GPU_START_PERF_INDEX` names the 710 MHz row once, and the sequence stops at
+`Sdm845GpuStartPower` when `GMU_OOB_GPU_SET` fails *or* when it reports success while
+`gx_on` is still zero — the exact silent half-start this port keeps finding.
+
+`scripts/check-gpu-start.py` pins the constant, the three defaults, the order inside
+`Sdm845GpuStart`'s body, the two rail refusals, the test's order string and its explicit-index
+case, the build recipe and the test table. Eight mutations (the vote moved before the rail, the
+`gx_on` check removed, a default replaced by a copy, the constant changed to 6, the order string
+edited, the recipe line dropped, the table key renamed, the perf override removed) are all caught
+by `work/tmp/gpu_start_negatives.py`.
 
 ### The kernel link needs the board to answer six questions
 

@@ -136,8 +136,8 @@ when the component is selected, and refuses a `-force_load` token that lost its
 `package/Sdm845GpuAttach.c`, `package/Sdm845DisplayBringUp.c` and
 `package/Sdm845KernelHooks.c` are board code, not components: they need an archive
 entry of their own, `build-enchilada-gmu.py`, which compiles exactly those
-twenty-three handwritten sources plus the generated `Sdm845GmuFirmware.c` and
-`Sdm845SqeFirmware.c` — twenty-five objects in all — into
+twenty-four handwritten sources plus the generated `Sdm845GmuFirmware.c` and
+`Sdm845SqeFirmware.c` — twenty-six objects in all — into
 `build/enchilada-gmu/libEnchiladaGmu.a`. The firmware object is generated from
 `firmware/a630_gmu.bin` at the start of every build, because the cold start copies
 the image and a payload has no file system to read it from; the blob is committed

@@ -88,6 +88,7 @@ CHECKS = [
     ("kernel-image", "check-kernel-image.py", [], ("pre",), False),
     ("kext-matching", "check-kext-matching.py", [], ("pre",), False),
     ("gpu-boot", "check-gpu-boot.py", [], ("pre",), False),
+    ("gpu-start", "check-gpu-start.py", [], ("pre",), False),
     ("kernel-closures", "check-kernel-closures.py", [], ("pre",), False),
     ("patch-series", "check-patch-series.py", [], ("pre",), False),
     ("gmu-abi-shim", "check-gmu-abi-shim.py", [], ("pre",), False),
