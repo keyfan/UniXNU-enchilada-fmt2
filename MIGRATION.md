@@ -261,8 +261,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: thirty-eight checks in the table, `all-checks True` over
-the forty rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: thirty-nine checks in the table, `all-checks True` over
+the forty-one rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -2701,7 +2701,10 @@ the next Linux-only gates, and they need the kernel step, not another checker.
 The workflow now carries that step as a second job, `kernel`, dispatched by hand
 (`gh workflow run format2.yml`, or the Run workflow button) rather than on every
 push because the first `scripts/linux/setup-toolchain.py` compiles a patched
-LLVM from source.  It installs the toolchain, repeats `defconfig`/`fetch`/`tree`
+LLVM from source.  That install is cached as a tarball keyed on the setup script's
+hash (`actions/cache/restore` before the install, `actions/cache/save` after it,
+`sudo tar` on both sides because `/opt/unixnu-linux` is root's), so only the first
+dispatch pays the build.  It installs the toolchain, repeats `defconfig`/`fetch`/`tree`
 in its own workspace, runs `unixnu build kernel` — the step this host refuses —
 and uploads `kernel.macho` and its report as an artifact.  The first dispatch is
 what will tell us whether the kernel side compiles, separately from whether the
@@ -2725,6 +2728,27 @@ without editing the recipe.  `scripts/check-build-toolchain.py` pins that order
 in both files and refuses a literal `['xcrun', 'ar']`, `['xcrun', 'nm']` or
 `['llvm-ar', 'rcs'` step; eight mutations under `work/tmp/build_toolchain_negatives.py`
 cover each removal and each regression.
+
+### The prelink names an artifact the build does not produce
+
+`unixnu build kernel` runs two things: `kernel.build()` and then `kernel.prelink()`.
+Prelink reads `[kernel.prelink].kernel` from `board.toml`, and this board still named
+the format-1 tree's `build/xnu/ios-obj/DEVELOPMENT_ARM64_SWEET/mach.development.sweet`.
+`scripts/build-xnu-4k-baseline.sh` builds one machine configuration — `MACHINE_CONFIGS=BCM2837`
+under `OBJROOT=build/xnu/ios-obj` — and leaves exactly one kernel artifact:
+`build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped`.
+So a full XNU build would have succeeded and prelink would then report "not found; run
+unixnu build kernel first", which is the most misleading message in the tree: it blames
+the step that just worked.
+
+The board now names that artifact. `scripts/check-prelink-kernel.py` reads both files:
+it parses the baseline's `out = Path('build/xnu/ios-obj/DEVELOPMENT_ARM64_<machine>')`,
+its `MACHINE_CONFIGS=<machine>` and the `mach.development.<machine>.unstripped` name it
+unlinks, refuses a baseline that disagrees with itself, and requires the board's path to
+be exactly that directory and file name with no other machine's name anywhere in it.
+Eight mutations under `work/tmp/prelink_kernel_negatives.py` cover the format-1 path
+returning, a wrong directory, a dropped `.unstripped` suffix, a path escaping the tree,
+a missing key, and three ways the baseline itself could drift.
 
 ## The composition
 

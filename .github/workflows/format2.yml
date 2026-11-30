@@ -63,7 +63,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The nineteen board GPU and display modules are plain C: compile them with the runner's clang and
+      # The twenty board GPU and display modules are plain C: compile them with the runner's clang and
       # run the host tests before the network steps, so a source regression fails here and not after a fetch.
       # Sdm845GmuFirmware.c is generated from firmware/a630_gmu.bin first, because it is data, not source.
       - name: Build and run the board GPU host tests
@@ -163,8 +163,32 @@ jobs:
 
       # One-time, as root: apt packages, the patched clang (__builtin_xnu_type_*),
       # cctools-port's ld64, mig, iig, lzfse and the xcrun/plutil/codesign shims.
+      # The first install compiles LLVM, so the directory is cached as a tarball:
+      # only the runner user can write the cache, while /opt/unixnu-linux is root's.
+      - name: Restore the Linux toolchain
+        id: toolchain-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/unixnu-toolchain
+          key: unixnu-toolchain-${{ runner.os }}-${{ hashFiles('UniXNU-fmt2/scripts/linux/setup-toolchain.py') }}
+
       - name: Install the Linux toolchain
-        run: sudo python3 UniXNU-fmt2/scripts/linux/setup-toolchain.py
+        if: steps.toolchain-restore.outputs.cache-hit != 'true'
+        run: |
+          sudo python3 UniXNU-fmt2/scripts/linux/setup-toolchain.py
+          mkdir -p "${{ runner.temp }}/unixnu-toolchain"
+          sudo tar -C / -czf "${{ runner.temp }}/unixnu-toolchain/opt-unixnu-linux.tgz" opt/unixnu-linux
+
+      - name: Save the Linux toolchain
+        if: steps.toolchain-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/unixnu-toolchain
+          key: unixnu-toolchain-${{ runner.os }}-${{ hashFiles('UniXNU-fmt2/scripts/linux/setup-toolchain.py') }}
+
+      - name: Unpack the cached toolchain
+        if: steps.toolchain-restore.outputs.cache-hit == 'true'
+        run: sudo tar -C / -xzf "${{ runner.temp }}/unixnu-toolchain/opt-unixnu-linux.tgz"
 
       - name: Select the defconfig
         working-directory: device

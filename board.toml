@@ -102,8 +102,12 @@ archives = [
 # static-prelink against and no Apple kext roots to graft on, so the XNU build is
 # staged unchanged (the workflow passes --skip-prelink).  prelink() still needs the
 # built kernel path to stage from, hence the one key written here.
-# PLATFORM=iPhoneOS uses the upstream mach prefix even with SDKROOT=macosx.
-kernel = "build/xnu/ios-obj/DEVELOPMENT_ARM64_SWEET/mach.development.sweet"
+# The path is what scripts/build-xnu-4k-baseline.sh leaves behind: it builds with
+# MACHINE_CONFIGS=BCM2837 under OBJROOT=build/xnu/ios-obj, so the artifact is
+# DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.  It is NOT the
+# format-1 tree's DEVELOPMENT_ARM64_SWEET name: prelink() would report "not found;
+# run unixnu build kernel first" after a build that had just succeeded.
+kernel = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped"
 slide = "-0x1000000"
 early_security_init = "com.apple.driver.AppleMobileFileIntegrity=0xfffffff005ab4ae0"
 

@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Hold the board's prelink kernel path to the artifact the baseline build leaves behind.
+
+`unixnu build kernel` runs `kernel.build()` and then `kernel.prelink()`, and prelink
+reads `[kernel.prelink].kernel` from `board.toml`.  The XNU recipe builds one machine
+configuration and names its output after that machine; if the board names a different
+one, prelink fails with "not found; run unixnu build kernel first" after a build that
+had just succeeded, which is the most misleading message the tree can produce.
+
+The board was migrated from a format-1 tree whose kernel was
+DEVELOPMENT_ARM64_SWEET/mach.development.sweet, while
+scripts/build-xnu-4k-baseline.sh builds MACHINE_CONFIGS=BCM2837 under
+OBJROOT=build/xnu/ios-obj.  This checker reads both files and refuses to let them
+disagree again.
+"""
+import argparse
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BOARD = ROOT / 'board.toml'
+
+OUT_DIR = re.compile(r"out\s*=\s*Path\('build/xnu/ios-obj/DEVELOPMENT_ARM64_([A-Za-z0-9_]+)'\)")
+MACHINE = re.compile(r'MACHINE_CONFIGS=([A-Za-z0-9_]+)')
+UNLINK = re.compile(r"\(\s*out\s*/\s*'mach\.development\.([a-z0-9_]+)\.unstripped'\s*\)\.unlink")
+
+
+def baseline_path(framework):
+    """The recipe lives in the framework repo; the assembled tree merges it into scripts/."""
+    for candidate in (ROOT / 'scripts/build-xnu-4k-baseline.sh',
+                      Path(framework) / 'scripts/build-xnu-4k-baseline.sh'):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--framework', default=str(ROOT.parent / 'UniXNU-fmt2'))
+    args = parser.parse_args()
+    problems = []
+    baseline = baseline_path(args.framework)
+    if baseline is None:
+        print(f'FAIL: build-xnu-4k-baseline.sh not found in scripts/ or {args.framework}/scripts')
+        return 1
+    text = baseline.read_text(encoding='utf-8')
+    dirs = OUT_DIR.findall(text)
+    machines = MACHINE.findall(text)
+    unlinks = UNLINK.findall(text)
+    if not dirs:
+        problems.append('build-xnu-4k-baseline.sh: no out = Path(...DEVELOPMENT_ARM64_...) line')
+    if not machines:
+        problems.append('build-xnu-4k-baseline.sh: no MACHINE_CONFIGS=... argument')
+    if not unlinks:
+        problems.append('build-xnu-4k-baseline.sh: no mach.development.<machine>.unstripped unlink line')
+    machine = machines[0] if machines else None
+    out_dir = dirs[0] if dirs else None
+    if machine and out_dir and machine != out_dir:
+        problems.append(f'build-xnu-4k-baseline.sh: builds MACHINE_CONFIGS={machine} '
+                        f'but writes DEVELOPMENT_ARM64_{out_dir}')
+    if machine and unlinks and unlinks[0] != machine.lower():
+        problems.append(f'build-xnu-4k-baseline.sh: builds {machine} but names the artifact '
+                        f'mach.development.{unlinks[0]}.unstripped')
+
+    board = tomllib.loads(BOARD.read_text(encoding='utf-8'))
+    prelink = board.get('kernel', {}).get('prelink', {})
+    value = prelink.get('kernel')
+    if not isinstance(value, str) or not value:
+        problems.append('board.toml: [kernel.prelink] kernel is missing')
+    else:
+        path = Path(value)
+        if path.is_absolute() or '..' in path.parts:
+            problems.append(f'board.toml: prelink kernel {value} is not tree-relative')
+        if machine:
+            expected_dir = Path('build/xnu/ios-obj') / f'DEVELOPMENT_ARM64_{machine}'
+            expected_name = f'mach.development.{machine.lower()}.unstripped'
+            if path.parent != expected_dir:
+                problems.append(f'board.toml: prelink kernel lives in {path.parent}, '
+                                f'the baseline writes {expected_dir}')
+            if path.name != expected_name:
+                problems.append(f'board.toml: prelink kernel is named {path.name}, '
+                                f'the baseline leaves {expected_name}')
+        for token in ('SWEET', 'sweet'):
+            if token in value:
+                problems.append(f'board.toml: prelink kernel still names the format-1 '
+                                f'machine {token}')
+
+    if problems:
+        for problem in problems:
+            print(f'FAIL: {problem}')
+        return 1
+    print(f'ok: board.toml\'s prelink kernel is the artifact the baseline leaves behind '
+          f'({value}), the script builds and names the same machine '
+          f'(MACHINE_CONFIGS={machine}), and no other machine\'s name appears in the path')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
