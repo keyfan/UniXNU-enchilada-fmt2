@@ -121,10 +121,17 @@ const uint8_t Sdm845GmuFirmwareImage[SDM845_GMU_FIRMWARE_BYTES] = {{
 const uint32_t Sdm845GmuFirmwareImageSize = SDM845_GMU_FIRMWARE_BYTES;
 
 /* The driver's name for the same bytes. An alias and not a copy: a second array would double what the
- * payload carries and would let the two diverge the moment someone edits one of them. The target has
- * to be defined in this translation unit, which it is, one block above. */
+ * payload carries and would let the two diverge the moment someone edits one of them. clang has no
+ * `alias` attribute for a Mach-O target, which is the target this archive is built for, so the alias
+ * is stated in the assembler's own words: `.set` gives the second name the first one's section and
+ * offset. */
+#if defined(__APPLE__)
+__asm__(".globl _native_adreno_firmware_image");
+__asm__(".set _native_adreno_firmware_image, _Sdm845GmuFirmwareImage");
+#else
 extern const uint8_t native_adreno_firmware_image[SDM845_GMU_FIRMWARE_BYTES]
     __attribute__((alias("Sdm845GmuFirmwareImage")));
+#endif
 
 const uint64_t native_adreno_firmware_image_size = SDM845_GMU_FIRMWARE_BYTES;
 '''

@@ -22,7 +22,7 @@ Two generated pairs exist today: the GMU image (`scripts/gen-gmu-firmware.py`, `
 and the SQE image (`scripts/gen-sqe-firmware.py`, `firmware/a630_sqe.fw`). Each is regenerated here the
 same way `scripts/check-*-firmware.py` does and read back, so this check sees what a build sees.
 """
-import importlib.util
+import types
 import pathlib
 import re
 import sys
@@ -87,9 +87,10 @@ def fail(message):
 
 def load_generator(kind):
     script, _ = GENERATORS[kind]
-    spec = importlib.util.spec_from_file_location('gen_' + kind + '_firmware', ROOT / script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    source = (ROOT / script).read_bytes().decode('utf-8')
+    module = types.ModuleType('gen_' + kind + '_firmware')
+    module.__file__ = str(ROOT / script)
+    exec(compile(source, str(ROOT / script), 'exec'), module.__dict__)
     return module
 
 
@@ -134,6 +135,8 @@ def check_supplied(name, header, source, driver_has, spec):
         definition = re.compile(r'extern\s+const\s+' + ctype + r'\s+' + name +
                                 r'\s*\[\s*' + bytes_macro + r'\s*\]\s*'
                                 r'__attribute__\(\(alias\("' + alias + r'"\)\)\)\s*;')
+        macho = re.compile(r'__asm__\("\.globl\s+_' + name + r'"\);\s*\n'
+                           r'__asm__\("\.set\s+_' + name + r'\s*,\s*_' + alias + r'"\);')
     else:
         declared = 'extern const ' + ctype + ' ' + name + ';'
         definition = re.compile(r'\nconst\s+' + ctype + r'\s+' + name +
@@ -141,8 +144,9 @@ def check_supplied(name, header, source, driver_has, spec):
     if declared not in header:
         fail(f'the generated header does not declare {name} as "{declared}" '
              f'({spec["why"]})')
-    if not definition.search(source):
-        fail(f'the generated source does not define {name} the way the driver expects ({spec["why"]})')
+    if not definition.search(source) or (is_array and not macho.search(source)):
+        fail(f'the generated source does not define {name} the way the driver expects '
+             f'({spec["why"]}; both the ELF attribute and the Mach-O .set alias must be there)')
 
 
 def main():

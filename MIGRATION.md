@@ -2302,6 +2302,15 @@ which is safe because the driver computes `sqe_bytes` from it and guards the cop
 `native_adreno_*` global to be classified as supplied or absent, and holds the two sides to the same
 types and definitions, so a rename on either side fails a check instead of failing on the phone.
 
+The alias is written twice because clang has no `alias` attribute for a Mach-O target, which is
+what the kernel archive is built for: `__attribute__((alias(...)))` fails the compile with
+`aliases are not supported on darwin` at the generated file's alias line. The generated source
+therefore emits a `__asm__(".globl ...")` / `__asm__(".set ..., ...")` pair under `__APPLE__` and
+keeps the attribute under `#else`. Both spellings are required by the checks, because either one
+alone compiles on one target and not on the other; `nm` on an object built with
+`--target=arm64-apple-ios17.0` lists both names at the same offset in `__const`, so it is still one
+object and not a copy.
+
 ## The HFI transport's real target
 
 `kits/AdrenoFirmware/AdrenoHfi.c` is the only executable statement of the HFI wire facts this port

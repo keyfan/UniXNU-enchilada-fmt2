@@ -170,8 +170,11 @@ def check_generated(generator, payload):
                    'extern const uint64_t native_adreno_sqe_firmware_image_size;'):
         if needle not in header:
             fail(f'{generator.HEADER_NAME}: missing {needle}')
-    if 'alias("Sdm845SqeFirmwareImage")' not in source.read_bytes().decode('utf-8'):
-        fail(f'{source.name}: the driver name is not an alias of Sdm845SqeFirmwareImage')
+    text = source.read_bytes().decode('utf-8')
+    if ('alias("Sdm845SqeFirmwareImage")' not in text
+            or '.set _native_adreno_sqe_firmware_image, _Sdm845SqeFirmwareImage' not in text):
+        fail(f'{source.name}: the driver name is not an alias of Sdm845SqeFirmwareImage '
+             f'(both the ELF attribute and the Mach-O .set alias must be there)')
 
 
 def check_build_and_driver():
