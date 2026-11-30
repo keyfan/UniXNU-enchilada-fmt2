@@ -256,6 +256,12 @@ jobs:
           find ../UniXNU-fmt2/out -name '*.macho' -o -name 'kernel*.json' | head -20
           ls -l ../UniXNU-fmt2/out/*/*/*/kernel/ || true
 
+      # A Mach-O that links but is a dylib, a host-arch image or an entry outside the
+      # text is a payload that cannot start; the checker reads the file itself.
+      - name: Check the kernel image
+        working-directory: device
+        run: python scripts/check-kernel-image.py
+
       - name: Upload the kernel
         uses: actions/upload-artifact@v4
         with:

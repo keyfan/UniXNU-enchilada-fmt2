@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: forty-nine checks in the table, `all-checks True` over
-the fifty-one rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: fifty checks in the table, `all-checks True` over
+the fifty-two rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -3134,6 +3134,29 @@ after that fix is the first run this repository has had where both jobs are gree
 `resolve` runs all sixteen steps (defconfig, the selected configuration, `fetch` writing
 `unixnu.lock`, the assembled tree, the porting record, the lock upload) and `kernel`
 uploads `kernel-macho` — 6,370,477 bytes compressed — beside `unixnu-lock`.
+
+### What the linked kernel says about itself
+
+The artifact from that run is a 64-bit arm64 `MH_EXECUTE`: 18,667,632 bytes,
+25 load commands, flags `MH_NOUNDEFS|MH_PIE` (`0x200001`), a single `__TEXT` segment at
+`0xFFFFFFF007004000+0x16C000` with `fileoff 0` and `filesize 1,490,944`, a
+`__TEXT_EXEC` segment at `0xFFFFFFF007250000+0x7E0000`, and `__LINKEDIT` present.  Its
+entry comes from `LC_UNIXTHREAD` with `ARM_THREAD_STATE64`: `pc = 0xFFFFFFF00742D488`,
+which is `0x40000` above the entry the 2026-11-03 device image recorded
+(`0xFFFFFFF0073EC488`) — the code grew a 256 KiB page ahead of the same entry, and both
+land in `__TEXT_EXEC`.
+
+`scripts/check-kernel-image.py` reads the file itself, because this host has no Mach-O
+tool and CI's `llvm-objdump` spelling is not worth pinning: it parses the header, every
+load command and every segment, then requires arm64 `MH_EXECUTE`, one `__TEXT` at the
+kernel base with `fileoff 0`, an `LC_UNIXTHREAD` entry inside a segment whose `maxprot`
+is executable, `__LINKEDIT`, and segment ranges that fit the file.  It also requires the
+workflow to keep a `Check the kernel image` step that runs it, and it prints `skip: no
+kernel image here` when run outside a build (the resolve job has no kernel).  Nine
+mutations under `work/tmp/kernel_image_negatives.py` patch a copy of the real artifact:
+a 32-bit magic, an x86_64 cputype, a dylib filetype, a `__TEXT` off the kernel base, an
+entry outside every executable segment, an entry in a read-only segment, a truncated
+file, a missing step, and a step that calls the checker with extra arguments.
 
 ### The kernel series has to apply to the XNU it pins
 
