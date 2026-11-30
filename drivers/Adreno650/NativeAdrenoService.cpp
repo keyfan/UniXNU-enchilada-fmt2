@@ -747,6 +747,13 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                      * fault -- it is a tiled picture. */
                                                     if(!ring_status)
                                                         ring_status=cp.ubwc(&cp_io);
+                                                    /* hw_init()'s counter writes (a6xx_gpu.c:1330-1331,
+                                                     * 1358-1363): CP0 counts every cycle and the GMU's CX
+                                                     * power counter 0 counts busy ticks. They are the two
+                                                     * numbers a hang or a clock diagnosis reads, and they are
+                                                     * the last thing hw_init() does before a6xx_cp_init(). */
+                                                    if(!ring_status)
+                                                        ring_status=cp.counters(&cp_io,&cp_gmu);
                                                     if(!ring_status)
                                                         ring_status=cp.run(&cp_io,&ring_,&cfg,&start_fence);
                                                     if(!ring_status) {

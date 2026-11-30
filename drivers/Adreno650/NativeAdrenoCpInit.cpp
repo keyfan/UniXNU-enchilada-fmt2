@@ -79,6 +79,18 @@ enum : uint32_t {
     ClockCntlOnA630 = 0x8aa8aa02,
     SptpracClockMask = 1u,
     HwcgRows = 105,
+    /* hw_init()'s counter writes (a6xx_gpu.c:1330-1331, 1358-1363). CP0 counts every cycle; the GMU's CX
+     * power counter 0 counts busy ticks. The three GMU registers are dwords in the GMU core window, so their
+     * offsets here are byte offsets (gmu_write adds 4 * offset to gmu->mmio). */
+    CpPerfctrCpSel0 = 0x08d0,
+    PerfCpAlwaysCount = 0u,
+    GpuGmuAoGpuCxBusyMaskBytes = 0x930e * 4u,
+    GpuGmuCxBusyMask = 0xff000000u,
+    GmuCxPowerCounterSelect0Bytes = 0x5041 * 4u,
+    GmuCxPowerCounterSelectMask = 0xffu,
+    GmuCxPowerCounterBusyBit = 1u << 5,
+    GmuCxPowerCounterEnableBytes = 0x5040 * 4u,
+    GmuCxPowerCounterEnable = 1u,
     CpThreadControlOpcode = 0x17,
     CpMeInitOpcode = 0x48,
     CpConcurrentBinDisable = 1u << 27,
@@ -387,6 +399,34 @@ IOReturn NativeAdrenoCpInit::hwcg(const NativeAdrenoRingIo *io,const NativeAdren
     if(io->write32(io->cookie,RbRbbmClockCntl,ClockCntlOnA630))return poison();
     return kIOReturnSuccess;
 }
+
+IOReturn NativeAdrenoCpInit::counters(const NativeAdrenoRingIo *io,const NativeAdrenoCpInitGmu *gmu)
+{
+    /* hw_init() ends with two counter groups, and they are what makes a hang measurable rather than
+     * merely visible: CP0 is told to count every cycle (a6xx_gpu.c:1330-1331), and the GMU's CX power
+     * counter 0 is pointed at the busy mask and enabled (:1358-1363). Without the first, the CP's own
+     * perfcounter reads zero whatever the ring did; without the second, the GMU reports no busy ticks,
+     * which is the number a clock or power diagnosis starts from.
+     *
+     * Linux writes CP_PERFCTR_CP_SEL before the UBWC parameters and the GMU trio after the CP protect
+     * ranges. The two groups are independent -- nothing reads either until someone is diagnosing -- and
+     * this port writes them together after the decode parameters, so one failure line names both.
+     *
+     * The trio lives in the GMU core window and is addressed by byte offset, because that window is a
+     * different block: gmu_write()/gmu_rmw() add 4 * offset to gmu->mmio, so 0x930e and 0x5041/0x5040
+     * become 0x24c38 and 0x14104/0x14100. The select register is a read-modify-write with an 0xff mask:
+     * bits 0-7 name the counter source and BIT(5) is the busy-tick source this port wants. */
+    if(!io || !io->write32 || !gmu || !gmu->read32 || !gmu->write32)return kIOReturnBadArgument;
+    if(io->write32(io->cookie,CpPerfctrCpSel0,PerfCpAlwaysCount))return poison();
+    if(gmu->write32(gmu->cookie,GpuGmuAoGpuCxBusyMaskBytes,GpuGmuCxBusyMask))return poison();
+    uint32_t select=0;
+    if(gmu->read32(gmu->cookie,GmuCxPowerCounterSelect0Bytes,&select))return poison();
+    if(gmu->write32(gmu->cookie,GmuCxPowerCounterSelect0Bytes,
+        (select&~GmuCxPowerCounterSelectMask)|GmuCxPowerCounterBusyBit))return poison();
+    if(gmu->write32(gmu->cookie,GmuCxPowerCounterEnableBytes,GmuCxPowerCounterEnable))return poison();
+    return kIOReturnSuccess;
+}
+
 IOReturn NativeAdrenoCpInit::run(const NativeAdrenoRingIo *io,NativeAdrenoRing *ring,
     const NativeAdrenoCpInitConfig *config,uint32_t *fence,bool fenced)
 {

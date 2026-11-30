@@ -639,6 +639,89 @@ def check_hwcg(module, header, service, test, problems):
             problems.append(TEST + ": the " + why + " is not pinned")
 
 
+def check_counters(module, header, service, test, problems):
+    """hw_init()'s counter writes: CP0 always-count, and the GMU's CX busy counter enabled."""
+    counters = body(module, "NativeAdrenoCpInit::counters")
+    if counters is None:
+        problems.append(MODULE + ": no NativeAdrenoCpInit::counters body")
+        return
+    if "IOReturn counters(const NativeAdrenoRingIo *,const NativeAdrenoCpInitGmu *);" not in header:
+        problems.append(HEADER + ": counters is not declared with both windows")
+
+    for name, value, why in (
+        ("CpPerfctrCpSel0 = 0x08d0,", "the CP0 select register", "CP_PERFCTR_CP_SEL(0) is 0x08d0"),
+        ("PerfCpAlwaysCount = 0u,", "the always-count selector", "PERF_CP_ALWAYS_COUNT is 0"),
+        ("GpuGmuAoGpuCxBusyMaskBytes = 0x930e * 4u,", "the busy-mask byte offset",
+         "GPU_GMU_AO_GPU_CX_BUSY_MASK is GMU dword 0x930e"),
+        ("GpuGmuCxBusyMask = 0xff000000u,", "the busy mask", "hw_init writes 0xff000000"),
+        ("GmuCxPowerCounterSelect0Bytes = 0x5041 * 4u,", "the select byte offset",
+         "GMU_CX_GMU_POWER_COUNTER_SELECT_0 is GMU dword 0x5041"),
+        ("GmuCxPowerCounterSelectMask = 0xffu,", "the select mask", "the rmw keeps the low byte"),
+        ("GmuCxPowerCounterBusyBit = 1u << 5,", "the busy-tick bit", "BIT(5) selects busy ticks"),
+        ("GmuCxPowerCounterEnableBytes = 0x5040 * 4u,", "the enable byte offset",
+         "GMU_CX_GMU_POWER_COUNTER_ENABLE is GMU dword 0x5040"),
+        ("GmuCxPowerCounterEnable = 1u,", "the enable value", "hw_init writes 1"),
+    ):
+        if name not in module:
+            problems.append(MODULE + ": the enum does not define " + name.split(" =")[0]
+                            + " (" + why + "; " + value + ")")
+
+    order = [
+        ("io->write32(io->cookie,CpPerfctrCpSel0,PerfCpAlwaysCount)",
+         "the CP0 always-count select"),
+        ("gmu->write32(gmu->cookie,GpuGmuAoGpuCxBusyMaskBytes,GpuGmuCxBusyMask)",
+         "the busy mask"),
+        ("gmu->read32(gmu->cookie,GmuCxPowerCounterSelect0Bytes,&select)",
+         "the select read"),
+        ("(select&~GmuCxPowerCounterSelectMask)|GmuCxPowerCounterBusyBit",
+         "the masked select write"),
+        ("gmu->write32(gmu->cookie,GmuCxPowerCounterEnableBytes,GmuCxPowerCounterEnable)",
+         "the counter enable"),
+    ]
+    positions = []
+    for needle, why in order:
+        at = counters.find(needle)
+        if at < 0:
+            problems.append(MODULE + ": counters has no " + why + " (" + needle + ")")
+        positions.append(at)
+    if all(at >= 0 for at in positions) and positions != sorted(positions):
+        problems.append(MODULE + ": counters runs its steps out of order "
+                        "(CP0 select, busy mask, select read, masked select write, enable)")
+    if "!gmu->read32" not in counters:
+        problems.append(MODULE + ": counters does not refuse a missing GMU window")
+    if "select&~GmuCxPowerCounterSelectMask" not in counters:
+        problems.append(MODULE + ": the select register is written without the 0xff mask, "
+                        "so the counter source bits are cleared instead of replaced")
+
+    if service.count("cp.counters(") != 1:
+        problems.append(SERVICE + ": the counter step runs %d times, not once"
+                        % service.count("cp.counters("))
+    else:
+        at = service.find("cp.counters(")
+        ubwc_at = service.find("cp.ubwc(")
+        run_at = service.find("cp.run(")
+        if not (0 <= ubwc_at < at < run_at):
+            problems.append(SERVICE + ": counters does not run after the decode parameters "
+                            "and before the command stream")
+        window = service[max(0, at - 1800):at]
+        if "ShengGmuCore" not in window:
+            problems.append(SERVICE + ": the counter window is not the GMU core window")
+
+    for needle, why in (
+        ("CHECK(init.counters(&io,&gmu_io)==kIOReturnSuccess)", "the success path"),
+        ("CHECK(peer.writes[0]==0x08d0 && peer.regs[0x08d0]==0)", "the CP0 select"),
+        ("CHECK(gmu.writes.size()==3)", "the busy mask, the select and the enable"),
+        ("CHECK(gmu.writes[0]==0x24c38 && gmu.regs[0x930e]==0xff000000u)",
+         "the busy mask at 0x930e * 4"),
+        ("CHECK(gmu.writes[1]==0x14104 && gmu.regs[0x5041]==0x0000ff20u)",
+         "the masked select keeping the high byte"),
+        ("CHECK(gmu.writes[2]==0x14100 && gmu.regs[0x5040]==1u)", "the enable"),
+        ("CHECK(init.counters(&io,nullptr)==kIOReturnBadArgument)", "the missing-window refusal"),
+    ):
+        if needle not in test:
+            problems.append(TEST + ": the " + why + " is not pinned")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", default=str(ROOT))
@@ -671,6 +754,7 @@ def main():
     check_protect(module, header, service, test, problems)
     check_ubwc(module, header, service, test, problems)
     check_hwcg(module, header, service, test, problems)
+    check_counters(module, header, service, test, problems)
 
     if problems:
         for problem in problems:
@@ -693,7 +777,11 @@ def main():
           "0x400000; a6xx_gpu.c:947-1021), and gates the blocks' clocks the way an a630 does "
           "-- the chip's 105 registers written between a SP-clock drop and raise on "
           "the GMU core window, with RBBM_CLOCK_CNTL = 0x8aa8aa02 last and nothing "
-          "written when the gates are already on (a6xx_gpu.c:698-735)")
+          "written when the gates are already on (a6xx_gpu.c:698-735), and counts the "
+          "cycles hw_init() counts -- CP0 selected for always-count and the GMU's CX "
+          "power counter pointed at its busy mask and enabled through the GMU core "
+          "window, with the select register masked rather than overwritten "
+          "(a6xx_gpu.c:1330-1331, 1358-1363)")
     return 0
 
 

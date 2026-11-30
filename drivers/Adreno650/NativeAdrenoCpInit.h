@@ -86,6 +86,11 @@ public:
      * finds RBBM_CLOCK_CNTL already at that value writes nothing, as Linux does. */
     IOReturn hwcg(const NativeAdrenoRingIo *,const NativeAdrenoCpInitGmu *);
 
+    /* hw_init()'s counter writes (a6xx_gpu.c:1330-1331, 1358-1363): CP0 counts every cycle, and the GMU's
+     * CX power counter 0 is pointed at the busy mask (0xff000000) and enabled. The three GMU registers are
+     * dwords in the GMU core window, so this step needs the same second window hwcg() does. */
+    IOReturn counters(const NativeAdrenoRingIo *,const NativeAdrenoCpInitGmu *);
+
     bool completed() const {return done_;}
     /* A GPU restart puts the CP back at reset, so CP_ME_INIT must be sent again: a6xx_recover() runs
      * a6xx_hw_init() and a6xx_cp_init() exactly as the first bring-up did. done_ was one-shot, which

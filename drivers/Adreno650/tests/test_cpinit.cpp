@@ -29,7 +29,7 @@ static int acquire(void *c,volatile uint32_t *w,size_t bytes)
 /* The GMU core window, addressed by BYTE offset: GPU_GMU_GX_SPTPRAC_CLOCK_CONTROL is dword 0x80, and the
  * adapter NativeAdrenoCpInitGmu takes a byte offset because the GMU window is not the GPU window. */
 struct GmuPeer {
-    uint32_t regs[0x1000]{};
+    uint32_t regs[0x10000]{};
     std::vector<size_t> writes;
     unsigned fail_write=0;
 };
@@ -403,6 +403,35 @@ int main()
         CHECK(init.hwcg(&io,&gmu_io)==kIOReturnIOError && init.poisoned());
         CHECK(peer.writes.empty() && gmu.writes.size()==1);
     }
+    /* hw_init()'s counter writes (a6xx_gpu.c:1330-1331, 1358-1363): CP0 counts every cycle and the GMU's CX
+     * power counter 0 is pointed at the busy mask and enabled. The three GMU registers are dwords in the GMU
+     * core window, so the peer sees byte offsets: 0x930e * 4, 0x5041 * 4 and 0x5040 * 4. The select register
+     * is a read-modify-write with an 0xff mask, so the high bits survive. */
+    {
+        reset();NativeAdrenoCpInit init;
+        NativeAdrenoCpInitGmu gmu_io{&gmu,gmu_read32,gmu_write32};
+        gmu.regs[0x5041]=0x0000ff00u;
+        CHECK(init.counters(&io,&gmu_io)==kIOReturnSuccess);
+        CHECK(peer.writes.size()==1);
+        CHECK(peer.writes[0]==0x08d0 && peer.regs[0x08d0]==0);
+        CHECK(gmu.writes.size()==3);
+        CHECK(gmu.writes[0]==0x24c38 && gmu.regs[0x930e]==0xff000000u);
+        CHECK(gmu.writes[1]==0x14104 && gmu.regs[0x5041]==0x0000ff20u);
+        CHECK(gmu.writes[2]==0x14100 && gmu.regs[0x5040]==1u);
+        /* Refusals precede MMIO, including a missing GMU window: the trio is GMU-window state. */
+        reset();
+        CHECK(init.counters(nullptr,&gmu_io)==kIOReturnBadArgument);
+        NativeAdrenoRingIo no_write{&peer,nullptr,read32,barrier,nullptr,nullptr};
+        CHECK(init.counters(&no_write,&gmu_io)==kIOReturnBadArgument);
+        CHECK(init.counters(&io,nullptr)==kIOReturnBadArgument);
+        NativeAdrenoCpInitGmu no_gmu{&gmu,nullptr,nullptr};
+        CHECK(init.counters(&io,&no_gmu)==kIOReturnBadArgument);
+        CHECK(peer.writes.empty() && gmu.writes.empty());
+        /* The GMU window failing on the second access stops before the select and the enable. */
+        reset();gmu.fail_write=2;
+        CHECK(init.counters(&io,&gmu_io)==kIOReturnIOError && init.poisoned());
+        CHECK(peer.writes.size()==1 && gmu.writes.size()==1);
+    }
     std::printf("PASS: 1 exact CP_ME_INIT sequence with SQE base, 8 pre-MMIO refusals, 1 SQE write failure and 1 ring commit failure over a software CP register peer\n");
     std::printf("PASS: A6xx CP init sends one 8-dword CP_ME_INIT with no thread control and no power-up list\n");
     std::printf("PASS: the SECVID_TRUST_CNTL write that leaves secure mode hits 0x0f400 exactly once and refuses without MMIO\n");
@@ -410,4 +439,5 @@ int main()
     std::printf("PASS: a6xx_set_cp_protect's control word and all thirty-two a630 ranges land in CP_PROTECT in order, with the open-ended span in the last slot\n");
     std::printf("PASS: a6xx_set_ubwc_config leaves an a630 at hbb_lo 2, so RB, TPL1 and SP take 0x4 and UCHE takes 0x400000\n");
     std::printf("PASS: a6xx_set_hwcg programs the a630's 105 clock-gating registers between a SP-clock drop and raise on the GMU window and leaves them alone when the gates are already on\n");
+    std::printf("PASS: hw_init()'s counters select CP0's always-count and enable the GMU's CX busy counter through the GMU window\n");
 }

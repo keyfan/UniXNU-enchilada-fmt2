@@ -4081,6 +4081,43 @@ drop, the walk, the raise and the final write in that order, and requires the wa
 rather than a literal that can drift from it. Fifty-eight mutations under `work/tmp/cp_sqe_enable_negatives.py`
 fail it.
 
+## A hang is measurable only because two counters were told to count
+
+`hw_init()` ends with two counter groups (`a6xx_gpu.c:1330-1331`, `:1358-1363`), and neither existed in this
+port. They are the difference between a hang you can see and a hang you can measure: without the first, the
+CP's own perfcounter reads zero whatever the ring did; without the second, the GMU reports no busy ticks,
+which is the number a clock or power diagnosis starts from.
+
+The CP side is one write. `gpu_write(gpu, REG_A6XX_CP_PERFCTR_CP_SEL(0), PERF_CP_ALWAYS_COUNT)` selects CP0
+and tells it to count every cycle. `REG_A6XX_CP_PERFCTR_CP_SEL(i0)` is `0x000008d0 + i0` and
+`PERF_CP_ALWAYS_COUNT` is 0, so the write is `0x08d0 = 0`.
+
+The GMU side is three, and they live in a different block. `gpu_write(gmu, ...)` in Linux is
+`gmu_write(gmu, ...)`, which adds `4 * offset` to `gmu->mmio` — the GMU core window, not the GPU window. So:
+
+| what | GMU dword | byte offset | value |
+| --- | --- | --- | --- |
+| `GPU_GMU_AO_GPU_CX_BUSY_MASK` | `0x930e` | `0x24c38` | `0xff000000` |
+| `GMU_CX_GMU_POWER_COUNTER_SELECT_0` | `0x5041` | `0x14104` | `rmw`, mask `0xff`, set `BIT(5)` |
+| `GMU_CX_GMU_POWER_COUNTER_ENABLE` | `0x5040` | `0x14100` | `1` |
+
+The select register is the one worth reading twice. Linux writes it with `gmu_rmw(..., 0xff, BIT(5))`, which
+clears the low byte and sets bit 5 — it does not overwrite the register. A plain write of `BIT(5)` would clear
+the counter-source bits the field carries, and the counter would count whatever source 0 happens to be. That is
+the sort of defect that does not fail: the counter runs, the number is plausible, and the diagnosis drawn from
+it is wrong.
+
+This port performs the writes as one step, `NativeAdrenoCpInit::counters()`, after the decode parameters and
+before the command stream, through the same `NativeAdrenoCpInitGmu` adapter the clock gates introduced. Linux
+splits them — CP0 before `a6xx_set_ubwc_config`, the trio after the CP protect ranges — but nothing reads either
+counter until someone is diagnosing, so one failure line naming both is worth more than matching the order.
+
+The host case pins one GPU write (`0x08d0 = 0`) and three GMU writes at byte offsets `0x24c38`, `0x14104` and
+`0x14100`, with the select read back as `0x0000ff00` and written as `0x0000ff20` — the high byte survives, which
+is the whole point of the mask. The checker requires the five steps in order, the `0xff` mask on the select
+write, and the GMU core window rather than the GPU one. Sixty-seven mutations under
+`work/tmp/cp_sqe_enable_negatives.py` fail it.
+
 ## A texture is decoded from a bank, and the bank is a guess unless it is written
 
 `a6xx_set_ubwc_config(gpu)` (`a6xx_gpu.c:947-1021`) is the last thing `hw_init()` does with the
