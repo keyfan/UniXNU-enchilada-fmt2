@@ -794,9 +794,18 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                         /* a6xx_idle() is the second half: the fence says the packet ran,
                                                          * the idle word says the core finished with it. A CP that wrote its
                                                          * timestamp but left RBBM_STATUS busy is not ready for the next
-                                                         * packet, and the ring's idle() is that same pair. */
+                                                         * packet, and the ring's idle() is that same pair. The GMU's own
+                                                         * CX-busy bit is part of it (a6xx_gpu.c:24), and that register is
+                                                         * in the GMU window, so the check needs the adapter hwcg() and
+                                                         * counters() already use. */
+                                                        NativeAdrenoRingGmu ring_gmu{};
+                                                        ring_gmu.cookie=gmu_io_bound_?static_cast<void *>(&gmu_io_):nullptr;
+                                                        ring_gmu.read32=[](void *c,size_t at,uint32_t *v){
+                                                            const ShengGmuIo *io=static_cast<const ShengGmuIo *>(c);
+                                                            return io&&io->read32?io->read32(io->cookie,ShengGmuCore,at,v):1;};
                                                         if(!ring_status)
                                                             ring_status=ring_.idle(&clock,
+                                                                gmu_io_bound_?&ring_gmu:nullptr,
                                                                 NativeAdrenoCpStartTimeoutUs);
                                                         if(ring_status)
                                                             IOLog("NativeAdreno: CP start never became visible (0x%x)\n",

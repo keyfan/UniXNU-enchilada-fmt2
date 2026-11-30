@@ -607,20 +607,48 @@ IOReturn NativeAdrenoRing::submitUnfenced(const uint32_t *words,size_t word_coun
     next_=end;
     return kIOReturnSuccess;
 }
-IOReturn NativeAdrenoRing::idle(const NativeAdrenoRingClock *clock,uint32_t timeout_us)
+IOReturn NativeAdrenoRing::idle(const NativeAdrenoRingClock *clock,const NativeAdrenoRingGmu *gmu,
+    uint32_t timeout_us)
 {
-    enum : uint32_t {RbbmStatus=0x0210,GpuBusyIgnAhb=1u<<23};
+    /* a6xx_idle() is adreno_idle() plus _a6xx_check_idle() (a6xx_gpu.c:36-53, 18-34). The drain half is the
+     * read pointer reaching the write pointer. The check half is THREE conditions, and the port used to test
+     * one bit of the first register it happened to read:
+     *   - the GMU's own CX-busy bit clear (a6xx_gmu_isidle, a6xx_gmu.c:1024-1037, reading
+     *     REG_A6XX_GPU_GMU_AO_GPU_CX_BUSY_STATUS in the GMU window). A GMU that is still busy is not idle no
+     *     matter what the GPU window says.
+     *   - RBBM_STATUS with every bit clear EXCEPT CP_AHB_BUSY_CX_MASTER (bit 0). That is `~mask`, not `mask`:
+     *     the port tested GPU_BUSY_IGN_AHB (bit 23) alone, so a core that had finished its packet but left
+     *     UCHE, RB, SP or the CP itself busy answered "idle" and the next packet went into a busy core.
+     *   - no RBBM_HANG_DETECT latched in RBBM_INT_0_STATUS, because a hang the CP already reported is not an
+     *     idle core.
+     * A null `gmu` is a GMU that was never initialized, which a6xx_gmu_isidle() treats as idle. */
+    enum : uint32_t {
+        RbbmStatus=0x0210,RbbmInt0Status=0x0201,
+        CpAhbBusyCxMaster=0x00000001u,      /* the one bit allowed to stay set */
+        RbbmHangDetect=0x00800000u,         /* A6XX_RBBM_INT_0_MASK_RBBM_HANG_DETECT */
+        GmuCxBusyStatusBytes=0x930c * 4u,   /* GMU dword 0x930c, byte-addressed like the rest of that window */
+        GmuGpuBusyIgnAhb=0x00800000u        /* A6XX_GPU_GMU_AO_GPU_CX_BUSY_STATUS_GPUBUSYIGNAHB */
+    };
     if(!attached_ || poisoned_)return kIOReturnNotReady;
     if(!clock || !clock->now_us)return kIOReturnBadArgument;
     const uint64_t start=clock->now_us(clock->cookie);
     for(;;) {
-        uint32_t rptr=0,status=0;
+        uint32_t rptr=0,status=0,interrupts=0,cxbusy=0;
         IOReturn read=readRptr(&rptr);
         if(read)return read;
         if(rptr==next_) {
+            if(gmu) {
+                if(!gmu->read32)return kIOReturnBadArgument;
+                if(gmu->read32(gmu->cookie,GmuCxBusyStatusBytes,&cxbusy))return poison();
+                if(cxbusy&GmuGpuBusyIgnAhb)goto not_idle;
+            }
             if(io_.read32(io_.cookie,RbbmStatus,&status))return poison();
-            if(!(status&GpuBusyIgnAhb))return kIOReturnSuccess;
+            if(status&~CpAhbBusyCxMaster)goto not_idle;
+            if(io_.read32(io_.cookie,RbbmInt0Status,&interrupts))return poison();
+            if(interrupts&RbbmHangDetect)goto not_idle;
+            return kIOReturnSuccess;
         }
+not_idle:
         if(clock->now_us(clock->cookie)-start>=timeout_us)return kIOReturnTimeout;
         native_adreno_spin_us(10);
     }

@@ -243,6 +243,69 @@ def check_source(problems: list[str]) -> None:
         problems.append("NativeAdrenoRing.cpp: readRptr()'s comment does not name this chip, so the reader cannot tell which part it is about")
 
 
+def check_idle(masked: str, header: str, test: str, problems: list[str]) -> None:
+    """a6xx_idle() is adreno_idle() plus _a6xx_check_idle()'s three conditions, not one bit of one register."""
+    idle = body(masked, "IOReturn NativeAdrenoRing::idle(")
+    if not idle:
+        problems.append("NativeAdrenoRing.cpp: idle() not found")
+        return
+    if not re.search(r"const NativeAdrenoRingGmu \*", masked):
+        problems.append(
+            "NativeAdrenoRing.cpp: idle() takes no GMU window, so it cannot read the CX-busy status "
+            "_a6xx_check_idle() asks for first (a6xx_gpu.c:24)"
+        )
+    if "GmuCxBusyStatusBytes" not in idle:
+        problems.append(
+            "NativeAdrenoRing.cpp: idle() never reads the GMU's CX-busy status, which _a6xx_check_idle() asks "
+            "for first (a6xx_gpu.c:24); naming the register is not reading it"
+        )
+    # The names alone are not the test: a mutation that deletes the comparison leaves both enum members in the
+    # body. What has to be present is the AND against the register's value.
+    if not re.search(r"GmuCxBusyStatusBytes\s*=\s*0x930c\s*\*\s*4u", idle):
+        problems.append(
+            "NativeAdrenoRing.cpp: idle() does not address the CX-busy register as GMU dword 0x930c in bytes; "
+            "gmu_read()/gmu_write() add 4 * offset to the window base, so the raw dword number reads a "
+            "different register"
+        )
+    if not re.search(r"cxbusy\s*&\s*GmuGpuBusyIgnAhb", idle):
+        problems.append(
+            "NativeAdrenoRing.cpp: idle() reads the GMU's CX-busy status and never tests its busy bit, so a GMU "
+            "that is still working counts as an idle core"
+        )
+    # The RBBM_STATUS test is an inverted mask. Testing a set bit (the old `!(status&GpuBusyIgnAhb)`) is the
+    # defect: every bit but CP_AHB_BUSY_CX_MASTER has to be clear.
+    if not re.search(r"status\s*&\s*~\s*CpAhbBusyCxMaster", idle):
+        problems.append(
+            "NativeAdrenoRing.cpp: idle() does not mask RBBM_STATUS with ~CP_AHB_BUSY_CX_MASTER, so it accepts a "
+            "core that is busy in any other block (a6xx_gpu.c:28-30)"
+        )
+    if not re.search(r"interrupts\s*&\s*RbbmHangDetect", idle):
+        problems.append(
+            "NativeAdrenoRing.cpp: idle() does not test RBBM_INT_0_STATUS for a latched hang detect, which "
+            "_a6xx_check_idle()'s third condition requires (a6xx_gpu.c:32-33)"
+        )
+    if not re.search(r"if\s*\(\s*gmu\s*\)", idle):
+        problems.append(
+            "NativeAdrenoRing.cpp: idle() reads the GMU window unconditionally; a null adapter is a GMU that was "
+            "never initialized, which a6xx_gmu_isidle() calls idle"
+        )
+    if "IOReturn idle(const NativeAdrenoRingClock *,const NativeAdrenoRingGmu *,uint32_t timeout_us);" not in header:
+        problems.append("NativeAdrenoRing.h: idle() does not declare the GMU window parameter")
+    if "NativeAdrenoRingGmu" not in header:
+        problems.append("NativeAdrenoRing.h: the NativeAdrenoRingGmu adapter is missing")
+    if "0x930c" not in test:
+        problems.append("test_ring.cpp: the GMU fake does not answer the CX-busy register (GMU dword 0x930c)")
+    for needle, why in (
+        ("gmu_cxbusy=0x00800000u;", "the GMU's busy bit no longer blocks idle"),
+        ("peer.regs[0x0210]=0x00200000u;", "a non-bit-0 RBBM_STATUS busy bit is no longer pinned"),
+        ("peer.regs[0x0210]=0x00000001u;", "CP_AHB_BUSY_CX_MASTER is no longer the allowed bit"),
+        ("peer.regs[0x0201]=0x00800000u;", "the hang-detect latch is no longer pinned"),
+        ("r.idle(&clock_,nullptr,5000)", "the null-GMU case is gone"),
+    ):
+        if needle not in test:
+            problems.append(f"test_ring.cpp: {why}")
+
+
 def check_test(problems: list[str]) -> None:
     raw = read(TEST)
     check_foreign(raw, "test_ring.cpp", problems)
@@ -283,6 +346,7 @@ def main() -> int:
     check_header(problems)
     check_source(problems)
     check_test(problems)
+    check_idle(mask_comments(read(SOURCE)), read(HEADER), read(TEST), problems)
     for problem in problems:
         print(f"FAIL: {problem}", file=sys.stderr)
     if problems:
@@ -294,7 +358,9 @@ def main() -> int:
         "quirk), keeps NO_UPDATE off by default with the setNoUpdate() override and alioth-gpu-no-update OR-ed "
         "onto the cached CP_RB_CNTL, invalidates the fence page before reading the shadow and publishes the "
         "zeroed page from both attach paths first (an invalidate discards a dirty line), and the host test pins "
-        "both words and the fence-page publish"
+        "both words and the fence-page publish. Its idle() is a6xx_idle()'s whole second half, not one bit: "
+        "_a6xx_check_idle()'s GMU CX-busy status (in the GMU window, hence the adapter), every RBBM_STATUS bit "
+        "except CP_AHB_BUSY_CX_MASTER, and no latched RBBM_HANG_DETECT"
     )
     return 0
 

@@ -3041,6 +3041,55 @@ publish what they zeroed — the fence page in `attach()`, the fence page and th
 `attachSecondary()`.  The `from_page` predicate is pinned too, because narrowing it back
 to `generation_==6` is exactly how the bug was written the first time.
 
+### `a6xx_idle()` was one bit of one register
+
+`NativeAdrenoRing::idle()`'s doc comment claimed to be `a6xx_idle()`, and the service
+calls it right after the CP-start fence with a comment calling it "the second half: the
+fence says the packet ran, the idle word says the core finished with it".  What it
+actually tested was
+
+    if(!(status&GpuBusyIgnAhb))return kIOReturnSuccess;
+
+with `GpuBusyIgnAhb=1u<<23`.  Linux's `a6xx_idle()` is two functions, and the second one
+(`_a6xx_check_idle`, `a6xx_gpu.c:18-34`) asks three questions:
+
+    /* Check that the GMU is idle */
+    if (!adreno_has_gmu_wrapper(adreno_gpu) && !a6xx_gmu_isidle(&a6xx_gpu->gmu))
+        return false;
+    /* Check tha the CX master is idle */
+    if (gpu_read(gpu, REG_A6XX_RBBM_STATUS) & ~A6XX_RBBM_STATUS_CP_AHB_BUSY_CX_MASTER)
+        return false;
+    return !(gpu_read(gpu, REG_A6XX_RBBM_INT_0_STATUS) & A6XX_RBBM_INT_0_MASK_RBBM_HANG_DETECT);
+
+The middle test is the one that reads as a trap in hindsight: it is a **negated** mask,
+so every bit of `RBBM_STATUS` has to be clear *except* `CP_AHB_BUSY_CX_MASTER` (bit 0).
+The port tested bit 23 (`GPU_BUSY_IGN_AHB`) — one of the roughly twenty busy bits, and
+not the one the driver allows to stay set.  A CP that had written its timestamp but left
+UCHE, RB, SP or the CX master busy therefore answered "idle", and the next packet went
+into a busy core.  The same bit value appears in two different registers (`0x00800000` is
+`GPU_BUSY_IGN_AHB` in `RBBM_STATUS` at `0x0210` and `GPUBUSYIGNAHB` in the GMU's
+`GPU_GMU_AO_GPU_CX_BUSY_STATUS` at `0x930c`), which is how a plausible-looking single-bit
+check can be wrong twice over.
+
+The GMU's busy status lives in the GMU core window, not the GPU one, so the ring cannot
+reach it through its own `io_`.  `idle()` now takes a second adapter,
+`NativeAdrenoRingGmu`, the same shape `hwcg()` and `counters()` already use for their GMU
+dword, and the service builds it from `gmu_io_` when the cold start bound it.  A null
+adapter is a GMU that was never initialized, which `a6xx_gmu_isidle()` also calls idle
+(`if (!gmu->initialized) return true;`, `a6xx_gmu.c:1028`).  The register is addressed as
+`0x930c * 4u` bytes because `gmu_read()`/`gmu_write()` add `4 * offset` to the window
+base — the raw dword number would read a different register, which is the same mistake
+`counters()` documents for `0x930e` and `0x5041`.
+
+The host case pins each condition separately, because the point is that they are
+independent: the GMU bit alone blocks (with a clean GPU window), `GPU_BUSY_IGN_AHB` and
+`UCHE_BUSY` each block, bit 0 alone does not, a latched `RBBM_HANG_DETECT` blocks, a null
+adapter passes, and a failed GMU read is poison rather than a timeout.  The checker
+requires the comparisons themselves (`cxbusy&GmuGpuBusyIgnAhb`,
+`status&~CpAhbBusyCxMaster`, `interrupts&RbbmHangDetect`), not the enum names — the first
+version of those rules accepted a body that still declared the constants and never used
+them, which a mutation deleting just the `if` line exposed.
+
 ### The Linux pipeline is green
 
 The first fully green run of `.github/workflows/format2.yml` is

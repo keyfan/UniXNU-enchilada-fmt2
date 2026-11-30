@@ -62,6 +62,16 @@ static int fence_status(void *cookie,int clear,uint32_t *status)
 }
 static NativeAdrenoRingCache cache{&peer,publish,acquire};
 static NativeAdrenoRingClock clock_{&peer,now,idle};
+/* The GMU core window, one dword wide for this test. Every read advances the clock, so a condition that never
+ * clears times out instead of spinning. */
+static int gmu_cookie=0;static uint32_t gmu_cxbusy=0;static unsigned gmu_reads=0;
+static int gmu_read32(void *cookie,size_t at,uint32_t *value)
+{
+    CHECK(cookie==&gmu_cookie && value && at==0x930c*4u);
+    ++gmu_reads;clock_us+=1000;
+    *value=gmu_cxbusy;return 0;
+}
+static NativeAdrenoRingGmu ring_gmu{&gmu_cookie,gmu_read32};
 static void reset(void)
 {
     peer=Peer{};clock_us=0;
@@ -359,5 +369,43 @@ int main()
         CHECK(attach(r)==kIOReturnSuccess);
         CHECK(r.setGeneration(6)==kIOReturnBusy && r.generation()==7);
         std::printf("PASS: A6xx ring leaves NO_UPDATE off because the CP writes the shadow here, plus the six-word a6xx_submit() prologue and the CACHE_FLUSH_TS fence\n");
+    }
+
+    /* a6xx_idle() is _a6xx_check_idle()'s three conditions, not one bit: the GMU's CX-busy status, every
+     * RBBM_STATUS bit except CP_AHB_BUSY_CX_MASTER, and no RBBM_HANG_DETECT latch. The drain half is the read
+     * pointer reaching the write pointer, which this case reaches by pointing both at the same word. */
+    {
+        reset();NativeAdrenoRing r;
+        CHECK(r.setGeneration(6)==kIOReturnSuccess);
+        CHECK(attach(r)==kIOReturnSuccess);
+        /* Nothing submitted: rptr == wptr == 0 already, so the three conditions decide alone. */
+        gmu_cxbusy=0;peer.regs[0x0210]=0;peer.regs[0x0201]=0;
+        CHECK(r.idle(&clock_,&ring_gmu,5000)==kIOReturnSuccess);
+        /* The GMU's own busy bit keeps it out of idle even though the GPU window is clean -- the condition the
+         * old single-bit test could not see, because that register is not in the GPU window at all. */
+        gmu_cxbusy=0x00800000u;
+        CHECK(r.idle(&clock_,&ring_gmu,5000)==kIOReturnTimeout);
+        CHECK(gmu_reads>=2);
+        gmu_cxbusy=0;
+        /* Any RBBM_STATUS bit except bit 0 blocks. GPU_BUSY_IGN_AHB (bit 23) is the one the old code tested and
+         * UCHE_BUSY (bit 21) is one it did not. */
+        peer.regs[0x0210]=0x00800000u;
+        CHECK(r.idle(&clock_,&ring_gmu,5000)==kIOReturnTimeout);
+        peer.regs[0x0210]=0x00200000u;
+        CHECK(r.idle(&clock_,&ring_gmu,5000)==kIOReturnTimeout);
+        /* Bit 0 is the exception the mask allows. */
+        peer.regs[0x0210]=0x00000001u;
+        CHECK(r.idle(&clock_,&ring_gmu,5000)==kIOReturnSuccess);
+        /* A latched hang detect is not an idle core. */
+        peer.regs[0x0210]=0;peer.regs[0x0201]=0x00800000u;
+        CHECK(r.idle(&clock_,&ring_gmu,5000)==kIOReturnTimeout);
+        peer.regs[0x0201]=0;
+        /* A null GMU adapter is a GMU that was never initialized, which a6xx_gmu_isidle() calls idle. */
+        CHECK(r.idle(&clock_,nullptr,5000)==kIOReturnSuccess);
+        /* A failed GMU read is poison, not a timeout: the condition cannot be observed at all. */
+        gmu_cxbusy=0;gmu_cookie=1;
+        CHECK(r.idle(&clock_,&ring_gmu,5000)==kIOReturnNotReady && r.poisoned());
+        gmu_cookie=0;
+        std::printf("PASS: a6xx_idle's three conditions (GMU CX busy, every RBBM_STATUS bit but bit 0, hang detect)\n");
     }
 }

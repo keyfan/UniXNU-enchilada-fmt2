@@ -41,6 +41,14 @@ struct NativeAdrenoRingClock {
     /* Optional; may sleep. Never used before a successful submit. */
     int (*idle)(void *);
 };
+/* The GMU core window, as much of it as idle() needs. _a6xx_check_idle() asks the GMU whether it is idle
+ * before it trusts RBBM_STATUS (a6xx_gpu.c:18-34), and the register it reads there -- the AO block's CX
+ * busy status -- lives in the GMU's window, not the GPU's, so the ring cannot reach it through its own io_. */
+struct NativeAdrenoRingGmu {
+    void *cookie;
+    /* Reads a dword of the GMU core window; nonzero means the read failed. */
+    int (*read32)(void *,size_t,uint32_t *);
+};
 enum NativeAdrenoRingFence {
     NativeAdrenoRingFenceComplete = 0,
     NativeAdrenoRingFenceTimeout,
@@ -200,8 +208,10 @@ public:
     /* Words without a timestamp fence, for the restart's CP init and secure-mode packets (a7xx_cp_init and a6xx_hw_init send theirs
      * outside any submission and wait with a6xx_idle); no fence number is used, so the replayed submissions keep theirs. */
     IOReturn submitUnfenced(const uint32_t *words,size_t word_count);
-    /* a6xx_idle: the CP read every ring word (RPTR == WPTR), then RBBM_STATUS GPU_BUSY_IGN_AHB clear. */
-    IOReturn idle(const NativeAdrenoRingClock *,uint32_t timeout_us);
+    /* a6xx_idle: adreno_idle()'s CP drain (RPTR == WPTR) and then _a6xx_check_idle()'s three conditions -- the
+     * GMU's own CX-busy bit clear, every RBBM_STATUS bit except CP_AHB_BUSY_CX_MASTER clear, and no hang detect
+     * pending. `gmu` may be null before the GMU is initialized, which is what a6xx_gmu_isidle() returns true for. */
+    IOReturn idle(const NativeAdrenoRingClock *,const NativeAdrenoRingGmu *,uint32_t timeout_us);
     /* a6xx_progress's CP state: IB1 base (lo, hi), IB2 base (lo, hi), IB1 remaining and IB2 remaining dwords, each remaining count plus
      * what the ROQ fetched but the SQE has not consumed (CP_ROQ_AVAIL_IB1/IB2 bits 31:16). */
     IOReturn progressState(uint32_t out[6]);
