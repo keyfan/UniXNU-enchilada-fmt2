@@ -33,11 +33,12 @@ enum {
     Sdm845GpuWindowGmuCore,
     Sdm845GpuWindowGmuRscc,
     Sdm845GpuWindowGmuPdc,
+    Sdm845GpuWindowGmuPdcSeq,
     Sdm845GpuWindowCount
 };
 
 /* Pinned minimum sizes: GCC up to `gcc_gpu_snoc_dvm_gfx_clk` (0x71018), GPUCC up to the CX status
- * register (0x1540), the SMMU up to CBAR(0) at +0x1000, and the three GMU windows as the cold start
+ * register (0x1540), the SMMU up to CBAR(0) at +0x1000, and the four GMU windows as the cold start
  * pins them. */
 #define SDM845_GPU_GCC_MIN_BYTES    0x0007101cu
 #define SDM845_GPU_GPUCC_MIN_BYTES  0x00001544u

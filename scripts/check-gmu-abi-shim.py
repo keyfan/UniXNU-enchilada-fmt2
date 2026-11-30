@@ -19,7 +19,7 @@ What this checks:
 
   1. Coverage: every `ShengGmu*` type, `ShengGmu<Status>` name and `SHENG_GMU_*` macro the five driver files use is
      defined by one of the shim headers (or is a driver-local include guard).
-  2. The window enum: five entries in the SM8550's order, `SHENG_GMU_WINDOWS_MAPPED == 3`, and the adapter copying
+  2. The window enum: five entries in the SM8550's order plus the board's own fourth block, `SHENG_GMU_WINDOWS_MAPPED == 4`, and the adapter copying
      exactly the three windows the board has a slot for.
   3. The device record: its own struct, not a typedef of the board's three-window one, and both translations present.
   4. Honesty: `complete_hash_verified = 0`, `legacy = 1` on both sides of the config translation, and no stack-local
@@ -45,8 +45,9 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 # The five-window order the driver's NativeAdrenoGmuPlatform.h indexes by name.
-WINDOWS = ("ShengGmuCore", "ShengGmuRscc", "ShengGmuPdc", "ShengGmuGpu", "ShengGmuCxMisc", "ShengGmuWindows")
-MAPPED = 3
+WINDOWS = ("ShengGmuCore", "ShengGmuRscc", "ShengGmuPdc", "ShengGmuGpu", "ShengGmuCxMisc",
+           "ShengGmuPdcSeq", "ShengGmuWindows")
+MAPPED = 4
 # The eleven statuses, in the SM8550 kit's order.
 STATUSES = ("Success", "Argument", "Firmware", "Busy", "IoError", "StateMismatch", "Timeout", "ClockError",
             "Poisoned", "Fault", "ProtocolError")
@@ -183,7 +184,7 @@ def check_windows(header: str, problems: list[str]) -> None:
     if not body:
         problems.append("ShengGmu.h has no ShengGmuBoardIo")
         return
-    for name in ("ShengGmuCore", "ShengGmuRscc", "ShengGmuPdc"):
+    for name in ("ShengGmuCore", "ShengGmuRscc", "ShengGmuPdc", "ShengGmuPdcSeq"):
         if f"io->bytes[{name}]" not in body:
             problems.append(f"ShengGmuBoardIo does not copy {name}")
     for name in ("ShengGmuGpu", "ShengGmuCxMisc"):

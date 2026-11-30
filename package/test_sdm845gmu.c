@@ -90,6 +90,7 @@ enum {
 
 typedef struct {
     uint32_t core[SDM845_GMU_CORE_BYTES / 4], rscc[SDM845_GMU_RSCC_BYTES / 4], pdc[SDM845_GMU_PDC_BYTES / 4];
+    uint32_t pdcseq[SDM845_GMU_PDC_SEQ_BYTES / 4];
     uint64_t now;
     unsigned reads, writes;
     unsigned legacy_ready, modern_ready;   /* which ready value the "CM3 firmware" wrote on release */
@@ -115,7 +116,8 @@ static int fake_read(void *cookie, unsigned window, size_t offset, uint32_t *val
     Fake *f = cookie;
     if (!value || window >= Sdm845GmuWindows || (offset & 3)) return 1;
     const size_t bytes = window == Sdm845GmuCore ? SDM845_GMU_CORE_BYTES
-                        : window == Sdm845GmuRscc ? SDM845_GMU_RSCC_BYTES : SDM845_GMU_PDC_BYTES;
+                        : window == Sdm845GmuRscc ? SDM845_GMU_RSCC_BYTES
+                        : window == Sdm845GmuPdcSeq ? SDM845_GMU_PDC_SEQ_BYTES : SDM845_GMU_PDC_BYTES;
     if (offset + 4 > bytes) return 1;
     const uint32_t dword = (uint32_t)(offset / 4);
     uint32_t word;
@@ -129,6 +131,9 @@ static int fake_read(void *cookie, unsigned window, size_t offset, uint32_t *val
         /* The RSC raises done when it takes the stop request, exactly what a6xx_rpmh_stop polls for. */
         if (dword == RSCC_RSC_STATUS0_DRV0 && (f->core[GMU_RSCC_CONTROL_REQ] & 1)) word |= 1u << 16;
         if (dword == RSCC_SEQ_BUSY_DRV0 && f->seq_busy) word = 1;
+        break;
+    case Sdm845GmuPdcSeq:
+        word = f->pdcseq[dword];
         break;
     default:
         word = f->pdc[dword];
@@ -145,12 +150,15 @@ static int fake_write(void *cookie, unsigned window, size_t offset, uint32_t val
     Fake *f = cookie;
     if (window >= Sdm845GmuWindows || (offset & 3)) return 1;
     const size_t bytes = window == Sdm845GmuCore ? SDM845_GMU_CORE_BYTES
-                        : window == Sdm845GmuRscc ? SDM845_GMU_RSCC_BYTES : SDM845_GMU_PDC_BYTES;
+                        : window == Sdm845GmuRscc ? SDM845_GMU_RSCC_BYTES
+                        : window == Sdm845GmuPdcSeq ? SDM845_GMU_PDC_SEQ_BYTES : SDM845_GMU_PDC_BYTES;
     if (offset + 4 > bytes) return 1;
     if (f->write_budget && f->writes >= f->write_budget) return 1;
     const uint32_t dword = (uint32_t)(offset / 4);
     if (window != Sdm845GmuCore) {
-        (window == Sdm845GmuRscc ? f->rscc : f->pdc)[dword] = value;
+        if (window == Sdm845GmuRscc) f->rscc[dword] = value;
+        else if (window == Sdm845GmuPdcSeq) f->pdcseq[dword] = value;
+        else f->pdc[dword] = value;
         ++f->writes;
         return 0;
     }
@@ -287,6 +295,7 @@ static Sdm845GmuDevice new_device(void)
     device.io.bytes[Sdm845GmuCore] = SDM845_GMU_CORE_BYTES;
     device.io.bytes[Sdm845GmuRscc] = SDM845_GMU_RSCC_BYTES;
     device.io.bytes[Sdm845GmuPdc] = SDM845_GMU_PDC_BYTES;
+    device.io.bytes[Sdm845GmuPdcSeq] = SDM845_GMU_PDC_SEQ_BYTES;
     device.io.read32 = fake_read;
     device.io.write32 = fake_write;
     device.io.barrier = fake_barrier;
@@ -393,12 +402,14 @@ static void expect_success(void)
     assert(fake.rscc[RSCC_SEQ_MEM_0_DRV0 + 2] == 0xa2e081e1u && fake.rscc[RSCC_SEQ_MEM_0_DRV0 + 3] == 0xe9a982e2u);
     assert(fake.rscc[RSCC_SEQ_MEM_0_DRV0 + 4] == 0x0020e8a8u);
     assert(fake.pdc[PDC_GPU_ENABLE_PDC] == 0x80000001u && fake.pdc[PDC_GPU_SEQ_START_ADDR] == 0u);
-    /* The PDC block itself. a6xx_gmu_rpmh_init only skips it for a650/a660, whose PDC lives in
-     * the AOP; an a630 owns its own, so the sequencer microcode and both TCS banks are written
-     * here, with the a630 branch's 0x30080 address offset and 0x3 for TCS3's second command. */
-    assert(fake.pdc[PDC_GPU_SEQ_MEM_0] == 0xfebea1e1u && fake.pdc[PDC_GPU_SEQ_MEM_0 + 1] == 0xa5a4a3a2u);
-    assert(fake.pdc[PDC_GPU_SEQ_MEM_0 + 2] == 0x8382a6e0u && fake.pdc[PDC_GPU_SEQ_MEM_0 + 3] == 0xbce3e284u);
-    assert(fake.pdc[PDC_GPU_SEQ_MEM_0 + 4] == 0x002081fcu);
+    /* The sequencer block. a6xx_gmu_rpmh_init only skips it for a650/a660, whose PDC lives in
+     * the AOP; an a630 owns its own, and it is a block of its own at its own address: Linux
+     * writes this microcode through `seqptr` (the `gmu_pdc_seq` resource) and the TCS banks
+     * below through `pdcptr`, so a port that sends both to one window writes the microcode
+     * into the TCS registers. */
+    assert(fake.pdcseq[PDC_GPU_SEQ_MEM_0] == 0xfebea1e1u && fake.pdcseq[PDC_GPU_SEQ_MEM_0 + 1] == 0xa5a4a3a2u);
+    assert(fake.pdcseq[PDC_GPU_SEQ_MEM_0 + 2] == 0x8382a6e0u && fake.pdcseq[PDC_GPU_SEQ_MEM_0 + 3] == 0xbce3e284u);
+    assert(fake.pdcseq[PDC_GPU_SEQ_MEM_0 + 4] == 0x002081fcu);
     assert(fake.pdc[PDC_GPU_TCS1_CMD_ENABLE_BANK] == 7u && fake.pdc[PDC_GPU_TCS1_CMD_WAIT_FOR_CMPL_BANK] == 0u);
     assert(fake.pdc[PDC_GPU_TCS1_CONTROL] == 0u);
     assert(fake.pdc[PDC_GPU_TCS1_CMD0_MSGID] == 0x10108u && fake.pdc[PDC_GPU_TCS1_CMD0_ADDR] == 0x30010u);

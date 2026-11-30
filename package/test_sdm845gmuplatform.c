@@ -20,6 +20,7 @@ static void check(int condition, const char *what)
 static _Alignas(4) unsigned char g_core[SDM845_GMU_CORE_BYTES];
 static _Alignas(4) unsigned char g_rscc[SDM845_GMU_RSCC_BYTES];
 static _Alignas(4) unsigned char g_pdc[SDM845_GMU_PDC_BYTES];
+static _Alignas(4) unsigned char g_pdcseq[SDM845_GMU_PDC_SEQ_BYTES];
 static _Alignas(4) unsigned char g_short[SDM845_GMU_PDC_BYTES - 4];
 
 static int g_now_calls, g_wait_calls;
@@ -48,6 +49,7 @@ static void fixture(Sdm845GmuPlatform *platform)
     platform->windows[Sdm845GmuCore] = (Sdm845GmuWindow){g_core, sizeof(g_core)};
     platform->windows[Sdm845GmuRscc] = (Sdm845GmuWindow){g_rscc, sizeof(g_rscc)};
     platform->windows[Sdm845GmuPdc] = (Sdm845GmuWindow){g_pdc, sizeof(g_pdc)};
+    platform->windows[Sdm845GmuPdcSeq] = (Sdm845GmuWindow){g_pdcseq, sizeof(g_pdcseq)};
 }
 
 static void expect_bind(void)
@@ -55,12 +57,13 @@ static void expect_bind(void)
     Sdm845GmuPlatform platform;
     Sdm845GmuIo io;
     fixture(&platform);
-    check(Sdm845GmuPlatformBind(&platform, &io) == Sdm845GmuPlatformSuccess, "bind accepts the three windows");
+    check(Sdm845GmuPlatformBind(&platform, &io) == Sdm845GmuPlatformSuccess, "bind accepts the four windows");
     check(io.cookie == &platform, "cookie is the platform");
     check(io.read32 && io.write32 && io.barrier, "callbacks are set");
     check(io.bytes[Sdm845GmuCore] == SDM845_GMU_CORE_BYTES, "core bytes");
     check(io.bytes[Sdm845GmuRscc] == SDM845_GMU_RSCC_BYTES, "rscc bytes");
     check(io.bytes[Sdm845GmuPdc] == SDM845_GMU_PDC_BYTES, "pdc bytes");
+    check(io.bytes[Sdm845GmuPdcSeq] == SDM845_GMU_PDC_SEQ_BYTES, "pdcseq bytes");
 
     check(io.write32(io.cookie, Sdm845GmuCore, 0x2fffc, 0xdeadbeef) == 0, "write core last word");
     uint32_t value = 0;

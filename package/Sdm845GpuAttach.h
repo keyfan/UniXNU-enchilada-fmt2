@@ -49,7 +49,8 @@ extern "C" {
  * keeps the two in one namespace. */
 enum {
     Sdm845GpuAttachGmuCore = 0, /* the GMU's own 0x30000-byte window, RSCC included at +0x23000 */
-    Sdm845GpuAttachPdc,         /* the PDC block the GMU's RPMh start writes */
+    Sdm845GpuAttachPdc,         /* the PDC block the GMU's RPMh start writes its TCS banks through */
+    Sdm845GpuAttachPdcSeq,      /* the PDC sequencer block the same start writes its microcode through */
     Sdm845GpuAttachGpu,         /* the KGSL/GPU window the cold start's registers live in */
     Sdm845GpuAttachGcc,         /* the six GPU branch votes */
     Sdm845GpuAttachGpucc,       /* CX power, the FABIA PLL and the GMU clock branch */
@@ -60,15 +61,17 @@ enum {
 /* What the window has to be at least; a smaller one is refused before any register is touched. */
 #define SDM845_GPU_ATTACH_MIN_CORE 0x30000u
 #define SDM845_GPU_ATTACH_MIN_PDC 0x10000u
+#define SDM845_GPU_ATTACH_MIN_PDC_SEQ 0x10000u
 #define SDM845_GPU_ATTACH_MIN_GPU 0x40000u
 #define SDM845_GPU_ATTACH_MIN_GCC 0x1f0000u
 #define SDM845_GPU_ATTACH_MIN_GPUCC 0x9000u
 #define SDM845_GPU_ATTACH_MIN_SMMU 0x10000u
 /* RSCC inside the core window, and what the cold start reads from it: the RSC status at +0x004, the
- * sequence busy flag at +0x101 and the sequence memory at +0x180..0x184, so a 0x200-byte block is the need
- * and the derived slice (the core window from +0x23000 to its end, 0xd000 bytes) has to cover it. */
+ * sequence busy flag at +0x101 and the sequence memory at +0x180..0x184 -- dword 0x184 is byte 0x610,
+ * so a 0x200-byte block is NOT the need and this header said it was. The derived slice (the core window
+ * from +0x23000 to its end, 0xd000 bytes here) is what actually covers it. */
 #define SDM845_GPU_ATTACH_RSCC_OFFSET 0x23000u
-#define SDM845_GPU_ATTACH_RSCC_BYTES 0x200u
+#define SDM845_GPU_ATTACH_RSCC_BYTES 0x1000u   /* the sequence memory reaches byte 0x610 */
 /* The cold start's poll budget, which Sdm845Gmu.h owns and derives from its own loop:
  * this header used to carry 512u under the claim that it was "a6xx_gmu_start's own budget
  * at this clock", but a6xx_gmu_start() polls with gmu_poll_timeout(.., 100, 10000) and

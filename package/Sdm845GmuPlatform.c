@@ -2,7 +2,7 @@
 #include "Sdm845GmuPlatform.h"
 
 static const size_t pinned_window_bytes[Sdm845GmuWindows] = {
-    SDM845_GMU_CORE_BYTES, SDM845_GMU_RSCC_BYTES, SDM845_GMU_PDC_BYTES
+    SDM845_GMU_CORE_BYTES, SDM845_GMU_RSCC_BYTES, SDM845_GMU_PDC_BYTES, SDM845_GMU_PDC_SEQ_BYTES
 };
 
 static void sync_memory(void)

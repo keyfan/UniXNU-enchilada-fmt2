@@ -13,6 +13,7 @@ _Alignas(4096) static unsigned char g_smmu[0x2000];
 _Alignas(4096) static unsigned char g_core[0x30000];
 _Alignas(4096) static unsigned char g_rscc[0x10000];
 _Alignas(4096) static unsigned char g_pdc[0x10000];
+_Alignas(4096) static unsigned char g_pdcseq[0x10000];
 
 static uint64_t g_now;
 static unsigned g_wait_calls;
@@ -42,6 +43,7 @@ static void fixture(Sdm845GpuAddrWindow windows[Sdm845GpuWindowCount])
     memset(g_core, 0, sizeof(g_core));
     memset(g_rscc, 0, sizeof(g_rscc));
     memset(g_pdc, 0, sizeof(g_pdc));
+    memset(g_pdcseq, 0, sizeof(g_pdcseq));
     g_now = 1000;
     g_wait_calls = 0;
     windows[0] = (Sdm845GpuAddrWindow){g_gcc, sizeof(g_gcc)};
@@ -50,6 +52,7 @@ static void fixture(Sdm845GpuAddrWindow windows[Sdm845GpuWindowCount])
     windows[3] = (Sdm845GpuAddrWindow){g_core, sizeof(g_core)};
     windows[4] = (Sdm845GpuAddrWindow){g_rscc, sizeof(g_rscc)};
     windows[5] = (Sdm845GpuAddrWindow){g_pdc, sizeof(g_pdc)};
+    windows[6] = (Sdm845GpuAddrWindow){g_pdcseq, sizeof(g_pdcseq)};
 }
 
 static int expect_bind(void)
@@ -95,6 +98,9 @@ static int expect_bind(void)
     CHECK(set.gmu.read32(set.gmu.cookie, Sdm845GmuWindows, 0, &gmu_value) == 1);
     CHECK(set.gmu.write32(set.gmu.cookie, Sdm845GmuPdc, 0xfffc, 1) == 0);
     CHECK(set.gmu.write32(set.gmu.cookie, Sdm845GmuPdc, 0x10000, 1) == 1);
+    /* The sequencer is its own block, so a write past the PDC's end lands there and not in it. */
+    CHECK(set.gmu.write32(set.gmu.cookie, Sdm845GmuPdcSeq, 0, 0x002081fc) == 0);
+    CHECK(set.gmu.write32(set.gmu.cookie, Sdm845GmuPdcSeq, 0x10000, 1) == 1);
     return 0;
 }
 
@@ -147,7 +153,7 @@ static int expect_refusals(void)
           Sdm845GpuWindowsSuccess);
 
     fixture(good); /* the GMU windows are pinned by the platform binder */
-    good[Sdm845GpuWindowGmuRscc].bytes = 0xfffc;
+    good[Sdm845GpuWindowGmuRscc].bytes = SDM845_GMU_RSCC_BYTES - 4;
     CHECK(Sdm845GpuWindowsBind(good, &g_clock_cookie, fake_now, fake_wait, &set) ==
           Sdm845GpuWindowsGmu);
     fixture(good);

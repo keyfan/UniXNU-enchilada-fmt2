@@ -132,6 +132,7 @@ static struct {
   uint32_t core[SDM845_GMU_CORE_BYTES / 4u];
   uint32_t rscc[SDM845_GMU_RSCC_BYTES / 4u];
   uint32_t pdc[SDM845_GMU_PDC_BYTES / 4u];
+  uint32_t pdcseq[SDM845_GMU_PDC_SEQ_BYTES / 4u];
   uint32_t level[32];
   int rail_on;
   unsigned rail_uv;
@@ -279,6 +280,9 @@ static uint32_t *gmu_cell(unsigned window, size_t off, size_t *limit) {
     case Sdm845GmuPdc:
       *limit = sizeof B.pdc;
       return (off < *limit) ? &B.pdc[off / 4u] : NULL;
+    case Sdm845GmuPdcSeq:
+      *limit = sizeof B.pdcseq;
+      return (off < *limit) ? &B.pdcseq[off / 4u] : NULL;
     default:
       return NULL;
   }
@@ -525,6 +529,7 @@ static Sdm845GmuIo gmu_io(void) {
   io.bytes[Sdm845GmuCore] = sizeof B.core;
   io.bytes[Sdm845GmuRscc] = sizeof B.rscc;
   io.bytes[Sdm845GmuPdc] = sizeof B.pdc;
+  io.bytes[Sdm845GmuPdcSeq] = sizeof B.pdcseq;
   io.read32 = gmu_read;
   io.write32 = gmu_write;
   io.barrier = clock_barrier;

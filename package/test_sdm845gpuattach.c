@@ -52,6 +52,7 @@ static unsigned g_failures;
  * convenient round number, because a window declared larger than its array would let a stage walk past the end. */
 typedef struct { uint32_t before[GUARD_WORDS]; uint32_t window[SDM845_GPU_ATTACH_MIN_CORE / 4u]; uint32_t after[GUARD_WORDS]; } CoreWindow;
 typedef struct { uint32_t before[GUARD_WORDS]; uint32_t window[SDM845_GPU_ATTACH_MIN_PDC / 4u]; uint32_t after[GUARD_WORDS]; } PdcWindow;
+typedef struct { uint32_t before[GUARD_WORDS]; uint32_t window[SDM845_GPU_ATTACH_MIN_PDC_SEQ / 4u]; uint32_t after[GUARD_WORDS]; } PdcSeqWindow;
 typedef struct { uint32_t before[GUARD_WORDS]; uint32_t window[SDM845_GPU_ATTACH_MIN_GPU / 4u]; uint32_t after[GUARD_WORDS]; } GpuWindow;
 typedef struct { uint32_t before[GUARD_WORDS]; uint32_t window[SDM845_GPU_ATTACH_MIN_GCC / 4u]; uint32_t after[GUARD_WORDS]; } GccWindow;
 typedef struct { uint32_t before[GUARD_WORDS]; uint32_t window[SDM845_GPU_ATTACH_MIN_GPUCC / 4u]; uint32_t after[GUARD_WORDS]; } GpuccWindow;
@@ -59,6 +60,7 @@ typedef struct { uint32_t before[GUARD_WORDS]; uint32_t window[SDM845_GPU_ATTACH
 
 static CoreWindow g_core;
 static PdcWindow g_pdc;
+static PdcSeqWindow g_pdcseq;
 static GpuWindow g_gpu;
 static GccWindow g_gcc;
 static GpuccWindow g_gpucc;
@@ -126,6 +128,8 @@ static void reset_windows(void)
 {
     seed(&g_spans[Sdm845GpuAttachGmuCore], g_core.before, g_core.window, g_core.after, sizeof(g_core.window));
     seed(&g_spans[Sdm845GpuAttachPdc], g_pdc.before, g_pdc.window, g_pdc.after, sizeof(g_pdc.window));
+    seed(&g_spans[Sdm845GpuAttachPdcSeq], g_pdcseq.before, g_pdcseq.window, g_pdcseq.after,
+         sizeof(g_pdcseq.window));
     seed(&g_spans[Sdm845GpuAttachGpu], g_gpu.before, g_gpu.window, g_gpu.after, sizeof(g_gpu.window));
     seed(&g_spans[Sdm845GpuAttachGcc], g_gcc.before, g_gcc.window, g_gcc.after, sizeof(g_gcc.window));
     seed(&g_spans[Sdm845GpuAttachGpucc], g_gpucc.before, g_gpucc.window, g_gpucc.after, sizeof(g_gpucc.window));
@@ -183,8 +187,9 @@ static Sdm845GpuAttachRequest make_request(void)
 static void expect_refusals(void)
 {
     static const size_t minima[Sdm845GpuAttachWindowCount] = {
-        SDM845_GPU_ATTACH_MIN_CORE, SDM845_GPU_ATTACH_MIN_PDC, SDM845_GPU_ATTACH_MIN_GPU,
-        SDM845_GPU_ATTACH_MIN_GCC, SDM845_GPU_ATTACH_MIN_GPUCC, SDM845_GPU_ATTACH_MIN_SMMU,
+        SDM845_GPU_ATTACH_MIN_CORE, SDM845_GPU_ATTACH_MIN_PDC, SDM845_GPU_ATTACH_MIN_PDC_SEQ,
+        SDM845_GPU_ATTACH_MIN_GPU, SDM845_GPU_ATTACH_MIN_GCC, SDM845_GPU_ATTACH_MIN_GPUCC,
+        SDM845_GPU_ATTACH_MIN_SMMU,
     };
     Sdm845GpuAttachRequest request;
     Sdm845GpuAttachResult result;
@@ -324,6 +329,7 @@ static void expect_defaults(void)
     /* Every later window is untouched, which is the bring-up contract: stop at the first failure. */
     CHECK(untouched(Sdm845GpuAttachGpucc));
     CHECK(untouched(Sdm845GpuAttachPdc));
+    CHECK(untouched(Sdm845GpuAttachPdcSeq));
     CHECK(untouched(Sdm845GpuAttachGpu));
     CHECK(untouched(Sdm845GpuAttachSmmu));
     CHECK(untouched(Sdm845GpuAttachGmuCore));

@@ -193,7 +193,7 @@ static int smmu_write(void *cookie, size_t offset, uint32_t value)
 /* ---- GMU core, RSCC and PDC: the model test_sdm845gmu.c uses --------------------------- */
 typedef struct {
     uint32_t core[SDM845_GMU_CORE_BYTES / 4], rscc[SDM845_GMU_RSCC_BYTES / 4],
-        pdc[SDM845_GMU_PDC_BYTES / 4];
+        pdc[SDM845_GMU_PDC_BYTES / 4], pdcseq[SDM845_GMU_PDC_SEQ_BYTES / 4];
     unsigned reads, writes;
     unsigned dcvs_request_seen, dcvs_clear_seen;
 } GmuFake;
@@ -205,7 +205,8 @@ static int gmu_read(void *cookie, unsigned window, size_t offset, uint32_t *valu
     GmuFake *f = cookie;
     if (!value || window >= Sdm845GmuWindows || (offset & 3)) return 1;
     const size_t bytes = window == Sdm845GmuCore ? SDM845_GMU_CORE_BYTES
-                        : window == Sdm845GmuRscc ? SDM845_GMU_RSCC_BYTES : SDM845_GMU_PDC_BYTES;
+                        : window == Sdm845GmuRscc ? SDM845_GMU_RSCC_BYTES
+                        : window == Sdm845GmuPdcSeq ? SDM845_GMU_PDC_SEQ_BYTES : SDM845_GMU_PDC_BYTES;
     if (offset + 4 > bytes) return 1;
     const uint32_t dword = (uint32_t)(offset / 4);
     ++f->reads;
@@ -218,6 +219,9 @@ static int gmu_read(void *cookie, unsigned window, size_t offset, uint32_t *valu
         if (dword == RSCC_RSC_STATUS0_DRV0 && (f->core[GMU_RSCC_CONTROL_REQ] & 1))
             *value |= 1u << 16;
         return 0;
+    case Sdm845GmuPdcSeq:
+        *value = f->pdcseq[dword];
+        return 0;
     default:
         *value = f->pdc[dword];
         return 0;
@@ -229,12 +233,15 @@ static int gmu_write(void *cookie, unsigned window, size_t offset, uint32_t valu
     GmuFake *f = cookie;
     if (window >= Sdm845GmuWindows || (offset & 3)) return 1;
     const size_t bytes = window == Sdm845GmuCore ? SDM845_GMU_CORE_BYTES
-                        : window == Sdm845GmuRscc ? SDM845_GMU_RSCC_BYTES : SDM845_GMU_PDC_BYTES;
+                        : window == Sdm845GmuRscc ? SDM845_GMU_RSCC_BYTES
+                        : window == Sdm845GmuPdcSeq ? SDM845_GMU_PDC_SEQ_BYTES : SDM845_GMU_PDC_BYTES;
     if (offset + 4 > bytes) return 1;
     const uint32_t dword = (uint32_t)(offset / 4);
     ++f->writes;
     if (window != Sdm845GmuCore) {
-        (window == Sdm845GmuRscc ? f->rscc : f->pdc)[dword] = value;
+        if (window == Sdm845GmuRscc) f->rscc[dword] = value;
+        else if (window == Sdm845GmuPdcSeq) f->pdcseq[dword] = value;
+        else f->pdc[dword] = value;
         return 0;
     }
     if (dword == GMU_CM3_SYSRESET) {
@@ -368,6 +375,7 @@ static Sdm845GmuDevice gmu_device(void)
     device.io.bytes[Sdm845GmuCore] = SDM845_GMU_CORE_BYTES;
     device.io.bytes[Sdm845GmuRscc] = SDM845_GMU_RSCC_BYTES;
     device.io.bytes[Sdm845GmuPdc] = SDM845_GMU_PDC_BYTES;
+    device.io.bytes[Sdm845GmuPdcSeq] = SDM845_GMU_PDC_SEQ_BYTES;
     device.io.read32 = gmu_read;
     device.io.write32 = gmu_write;
     device.io.barrier = board_barrier;

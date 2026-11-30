@@ -272,10 +272,25 @@ bool NativeAdrenoGpuService::start(IOService *provider)
         const unsigned published=node?static_cast<unsigned>(node->windowCount()):0;
         IOLog("NativeAdreno: GMU node present with %u windows\n",published);
         if(node && published>=3) {
+            /* The node's reg entries are `gmu`, `gmu_pdc` and `gmu_pdc_seq` (dts/sdm845.dtsi,
+             * reg-names), i.e. the core window, the PDC block and the PDC sequencer block. The
+             * RSC is NOT a fourth entry: it is the tail of the core window from +0x23000, which
+             * is how a6xx_gmu.c derives it when the tree has no `rscc` resource (a6xx_gmu.c:1668).
+             * Copying index 0/1/2 into Core/Rscc/Pdc put the PDC block in the RSCC slot and the
+             * sequencer in the PDC slot, so every RSC write landed in the wrong block. */
             NativeAdrenoGmuWindow gmu_windows[ShengGmuWindows]{};
-            for(unsigned index=0;index<3;++index) {
-                gmu_windows[index].base=node->windowAddress(index);
-                gmu_windows[index].bytes=static_cast<size_t>(node->windowBytes(index));
+            gmu_windows[ShengGmuCore].base=node->windowAddress(0);
+            gmu_windows[ShengGmuCore].bytes=static_cast<size_t>(node->windowBytes(0));
+            gmu_windows[ShengGmuPdc].base=node->windowAddress(1);
+            gmu_windows[ShengGmuPdc].bytes=static_cast<size_t>(node->windowBytes(1));
+            gmu_windows[ShengGmuPdcSeq].base=node->windowAddress(2);
+            gmu_windows[ShengGmuPdcSeq].bytes=static_cast<size_t>(node->windowBytes(2));
+            if(gmu_windows[ShengGmuCore].bytes>SDM845_GPU_ATTACH_RSCC_OFFSET) {
+                gmu_windows[ShengGmuRscc].base=
+                    reinterpret_cast<volatile uint8_t *>(gmu_windows[ShengGmuCore].base)+
+                    SDM845_GPU_ATTACH_RSCC_OFFSET;
+                gmu_windows[ShengGmuRscc].bytes=
+                    gmu_windows[ShengGmuCore].bytes-SDM845_GPU_ATTACH_RSCC_OFFSET;
             }
             gmu_windows[ShengGmuGpu].base=
                 reinterpret_cast<volatile uint8_t *>(maps_[0]->getVirtualAddress());

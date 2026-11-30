@@ -34,10 +34,11 @@ static int clock_wait_us(const struct ClockCookie *clock, unsigned microseconds)
     return clock->wait_us(clock->cookie, microseconds);
 }
 
-/* One cookie per adapter. The GMU adapter has three windows (core, RSCC and PDC) in one cookie because its
- * read32/write32 take the window index; the other three carry the single window in span[0]. */
+/* One cookie per adapter. The GMU adapter has four windows (core, the derived RSCC slice, PDC and the
+ * PDC sequencer) in one cookie because its read32/write32 take the window index; the other three carry
+ * the single window in span[0]. */
 typedef struct {
-    Sdm845GpuAttachSpan span[4];
+    Sdm845GpuAttachSpan span[Sdm845GmuWindows];
     unsigned count;
     Sdm845GpuAttachIo *io;
     const struct ClockCookie *clock;
@@ -150,8 +151,9 @@ static Sdm845GpuAttachStatus finish(Sdm845GpuAttachResult *result, Sdm845GpuAtta
 Sdm845GpuAttachStatus Sdm845GpuAttach(const Sdm845GpuAttachRequest *request, Sdm845GpuAttachResult *result)
 {
     static const size_t kMinima[Sdm845GpuAttachWindowCount] = {
-        SDM845_GPU_ATTACH_MIN_CORE, SDM845_GPU_ATTACH_MIN_PDC, SDM845_GPU_ATTACH_MIN_GPU,
-        SDM845_GPU_ATTACH_MIN_GCC, SDM845_GPU_ATTACH_MIN_GPUCC, SDM845_GPU_ATTACH_MIN_SMMU,
+        SDM845_GPU_ATTACH_MIN_CORE, SDM845_GPU_ATTACH_MIN_PDC, SDM845_GPU_ATTACH_MIN_PDC_SEQ,
+        SDM845_GPU_ATTACH_MIN_GPU, SDM845_GPU_ATTACH_MIN_GCC, SDM845_GPU_ATTACH_MIN_GPUCC,
+        SDM845_GPU_ATTACH_MIN_SMMU,
     };
     SpanCookie gcc_cookie, gpucc_cookie, smmu_cookie, gmu_cookie;
     struct ClockCookie clock_cookie;
@@ -262,10 +264,11 @@ Sdm845GpuAttachStatus Sdm845GpuAttach(const Sdm845GpuAttachRequest *request, Sdm
     smmu_cookie.count = 1;
     smmu_cookie.io = &result->io;
     smmu_cookie.clock = &clock_cookie;
-    gmu_cookie.span[0] = request->windows[Sdm845GpuAttachGmuCore];
-    gmu_cookie.span[1] = rscc;
-    gmu_cookie.span[2] = request->windows[Sdm845GpuAttachPdc];
-    gmu_cookie.count = 3;
+    gmu_cookie.span[Sdm845GmuCore] = request->windows[Sdm845GpuAttachGmuCore];
+    gmu_cookie.span[Sdm845GmuRscc] = rscc;
+    gmu_cookie.span[Sdm845GmuPdc] = request->windows[Sdm845GpuAttachPdc];
+    gmu_cookie.span[Sdm845GmuPdcSeq] = request->windows[Sdm845GpuAttachPdcSeq];
+    gmu_cookie.count = Sdm845GmuWindows;
     gmu_cookie.io = &result->io;
     gmu_cookie.clock = &clock_cookie;
 
@@ -288,6 +291,7 @@ Sdm845GpuAttachStatus Sdm845GpuAttach(const Sdm845GpuAttachRequest *request, Sdm
     gmu_io.bytes[Sdm845GmuCore] = request->windows[Sdm845GpuAttachGmuCore].bytes;
     gmu_io.bytes[Sdm845GmuRscc] = rscc.bytes;
     gmu_io.bytes[Sdm845GmuPdc] = request->windows[Sdm845GpuAttachPdc].bytes;
+    gmu_io.bytes[Sdm845GmuPdcSeq] = request->windows[Sdm845GpuAttachPdcSeq].bytes;
     gmu_io.read32 = gmu_read32;
     gmu_io.write32 = gmu_write32;
     gmu_io.barrier = span_barrier;

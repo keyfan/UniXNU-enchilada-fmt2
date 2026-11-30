@@ -32,11 +32,13 @@ typedef enum {
     Sdm845GmuPlatformSuccess, Sdm845GmuPlatformArgument, Sdm845GmuPlatformIoError
 } Sdm845GmuPlatformStatus;
 
-/* Validates the three windows and writes the io callbacks into out. Each window
- * must be non-null, 4-byte aligned, at least the pinned size (0x30000/0x10000/
- * 0x10000), a multiple of 4 and small enough that a byte offset still fits in
- * the size_t the callbacks take. Bare 32-bit accesses use volatile loads, then
- * a barrier, because the GMU reads the same words in the other direction. */
+/* Validates the four windows and writes the io callbacks into out. Each window
+ * must be non-null, 4-byte aligned, at least the pinned size (0x30000 for the
+ * core, 0xd000 for the RSCC tail inside it, 0x10000 for the PDC and 0x10000 for
+ * the PDC sequencer), a multiple of 4 and small enough that a byte offset still
+ * fits in the size_t the callbacks take. Bare 32-bit accesses use volatile
+ * loads, then a barrier, because the GMU reads the same words in the other
+ * direction. */
 Sdm845GmuPlatformStatus Sdm845GmuPlatformBind(Sdm845GmuPlatform *, Sdm845GmuIo *);
 
 /* Wraps the caller's clock into Sdm845GmuServices; both callbacks are required

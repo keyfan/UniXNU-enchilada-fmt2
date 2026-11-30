@@ -175,7 +175,9 @@ static Sdm845GmuStatus sptprac_enable(Sdm845GmuDevice *d, Sdm845GmuResult *r)
 
 static Sdm845GmuStatus validate(Sdm845GmuDevice *d, const Sdm845GmuConfig *c)
 {
-    static const size_t windows[Sdm845GmuWindows] = {SDM845_GMU_CORE_BYTES, SDM845_GMU_RSCC_BYTES, SDM845_GMU_PDC_BYTES};
+    static const size_t windows[Sdm845GmuWindows] = {
+        SDM845_GMU_CORE_BYTES, SDM845_GMU_RSCC_BYTES, SDM845_GMU_PDC_BYTES, SDM845_GMU_PDC_SEQ_BYTES
+    };
     if (!d || !c || !d->io.read32 || !d->io.write32 || !d->io.barrier || !d->services.now_us || !d->services.wait_us ||
         c->chip_id != SDM845_GMU_CHIP_ID || !c->firmware || c->firmware_bytes < 16 || c->firmware_bytes > 0x100000 ||
         !extent((uintptr_t)c->firmware, c->firmware_bytes) || !c->poll_budget || c->poll_budget > 1024)
@@ -277,9 +279,13 @@ Sdm845GmuStatus Sdm845GmuLoadAndStartHfi(Sdm845GmuDevice *d, const Sdm845GmuConf
          * TCS banks here. The a630 branch of that code also picks pdc_address_offset 0x30080
          * (a618/a640 use 0x30090, a619 0x300a0) and 0x3 for TCS3's second command, which is
          * what makes this a per-chip table rather than a constant. */
-        {Sdm845GmuPdc, PDC_GPU_SEQ_MEM_0, 0xfebea1e1u}, {Sdm845GmuPdc, PDC_GPU_SEQ_MEM_0 + 1, 0xa5a4a3a2u},
-        {Sdm845GmuPdc, PDC_GPU_SEQ_MEM_0 + 2, 0x8382a6e0u}, {Sdm845GmuPdc, PDC_GPU_SEQ_MEM_0 + 3, 0xbce3e284u},
-        {Sdm845GmuPdc, PDC_GPU_SEQ_MEM_0 + 4, 0x002081fcu},
+        /* The sequencer microcode is a block of its own. a6xx_gmu_rpmh_init writes it through
+         * `seqptr` (the `gmu_pdc_seq` resource) and the TCS banks below through `pdcptr`, because
+         * they are two different register blocks at two different addresses; writing both through
+         * one window puts the microcode where the TCS commands live. */
+        {Sdm845GmuPdcSeq, PDC_GPU_SEQ_MEM_0, 0xfebea1e1u}, {Sdm845GmuPdcSeq, PDC_GPU_SEQ_MEM_0 + 1, 0xa5a4a3a2u},
+        {Sdm845GmuPdcSeq, PDC_GPU_SEQ_MEM_0 + 2, 0x8382a6e0u}, {Sdm845GmuPdcSeq, PDC_GPU_SEQ_MEM_0 + 3, 0xbce3e284u},
+        {Sdm845GmuPdcSeq, PDC_GPU_SEQ_MEM_0 + 4, 0x002081fcu},
         /* TCS1: the power-up sequence. Enable the bank, wait for no command, load three
          * commands: MSGID 0x10108 (the PDC's own message id) to 0x30010, to 0x30000 and to
          * the address offset. */

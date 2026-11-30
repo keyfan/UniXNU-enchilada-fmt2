@@ -101,6 +101,8 @@ Sdm845GpuWindowsStatus Sdm845GpuWindowsBind(const Sdm845GpuAddrWindow windows[Sd
                                            int (*wait_us)(void *, unsigned),
                                            Sdm845GpuWindowSet *set)
 {
+    /* The three clock/SMMU windows are checked here against their pinned minima; the four GMU
+     * windows are checked by Sdm845GmuPlatformBind below, which pins 0x30000/0xd000/0x10000/0x10000. */
     static const size_t minimum[3] = {
         SDM845_GPU_GCC_MIN_BYTES, SDM845_GPU_GPUCC_MIN_BYTES, SDM845_GPU_SMMU_MIN_BYTES
     };

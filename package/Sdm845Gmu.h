@@ -26,10 +26,17 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-enum {Sdm845GmuCore, Sdm845GmuRscc, Sdm845GmuPdc, Sdm845GmuWindows};
+/* Four register blocks, because the a630's GMU node declares three reg entries and the RSC lives
+ * inside the first: `gmu` at 0x0506a000 for 0x30000 bytes, `gmu_pdc` at 0x0b280000 for 0x10000 and
+ * `gmu_pdc_seq` at 0x0b480000 for 0x10000 (dts/sdm845.dtsi, upstream's cells). The RSCC is the tail
+ * of the core window from +0x23000, which is how a6xx_gmu.c derives it when the tree has no separate
+ * `rscc` resource (a6xx_gmu.c:1668-1674) -- this tree has none, so 0xd000 is the slice's real size and
+ * 0x10000 was a number no window here can satisfy. */
+enum {Sdm845GmuCore, Sdm845GmuRscc, Sdm845GmuPdc, Sdm845GmuPdcSeq, Sdm845GmuWindows};
 #define SDM845_GMU_CORE_BYTES 0x30000u
-#define SDM845_GMU_RSCC_BYTES 0x10000u
+#define SDM845_GMU_RSCC_BYTES 0xd000u   /* the core window from +0x23000 to its end */
 #define SDM845_GMU_PDC_BYTES 0x10000u
+#define SDM845_GMU_PDC_SEQ_BYTES 0x10000u
 /* The cold start's poll budget: how many times one register is read before it counts as
  * not ready.  Sdm845Gmu's poll() reads once per 100 us and returns Timeout when
  * `now - start >= 10000`, so 10000/100 + 1 = 101 reads are reachable and any larger

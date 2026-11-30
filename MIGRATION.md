@@ -4148,6 +4148,72 @@ message printed a four-digit spelling for a five-digit offset, and the GMEM rule
 `gmem_end` and `0x00100000u`, including a hard-coded `UINT64_C(0x001fffff)`. The rule now matches the
 computation itself.
 
+## The GMU's registers are four blocks, not three
+
+An a630's GMU node declares three `reg` entries, and they are not the three blocks
+this board used to name:
+
+    gmu: gmu@506a000 {
+        reg = <0x0 0x0506a000 0x0 0x30000>,
+              <0x0 0x0b280000 0x0 0x10000>,
+              <0x0 0x0b480000 0x0 0x10000>;
+        reg-names = "gmu", "gmu_pdc", "gmu_pdc_seq";
+
+`a6xx_gmu_rpmh_init()` writes through two different pointers: `pdcptr` is the
+`gmu_pdc` resource and `seqptr` is `gmu_pdc_seq`, and the five sequencer
+microcode words go through **`seqptr`** while the TCS1 and TCS3 handshakes and
+`PDC_GPU_ENABLE_PDC` go through **`pdcptr`**. The RSC registers are not a node at
+all — `gmu->rscc` is a separate resource when the tree has one and `gmu->mmio +
+0x23000` when it does not, which is this tree's case, so the RSC block is the
+core window's tail and is `0xd000` bytes long, not the `0x10000` the board
+header used to claim.
+
+That is four blocks: core, RSC tail, PDC, PDC sequencer. The board had three
+slots, so the sequencer microcode was written into the PDC window — the TCS
+register space — and the cold start would have polled a status bit that no write
+in this port had set. Nothing caught it, because the PDC window's own `0x10000`
+happened to satisfy the RSC window's `0x10000` pin by accident.
+
+The driver made it worse in a way the board could not see: `NativeAdrenoService`
+filled `gmu_windows[0..2]` from `windowAddress(0..2)` in order, so the board's
+"RSCC" slot received the **PDC block** and its "PDC" slot the **sequencer
+block**, and the real RSC tail was never bound at all. Every RSC write in the
+cold start would have landed in PDC space.
+
+The fix is a fourth window at each layer: `Sdm845GmuPdcSeq` in the board enum
+with `SDM845_GMU_PDC_SEQ_BYTES`, `ShengGmuPdcSeq` in the shim (appended, so the
+kit's own five indices keep their meaning) with `SHENG_GMU_WINDOWS_MAPPED` raised
+to 4, `Sdm845GpuAttachPdcSeq` and `SDM845_GPU_ATTACH_MIN_PDC_SEQ` in the attach
+header, and a driver that binds each block **by name** — core from entry 0, PDC
+from entry 1, sequencer from entry 2, and the RSC slice derived from the core
+window with `SDM845_GPU_ATTACH_RSCC_OFFSET` instead of aliased from the PDC
+entry.
+
+Two numbers moved with it. `SDM845_GMU_RSCC_BYTES` became `0xd000` — the size
+the tree can actually deliver — and the attach header's `0x200` claim became
+`0x1000`: the highest RSC dword this module writes is `RSCC_SEQ_MEM_0_DRV0 + 4`
+= dword `0x184` = byte `0x610`, so a 0x200-byte block was never enough either.
+
+`scripts/check-gmu-pdc-writes.py` now reads both patterns, sorts them by file
+position, and fails when the first five entries are not the sequencer block or
+any later one is not the PDC block. `scripts/check-gpu-windows.py` pins the GMU
+node's three entries, the derived RSC slice, a floor for each PDC minimum
+derived from the words written through it (20 bytes for the microcode, dword
+`0x15e3` for the TCS data), and the driver's four named bindings — including a
+rule that fails if the index loop comes back. Ten mutations in
+`work/tmp/gmu_window_negatives.py` cover it: the microcode back in the PDC
+block, a TCS bank in the sequencer block, the RSC slice aliased from the PDC
+entry, the RSC slice keeping the core window's size, the sequencer entry bound
+as the PDC block, the PDC block bound from the sequencer entry, the index loop
+restored, the RSC claim back to `0x10000`, and the sequencer minimum shrunk
+below the microcode it carries.
+
+Two host tests failed when the change landed, and both failures were the
+model's, not the tests': `test_sdm845gmu` asserted the microcode in
+`fake.pdc`, and `test_sdm845gpuwindows` used a literal `0xfffc` as its
+"too short" window — which is *longer* than the new `0xd000` pin, so the
+binder accepted it.
+
 ## The CP can write any register, and by default it may
 
 `hw_init()`'s last act is `a6xx_set_cp_protect(gpu)` (`a6xx_gpu.c:1366`). Without it the command processor is

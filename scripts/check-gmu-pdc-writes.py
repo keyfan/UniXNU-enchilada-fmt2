@@ -57,6 +57,10 @@ UPSTREAM_A630 = [
 ]
 
 ENTRY = re.compile(r"\{Sdm845GmuPdc,\s*([A-Z0-9_]+)(?:\s*\+\s*(\d+))?,\s*(0x[0-9a-fA-F]+|\d+)u?\}")
+# The sequencer microcode is a block of its own: Linux writes it through `seqptr` and the TCS banks
+# through `pdcptr`, so the five microcode words must name Sdm845GmuPdcSeq and the rest Sdm845GmuPdc.
+SEQ_ENTRY = re.compile(r"\{Sdm845GmuPdcSeq,\s*([A-Z0-9_]+)(?:\s*\+\s*(\d+))?,\s*(0x[0-9a-fA-F]+|\d+)u?\}")
+SEQ_WORDS = 5
 # Not line-anchored: the module's enum packs several constants on one line.
 CONSTANT = re.compile(r"([A-Z][A-Z0-9_]*)\s*=\s*(0x[0-9a-fA-F]+|\d+)\s*,")
 RSC_ENTRY = re.compile(r"\{Sdm845GmuRscc,")
@@ -90,21 +94,40 @@ def main(argv=None):
     text = pathlib.Path(args.module).read_text(encoding="utf-8")
     known = constants(text)
 
+    # Both blocks, in the order the module writes them: the sequencer microcode through
+    # `seqptr` and the TCS banks through `pdcptr` are two different register blocks, and
+    # the file order is what says which write happens first.
+    hits = [(match.start(), "pdc", match) for match in ENTRY.finditer(text)]
+    hits += [(match.start(), "seq", match) for match in SEQ_ENTRY.finditer(text)]
+    hits.sort(key=lambda hit: hit[0])
+
     resolved = []
-    for index, match in enumerate(ENTRY.finditer(text)):
+    for index, (_, block, match) in enumerate(hits):
         name, delta, value = match.group(1), match.group(2), match.group(3)
         if name not in known:
             fail(f"entry {index}: {name} is not a constant in the module")
             continue
         dword = known[name] + (int(delta) if delta else 0)
-        resolved.append((dword, int(value, 0)))
+        resolved.append((dword, int(value, 0), block))
 
     if len(resolved) != len(UPSTREAM_A630):
         fail(f"the module writes {len(resolved)} PDC words, Linux v6.6 writes "
              f"{len(UPSTREAM_A630)} for an a630")
 
+    # The split is the point: the first SEQ_WORDS entries are the sequencer block and
+    # every one after them is the PDC block. A module that sends all of them to one
+    # window writes the microcode into the TCS registers, which is what this caught.
+    for index, (dword, value, block) in enumerate(resolved):
+        want = "seq" if index < SEQ_WORDS else "pdc"
+        if block != want:
+            fail(f"PDC write {index} (dword 0x{dword:04x}) names Sdm845Gmu"
+                 f"{'PdcSeq' if block == 'seq' else 'Pdc'}, and "
+                 f"{'the sequencer microcode' if want == 'seq' else 'the TCS banks'} "
+                 f"belong in Sdm845Gmu{'PdcSeq' if want == 'seq' else 'Pdc'}")
+            break
+
     for index, (got, want) in enumerate(zip(resolved, UPSTREAM_A630)):
-        if got != want:
+        if got[:2] != want:
             fail(f"PDC write {index}: module sends dword 0x{got[0]:04x} = 0x{got[1]:08x}, upstream "
                  f"sends dword 0x{want[0]:04x} = 0x{want[1]:08x}")
             break   # one report names the first divergence; the rest are consequences
@@ -128,8 +151,10 @@ def main(argv=None):
         return 1
     if not args.quiet:
         print(f"ok: the board writes the {len(UPSTREAM_A630)} PDC words Linux v6.6 writes for an "
-              f"a630 -- the sequencer microcode, the TCS1 and TCS3 handshakes with the a630 address "
-              f"offset 0x30080 -- after the RSC block, and the host test pins the values")
+              f"a630 -- the {SEQ_WORDS} sequencer microcode words through the PDC sequencer block and "
+              f"the TCS1 and TCS3 handshakes with the a630 address offset 0x30080 through the PDC block, "
+              f"each in the block Linux writes it to -- after the RSC block, and the host test pins the "
+              f"values")
     return 0
 
 

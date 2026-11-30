@@ -29,11 +29,13 @@
 #include "Sdm845CmdDb.h"
 #include "Sdm845Gmu.h"
 
-/* The SM8550 window order. The board's own enum is {Core, Rscc, Pdc, Windows} — three windows, because an a630's
- * RSCC slice is inside the GMU core node rather than a node of its own. The first three agree, which is what lets
- * the adapter below be a range check instead of a translation table. */
-enum {ShengGmuCore, ShengGmuRscc, ShengGmuPdc, ShengGmuGpu, ShengGmuCxMisc, ShengGmuWindows};
-#define SHENG_GMU_WINDOWS_MAPPED 3u
+/* The SM8550 window order, with the board's fourth block appended so the kit's own five indices keep their
+ * meaning. The board's enum is {Core, Rscc, Pdc, PdcSeq, Windows}: four blocks, because an a630's GMU node
+ * declares three reg entries (`gmu`, `gmu_pdc`, `gmu_pdc_seq`) and the RSCC slice is the tail of the first
+ * from +0x23000. Linux keeps the sequencer microcode and the TCS banks in different blocks (a6xx_gmu.c's
+ * seqptr and pdcptr), so the board has to as well. */
+enum {ShengGmuCore, ShengGmuRscc, ShengGmuPdc, ShengGmuGpu, ShengGmuCxMisc, ShengGmuPdcSeq, ShengGmuWindows};
+#define SHENG_GMU_WINDOWS_MAPPED 4u
 
 typedef Sdm845GmuStatus ShengGmuStatus;
 #define ShengGmuSuccess Sdm845GmuSuccess
@@ -257,13 +259,14 @@ static inline AdrenoHfiStartupStatus ShengGmuBuildStartup(const ShengGmuVoteInpu
         inputs->cx.bytes, inputs->cx.length, out);
 }
 
-/* The driver's five-window I/O, as the board's three-window I/O.
+/* The driver's six-window I/O, as the board's four-window I/O.
  *
  * No adapter function is needed and none is used: ShengGmuIo's read32/write32/barrier have exactly Sdm845GmuIo's
  * signatures, and the first three windows have the same meaning in both enums (Core, Rscc, Pdc), so the callbacks
- * and their cookie are copied through unchanged. Windows 3 and 4 are deliberately NOT copied: the board's enum has
- * no slot for them, and copying them would let a stray board-side window number index past its own bytes[] array.
- * An a630 cold start never touches the GPU or CX_MISC window, so nothing is lost. */
+ * and their cookie are copied through unchanged, plus the board's own fourth block (PdcSeq) which the shim keeps
+ * at the end so the kit's indices do not move. ShengGmuGpu and ShengGmuCxMisc are deliberately NOT copied: the
+ * board's enum has no slot for them, and copying them would let a stray board-side window number index past its
+ * own bytes[] array. An a630 cold start never touches the GPU or CX_MISC window, so nothing is lost. */
 static inline Sdm845GmuIo ShengGmuBoardIo(const ShengGmuIo *io)
 {
     Sdm845GmuIo built = SHENG_GMU_ZERO(Sdm845GmuIo);
@@ -272,6 +275,7 @@ static inline Sdm845GmuIo ShengGmuBoardIo(const ShengGmuIo *io)
     built.bytes[Sdm845GmuCore] = io->bytes[ShengGmuCore];
     built.bytes[Sdm845GmuRscc] = io->bytes[ShengGmuRscc];
     built.bytes[Sdm845GmuPdc] = io->bytes[ShengGmuPdc];
+    built.bytes[Sdm845GmuPdcSeq] = io->bytes[ShengGmuPdcSeq];
     built.read32 = io->read32;
     built.write32 = io->write32;
     built.barrier = io->barrier;
