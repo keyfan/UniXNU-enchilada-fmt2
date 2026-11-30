@@ -2905,11 +2905,25 @@ recorded: the kernel roots from UFS via `rd=ufsroot0` and the payload volume is 
 ramdisk, so the RAM transport is not on the path.  When the qualified closure exists, the AES
 switch and this line move together.
 
-`scripts/check-kernel-closures.py` mirrors seven guards of the baseline script, each pinned by
+`scripts/check-kernel-closures.py` mirrors nine guards of the baseline script, each pinned by
 the script's own error string so a rule cannot outlive the guard it copies: RAM block, native
-AES, virtio block, owner root probe, owner root audit, owner root trust and the Adreno firmware
-probe.  Eight mutations under `work/tmp/kernel_closure_negatives.py` exit 1, including the case
-where the script's message is reworded.
+AES, virtio block, owner root probe, owner root audit, owner root trust, the Adreno firmware
+probe, mockfs and the pthread source recipe.  Ten mutations under
+`work/tmp/kernel_closure_negatives.py` exit 1, including the case where the script's message is
+reworded.
+
+The next run got one guard further and stopped at
+
+```
+The offline executable-root fixture requires the real CPU/pthread components
+```
+
+`build-xnu-4k-baseline.sh:258` refuses `XNU_SOURCE_MOCKFS=1` unless `XNU_ARMCPU=1` **and**
+`XNU_SOURCE_PTHREAD=1`; the CPU switch is on, the pthread one is deliberately off (SWEET supplies
+pthread inside XNU, so a second provider would define the same symbols twice), and
+`docs/guide/build-kernel.md` describes `XNU_SOURCE_MOCKFS` as "the mockfs test file", not a boot
+path.  `CONFIG_XNU_SOURCE_MOCKFS` is now `n` with that reasoning in the comment; the fixture
+returns only together with the pthread recipe.
 
 The same run exposed a smaller mistake: the job's log steps looked in `device/out/**/logs`,
 while `unixnu` writes to the *framework* checkout's `out/<os>/<config>/logs`, so the failure

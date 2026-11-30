@@ -97,6 +97,16 @@ RULES = (
      "The offline Adreno planner probe requires the qualified crypto build",
      lambda c: c.flag("CONFIG_XNU_ADRENO_FIRMWARE_PROBE")
      and not c.flag("CONFIG_XNU_SOURCE_CORECRYPTO14")),
+    ("mockfs",
+     "CONFIG_XNU_SOURCE_MOCKFS",
+     "The offline executable-root fixture requires the real CPU/pthread components",
+     lambda c: c.flag("CONFIG_XNU_SOURCE_MOCKFS")
+     and (not c.flag("CONFIG_XNU_ARMCPU") or not c.flag("CONFIG_XNU_SOURCE_PTHREAD"))),
+    ("source-pthread",
+     "CONFIG_XNU_SOURCE_PTHREAD",
+     "The current pthread source-link recipe requires XNU_SOURCE_CORECRYPTO14=1",
+     lambda c: c.flag("CONFIG_XNU_SOURCE_PTHREAD")
+     and not c.flag("CONFIG_XNU_SOURCE_CORECRYPTO14")),
 )
 
 
@@ -142,7 +152,8 @@ def main() -> int:
     print(
         "ok: the defconfig asks for no kernel feature whose build script guard it cannot satisfy "
         "(%d closure rules over %d CONFIG_XNU_* switches; RAM block, AES, virtio block, owner root "
-        "probe/audit/trust and the Adreno firmware probe are all off or have their closure)"
+        "probe/audit/trust, the Adreno firmware probe and the mockfs/pthread pair are all off or have "
+        "their closure)"
         % (len(RULES), len(cfg.values))
     )
     return 0

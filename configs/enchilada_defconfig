@@ -32,7 +32,12 @@ CONFIG_XNU_ARMCPU=y
 # rd=ufsroot0 and the payload volume is the boot ramdisk, so the RAM transport is not on the
 # path; when the qualified closure exists, this line and the AES switch move together.
 CONFIG_XNU_NATIVE_RAM_BLOCK=n
-CONFIG_XNU_SOURCE_MOCKFS=y
+# MockFS: a test fixture, not a boot path - docs/guide/build-kernel.md calls it "the mockfs test
+# file". build-xnu-4k-baseline.sh:258 refuses it without the real CPU and pthread components, and the
+# pthread source recipe is off by design (SWEET supplies pthread inside XNU), so the fixture cannot be
+# built here. The kernel roots from UFS via rd=ufsroot0; when the fixture is wanted, SOURCE_PTHREAD
+# goes on first and this line follows it.
+CONFIG_XNU_SOURCE_MOCKFS=n
 CONFIG_XNU_NATIVE_CS_HASH_CACHE=y
 CONFIG_XNU_DT_PANIC_REGION=y
 CONFIG_XNU_NATIVE_ARCH_TIMER=y
