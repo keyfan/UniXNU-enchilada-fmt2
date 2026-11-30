@@ -261,9 +261,10 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: thirty-six checks in the table, `all-checks True` over
-the thirty-eight rows the wrapper runs, and a fifteen-step workflow whose only
-hand-written `python scripts/...` line is the generator.
+Measured on this host: thirty-seven checks in the table, `all-checks True` over
+the thirty-nine rows the wrapper runs, and a workflow whose hand-written
+`python scripts/...` lines are the two firmware generators and the board test
+runner — every other step delegates to `scripts/run-checks.py`.
 
 ### The record is a claim about the tree
 
@@ -2626,6 +2627,35 @@ fine, copies nothing, and still writes `CP_SQE_INSTR_BASE` -- a valid address fu
 service now refuses that case with `no SQE image, the CP would fetch zeros` before the CP start, and
 `scripts/check-driver-symbols.py` classifies all four weak globals as supplied by the two generated
 images (none absent), so a renamed definition is a check failure rather than a quiet skip.
+
+### The interrupt set is the core's, not the driver's
+
+`drivers/Adreno650/NativeAdrenoIrq.h` carried both sets from the start and said why
+in a sentence no call site obeyed: "Writing the A7XX set on an A6xx core leaves the
+two IB interrupts masked, which is how a hang shows up as 'the fence never came'
+rather than as an interrupt."  Both call sites — `NativeAdrenoGpu.cpp`'s own
+bring-up and the service's CP start — took the default overload, which is the A7XX
+set.  On this chip the CP would still start (the ring prologue and `CP_ME_INIT` are
+writes the CP performs whether or not anyone is listening), and then the first
+submitted buffer would never raise `CP_IB1`/`CP_IB2`; the fence would simply stop,
+with no interrupt logged and no error returned, because the CPU never hears about
+the completion it is polling for.
+
+The A6XX set is eleven terms and sums to `0x03d0e242`: AHB, ATB async, CP_HW,
+**CP_IB1**, **CP_IB2**, CP_PM4, CP fence, ATB bus, hang, UCHE OOB and UCHE trap.
+The a7xx set adds CP_SW, GPC, CP_RB_DONE_TS, TSB_WRITE and FUSE and drops the two
+IB bits — five bits a6xx has no use for, two it cannot do without.  `CP_RB` on a6xx
+shares CP_PM4's bit position, which is why the two sets are not a superset
+relationship.
+
+Both call sites now pass `generation==6` from `ShengGmuCoreGeneration(...)`, and the
+CP-started log line prints `irq_.enabled()` instead of the a7xx constant — it used
+to say "interrupts masked" while printing an enable register.  `scripts/check-irq-mask-generation.py`
+parses both masks, pins `kEnableA6xx == 0x03D0E242`, and checks every bit in both
+directions, the generation-aware overload's declaration, both call sites, the log
+text and the absence of a bare `programMask(nullptr)`; sixteen mutations under
+`work/tmp/irq_mask_negatives.py` fail it, including one per IB bit and one per
+a7xx-only bit.
 
 ## The composition
 

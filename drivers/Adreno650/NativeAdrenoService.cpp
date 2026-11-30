@@ -670,7 +670,10 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                     }
                                                     if(!ring_status) {
                                                         ring_status=irq_.attach(&cp_io);
-                                                        if(!ring_status)ring_status=irq_.programMask(nullptr);
+                                                        /* An a630 gets the a6xx enable set: the a7xx default
+                                                         * leaves CP_IB1/CP_IB2 masked, which is how a hang
+                                                         * shows up as "the fence never came". */
+                                                        if(!ring_status)ring_status=irq_.programMask(nullptr,generation==6);
                                                     }
                                                     if(ring_status)
                                                         IOLog("NativeAdreno: CP start stopped at 0x%x\n",ring_status);
@@ -684,8 +687,8 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                                 &ring_,32,40)==kIOReturnSuccess)
                                                             core_ready_=true;
                                                         ready_=true;
-                                                        IOLog("NativeAdreno: CP started, fence=%u, interrupts masked=%08x\n",
-                                                            start_fence,NativeAdrenoIrq::mask());
+                                                        IOLog("NativeAdreno: CP started, fence=%u, interrupts enabled=%08x\n",
+                                                            start_fence,irq_.enabled());
                                                     }
                                                 }
                                             }

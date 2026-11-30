@@ -49,7 +49,9 @@ IOReturn NativeAdrenoGpu::start(const NativeAdrenoGpuBoard *board,
         return fail(started==NativeAdrenoRingFenceTimeout?kIOReturnTimeout:kIOReturnIOError);
     steps_=5;
     if((status=irq_.attach(&config->mmio)))return fail(status);
-    if((status=irq_.programMask(nullptr)))return fail(status);
+    /* The enable set is the family's too: the a7xx set leaves CP_IB1/CP_IB2 masked on an a6xx
+     * core, so a submission that completes through an IB interrupt never reports one. */
+    if((status=irq_.programMask(nullptr,generation==6)))return fail(status);
     steps_=6;
     if(config->time.read32) {
         if((status=timer_.attach(&config->time,NativeAdrenoTimeGmu)))return fail(status);

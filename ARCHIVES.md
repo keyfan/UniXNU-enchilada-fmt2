@@ -273,3 +273,5 @@ a second address space with its own four fixed addresses. `NativeAdrenoService.c
 takes the addresses from `NativeAdrenoGpuContextBuffers()` in the header's order, and maps nothing
 into the firmware's VM. `scripts/check-gpu-context-join.py` holds both halves; the seventeen
 mutations under `work/tmp/gpu_context_negatives.py` all fail it.
+
+The interrupt set had the same shape one layer lower. `NativeAdrenoIrq.h` documents two masks and says what the a7xx default does on an a6xx core -- it leaves CP_IB1 and CP_IB2 masked, so a hang reads as a fence that never came -- and both call sites took the default anyway. The a630 now gets `kEnableA6xx` (0x03d0e242: the two IB bits on, the five a7xx-only bits off) through the generation-aware overload, and `scripts/check-irq-mask-generation.py` pins every bit of both sets in both directions; sixteen mutations under `work/tmp/irq_mask_negatives.py` all fail it.
