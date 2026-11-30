@@ -263,8 +263,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: forty-three checks in the table, `all-checks True` over
-the forty-five rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: forty-four checks in the table, `all-checks True` over
+the forty-six rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -2856,6 +2856,32 @@ without editing the recipe.  `scripts/check-build-toolchain.py` pins that order
 in both files and refuses a literal `['xcrun', 'ar']`, `['xcrun', 'nm']` or
 `['llvm-ar', 'rcs'` step; eight mutations under `work/tmp/build_toolchain_negatives.py`
 cover each removal and each regression.
+
+### The component archive forgot six of its own objects
+
+The first Linux run that reached `component-Adreno650` printed `PASS: 32 NativeAdreno
+a650 objects archived` and then refused the archive: `NativeAdreno symbols used but not
+built here: __ZN17NativeAdrenoBoard11parseIommusE…, __ZN18NativeAdrenoSha2564hashE…,
+__ZN20NativeAdrenoFirmware8validateE…, __ZN22NativeAdrenoKernelTime6now_usE…,
+__ZN22NativeAdrenoGmuService9metaClassE, __ZN23NativeAdrenoSmmuService9metaClassE` and
+the four `_native_adreno_*_image*` globals.  Six translation units the service itself
+calls — `NativeAdrenoBoard`, `NativeAdrenoSha256`, `NativeAdrenoFirmware`,
+`NativeAdrenoKernelTime`, `NativeAdrenoGmuService`, `NativeAdrenoSmmuService` — were
+simply absent from `scripts/build-adreno650.py`'s source list.  Every local check passed
+because the archive audit only runs during the kernel recipe, on Linux, after the XNU
+bootstrap; the omission was invisible until then.
+
+The six are now in the list, and the four firmware globals are named as board-supplied:
+`scripts/gen-gmu-firmware.py` and `scripts/gen-sqe-firmware.py` emit them into
+`build/enchilada-gmu/libEnchiladaGmu.a`, so the audit must not demand a second copy of
+each image.  `scripts/check-adreno-archive.py` pins the membership rule without compiling
+anything: every `drivers/Adreno650/*.cpp` is either in the archive's list or one of seven
+documented exclusions with a reason (the staged accelerator, the old ABI shim, the weak
+firmware defaults, the legacy single-ring entry, the a7xx power-up list builder and two
+host tests), the six helpers must be listed, the four globals must be named, the archive
+must stay at `build/adreno740/libAdreno740.a` and no `package/Sdm845*.c` may enter it.
+Eight mutations under `work/tmp/adreno_archive_negatives.py` cover each rule and each
+regression.
 
 ### The prelink names an artifact the build does not produce
 

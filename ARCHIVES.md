@@ -287,3 +287,12 @@ series (arch, soc, os, device) because an ordinary array replaces the profile's 
 list, and `scripts/check-patch-series.py` reads every entry back.  The first kernel
 compile that ran without the arch layer failed in `genassym.c` on a duplicate
 `reserved10` and in `necp_client.c` on a header the layer rewrites.
+
+The component archive itself was one more instance: `build-adreno650.py` listed nineteen
+of the driver's twenty-six translation units, so `component-Adreno650` archived 32 objects
+and then refused the archive because `NativeAdrenoBoard::parseReg`, `NativeAdrenoSha256::hash`,
+`NativeAdrenoFirmware::validate`, `NativeAdrenoKernelTime::now_us`, the two IOService
+`metaClass` symbols and the four firmware globals were still undefined.  The six helpers
+are in the list now, the four globals are named as supplied by `build/enchilada-gmu/libEnchiladaGmu.a`,
+and `scripts/check-adreno-archive.py` makes every remaining `drivers/Adreno650/*.cpp` an
+explicit, reasoned exclusion rather than a silent omission.

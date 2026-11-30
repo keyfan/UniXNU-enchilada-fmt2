@@ -63,12 +63,18 @@ sources += [KITS / 'AdrenoFirmware' / (name + '.c')
 # against the SM8550 ShengGmu ABI, which this board did not provide, so including them was a compile error. The shim
 # now supplies that ABI as inline calls into package/Sdm845Gmu.c, package/Sdm845CmdDb.c and the board's startup tables,
 # so they compile here and the archive finally carries the driver's own GMU service, platform and config.
+# The first six are the service's own helpers, not the GPU half: the service calls parseReg/parseIommus, the firmware
+# validator, the SHA-256 and the clock helpers, and the two IOService subclasses publish the windows the service binds.
+# They were missing from this list, which the archive's own symbol audit caught only once the kernel job first ran it on
+# Linux ("NativeAdreno symbols used but not built here" for exactly their symbols).
 sources += [driver / (name + '.cpp') for name in (
+    'NativeAdrenoBoard', 'NativeAdrenoSha256', 'NativeAdrenoFirmware', 'NativeAdrenoKernelTime',
     'NativeAdrenoGpuContext', 'NativeAdrenoSmmuContext', 'NativeAdrenoSmmuMemory',
     'NativeAdrenoMemory', 'NativeAdrenoCpu', 'NativeAdrenoVm', 'NativeAdrenoRing',
     'NativeAdrenoSubmit', 'NativeAdrenoTimer', 'NativeAdrenoUserClient', 'NativeAdrenoPublish',
     'NativeAdrenoCpInit', 'NativeAdrenoIrq', 'NativeAdrenoGmuContext', 'NativeAdrenoGmuMemory',
-    'NativeAdrenoPreempt', 'NativeAdrenoGmuPlatform', 'NativeAdrenoGmuConfig', 'NativeAdrenoService')]
+    'NativeAdrenoPreempt', 'NativeAdrenoGmuPlatform', 'NativeAdrenoGmuConfig',
+    'NativeAdrenoGmuService', 'NativeAdrenoSmmuService', 'NativeAdrenoService')]
 # This board's GMU bring-up (package/Sdm845*.c) is NOT compiled here: it has its own archive entry,
 # scripts/build-enchilada-gmu.py, and compiling it twice would put two definitions of every board
 # symbol into the link. This archive is the component's own objects and kits.
@@ -125,13 +131,20 @@ subprocess.run(AR + ['rcs', archive, *objects], check=True)
 print('PASS: %d NativeAdreno a650 objects archived' % len(objects))
 
 # Every NativeAdreno or kit symbol the objects use must be defined by them; the rest is the kernel's.
+# The four firmware globals are the one exception: scripts/gen-gmu-firmware.py and scripts/gen-sqe-firmware.py emit
+# them into this board's own archive (build-enchilada-gmu.py), and the linker resolves them there. They must not be
+# counted here, or the audit would demand a second copy of each image.
+BOARD_SUPPLIED = ('_native_adreno_firmware_image', '_native_adreno_firmware_image_size',
+                  '_native_adreno_sqe_firmware_image', '_native_adreno_sqe_firmware_image_size')
 nm = subprocess.run(NM + ['-gP', archive], capture_output=True, text=True, check=True).stdout.splitlines()
 defined = {f.split()[0] for f in nm if len(f.split()) > 1 and f.split()[1] in 'TSDBC'}
 undefined = {f.split()[0] for f in nm if len(f.split()) > 1 and f.split()[1] == 'U'}
 pattern = r'NativeAdreno|native_adreno|ArmSmmu4K|AdrenoPM4|AdrenoHfi|AdrenoFirmware'
-missing_symbols = sorted(s for s in undefined - defined if re.search(pattern, s))
+missing_symbols = sorted(s for s in undefined - defined
+                         if re.search(pattern, s) and s not in BOARD_SUPPLIED)
 if missing_symbols:
     sys.exit('NativeAdreno symbols used but not built here: ' + ', '.join(missing_symbols))
+print('board-supplied: ' + ', '.join(BOARD_SUPPLIED))
 required = ('_NativeAdrenoGpuContextBringup', '_NativeAdrenoGpuContextBuffers', '_NativeAdrenoGpuContextVm',
             '_native_adreno_publish', '_ArmSmmu4KAttachStreams', '_AdrenoPM4Type7',
             '_NativeAdrenoGmuContextBringupRoutes', '_NativeAdrenoGmuContextPayloads')
