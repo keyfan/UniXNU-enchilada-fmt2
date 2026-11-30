@@ -2566,10 +2566,13 @@ legacy layout block pinning `0x6000c000`/`end_iova == 0x6000d000` and a `NativeA
 case for both families; `test_gmumap.cpp` gained the sixth initializer its brace list needed. They
 **cannot be run here** -- `NativeAdrenoMemory.cpp` needs `IOKit/IOBufferMemoryDescriptor.h` and the
 fixture needs `posix_memalign` -- but they do **parse**, which is more than round 54 could claim.
-`work/tmp/host_syntax.py` syntax-checks the seven GMU files (the four driver sources and the three
-tests) against two dozen lines of stand-in headers in `work/tmp/stub/`, under `-Wall -Wextra`; the
-check is deliberately not wired into `scripts/run-checks.py`, because it proves only that the code
-still parses, not that it links or runs. The evidence for this section's *values* is
+`work/tmp/host_syntax.py` syntax-checks twenty-seven driver sources and tests against a few dozen
+lines of stand-in headers in `work/tmp/stub/`, under `-Wall -Wextra`; the check is deliberately not
+wired into `scripts/run-checks.py`, because it proves only that the code still parses, not that it
+links or runs.  The files it cannot reach are the ones that need the full IOKit class library
+(`IOService`, `IOUserClient`, the memory descriptors) or XNU's `kern/` headers; the list of what it
+does reach grew from eleven to twenty-seven this round after `boolean_t` and the PM4 kit were added
+to the stub include path. The evidence for this section's *values* is
 `scripts/check-gmu-abi-shim.py`'s new `check_memory_profile`, which pins both profiles' numbers, the
 `major==6 && minor==3` test, the `debug_iova` threading into the debug selection and `end_iova`, the
 absence of the `0xffc000`/`0x7000` literals in `NativeAdrenoGmuConfig.cpp`, and the chip id reaching
@@ -3057,6 +3060,14 @@ newer copies were moved into `UniXNU-fmt2/patches/xnu/` in place of the older on
 unused files were deleted from this repository.  `scripts/check-patch-series.py` now also refuses
 a patch file in the device directory that the device series does not name: a patch nobody
 applies reads as coverage but changes nothing.
+
+The same link then failed once more on the same symbol, now for a different reason: the
+definition sits inside `#if defined(XNU_OWNER_CACHE_MOUNT) && XNU_OWNER_CACHE_MOUNT`, and this
+board turns `CONFIG_XNU_OWNER_CACHE_MOUNT` off.  `security/mac_vfs.c` names the symbol
+unconditionally (declared `weak_import`, which a static kernel link does not honour as an
+absence), so the instrument being off removed the definition a compiled-in reader needed.  The
+patch now defines it before the guard, as `(dev_t)-1` (NODEV), so a port that leaves the
+instrument off still links and the reader sees "no cached device mounted".
 
 ## The composition
 
