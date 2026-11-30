@@ -1596,7 +1596,7 @@ Sheng PMGR, boot progress, ARM virt, and the four owner cache switches). Both
 volume UUIDs stay verbatim.
 
 `python scripts/check-archives-linked.py` exits 0 and prints `ok: 1 force-loaded
-archives and 6 switch-selected link inputs, every one produced by a recipe that
+archives and 4 switch-selected link inputs, every one produced by a recipe that
 runs (8 [kernel] archives entries)`; against the migrated defconfig it exits 1
 with seventeen `FAIL:` lines covering all sixteen inputs. It is table-driven
 because output directories do not follow recipe names
@@ -1613,6 +1613,18 @@ force-loaded archive also compiles. That last rule caught the second defect:
 that `component:Adreno650` also compiles into `build/adreno740/libAdreno740.a`,
 so every `AdrenoHfi*` symbol would have been defined twice; the board archive is
 now the `package/Sdm845*.c` files only, fifteen of them at the time of writing.
+
+A later kernel run found the other half of this rule. The defconfig still carried
+`CONFIG_XNU_NATIVE_VIRTIO_BLOCK_ARCHIVE` and `CONFIG_XNU_VERIFIED_ROOT_ARCHIVE`
+while both switches were off, on the theory that a path behind an off switch is
+inert. It is not: `scripts/unixnu/kernel.py:191-193` walks the whole environment
+after the archive plan and raises for every `*_ARCHIVE` value ending in `.a` whose
+file does not exist, without asking whether the switch that owns it is on. The
+run stopped right after `archive-08-build-enchilada-gmu` with
+`unixnu: XNU_NATIVE_VIRTIO_BLOCK_ARCHIVE: .../build/virtio-mmio-block/libVirtioMmioBlock.a
+not found; supply the archive or its build recipe`. Both lines are gone from the
+defconfig; the checker now rejects any `*_ARCHIVE` value whose switch is off, and
+the negative suite re-adds the virtio line to prove it.
 Five negative controls under
 `work/tmp` (a stale force-load, a switch with no component, a switch with no
 recipe, a switch on with the component missing, and the duplicated kit source)

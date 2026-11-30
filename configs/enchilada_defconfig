@@ -76,14 +76,17 @@ CONFIG_XNU_NATIVE_UFS=n
 # Virtio: only build/virtio-mmio-block/libVirtioMmioBlock.a exists; the verified bundle below needs the
 # storage ABI audit and the image4 ignition inputs.
 CONFIG_XNU_NATIVE_VIRTIO_BLOCK=n
-CONFIG_XNU_NATIVE_VIRTIO_BLOCK_ARCHIVE="{tree}/build/virtio-mmio-block/libVirtioMmioBlock.a"
+# No CONFIG_XNU_NATIVE_VIRTIO_BLOCK_ARCHIVE: scripts/unixnu/kernel.py:191-193 checks every *_ARCHIVE
+# value that ends in .a after the archive plan runs, whether or not its switch is on, and the baseline
+# never reads this one - naming the path would only turn an off feature into a build failure.
 # VerifiedRoot: build/verified-root-os-xnu-bundle/libVerifiedRootProbe.a comes from
 # `build-verified-root-probe.py --component os --include-systemos`, which needs the original volume
 # images, an RSA-3072 owner key pair and a host build of kits/VerifiedRoot. That chain runs on CI, not
 # here, and the four switches below reference symbols it defines
 # (native_verified_block_manifest_sha384, native_verified_block_volume_device), so they go with it.
 CONFIG_XNU_VERIFIED_ROOT_PROBE=n
-CONFIG_XNU_VERIFIED_ROOT_ARCHIVE="{tree}/build/verified-root-os-xnu-bundle/libVerifiedRootProbe.a"
+# No CONFIG_XNU_VERIFIED_ROOT_ARCHIVE for the same reason as the virtio one above: the framework
+# validates every *_ARCHIVE path after the archive plan, so an off switch must not name one.
 CONFIG_XNU_OWNER_ROOT_AUDIT=n
 CONFIG_XNU_OWNER_ROOT_TRUST=n
 # Legacy display: build/native-legacy-display/libNativeLegacyDisplay.late.a has no builder in the

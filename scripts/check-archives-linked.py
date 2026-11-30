@@ -173,9 +173,10 @@ def main():
             if reason:
                 problems.append(f'{path}: {switch}=y demands it, but {reason}')
 
-    # Every *_ARCHIVE override must at least be a {tree}-relative archive path, and it must be producible
-    # whenever its switch is on. Behind an off switch the path is inert - it never reaches the link - so
-    # the producer check waits until somebody flips the switch, which is when it becomes a link input.
+    # Every *_ARCHIVE override must be a {tree}-relative archive path, must be producible, and must not
+    # name anything at all while its switch is off: scripts/unixnu/kernel.py:191-193 walks the whole
+    # environment after the archive plan and raises for every *_ARCHIVE value ending in .a whose file
+    # does not exist, without asking whether the switch that owns it is on.
     for key in sorted(config):
         if not key.endswith('_ARCHIVE'):
             continue
@@ -185,6 +186,8 @@ def main():
             continue
         switch = key[:-len('_ARCHIVE')]
         if config.get(switch) != 'y':
+            problems.append(f'{key}="{value}": {switch} is off, and every *_ARCHIVE value is '
+                            'validated after the archive plan whether its switch is on or not')
             continue
         path = value[len('{tree}/'):]
         reason = why_missing(path)
