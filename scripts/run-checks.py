@@ -86,6 +86,7 @@ CHECKS = [
     ("build-toolchain", "check-build-toolchain.py", [], ("pre",), False),
     ("prelink-kernel", "check-prelink-kernel.py", [], ("pre",), False),
     ("kernel-image", "check-kernel-image.py", [], ("pre",), False),
+    ("kext-matching", "check-kext-matching.py", [], ("pre",), False),
     ("kernel-closures", "check-kernel-closures.py", [], ("pre",), False),
     ("patch-series", "check-patch-series.py", [], ("pre",), False),
     ("gmu-abi-shim", "check-gmu-abi-shim.py", [], ("pre",), False),

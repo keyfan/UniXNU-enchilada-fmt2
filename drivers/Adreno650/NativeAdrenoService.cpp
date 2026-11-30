@@ -15,6 +15,7 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
 #include "NativeAdrenoBoard.h"
+#include "NativeAdrenoCompatible.h"
 #include "NativeAdrenoFirmware.h"
 #include "NativeAdrenoGmuConfig.h"
 #include "NativeAdrenoGmuContext.h"
@@ -111,18 +112,8 @@ OSDefineMetaClassAndStructors(NativeAdrenoGpuService,IOService)
 
 static bool advertisesAdreno(IOService *provider)
 {
-    OSObject *property=provider?provider->getProperty("compatible"):nullptr;
-    OSData *data=OSDynamicCast(OSData,property);
-    if(!data || !data->getBytesNoCopy() || !data->getLength())return false;
-    const char *text=static_cast<const char *>(data->getBytesNoCopy());
-    const size_t length=data->getLength();
-    static const char needle[]="qcom,adreno";
-    for(size_t at=0;at+sizeof(needle)-1<=length;++at) {
-        size_t index=0;
-        while(index<sizeof(needle)-1 && text[at+index]==needle[index])++index;
-        if(index==sizeof(needle)-1)return true;
-    }
-    return false;
+    return adrenoCompatibleIs(provider,"qcom,adreno-630.2") ||
+        adrenoCompatibleIs(provider,"qcom,adreno");
 }
 struct NativeAdrenoSmmuWindow {
     volatile uint8_t *base;

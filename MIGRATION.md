@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: fifty checks in the table, `all-checks True` over
-the fifty-two rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: fifty-one checks in the table, `all-checks True` over
+the fifty-three rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -3157,6 +3157,44 @@ mutations under `work/tmp/kernel_image_negatives.py` patch a copy of the real ar
 a 32-bit magic, an x86_64 cputype, a dylib filetype, a `__TEXT` off the kernel base, an
 entry outside every executable segment, an entry in a read-only segment, a truncated
 file, a missing step, and a step that calls the checker with extra arguments.
+
+### The kext's three personalities could not match, and nothing published them
+
+`drivers/Adreno650/Info.plist` declares three `IOKitPersonalities` against
+`IOPlatformDevice` — the GPU service, the Adreno SMMU service and the GMU service —
+and every one of them carried `IOProbeScore 1000` and **no `IONameMatch` at all**.  A
+personality with no name key is not "unmatched": `IOService::matchInternal()`
+(`iokit/Kernel/IOService.cpp:7570-7652`) counts only the keys a table actually has, and
+the platform device answers `compareNames()` for any name at all, so each personality
+would have matched the first platform nub IOKit offered it — a CPU node, an interrupt
+controller or a reserved-memory child — and all three services would have raced for the
+same node instead of the GPU, the SMMU and the GMU.  The C guards inside the services
+(`advertisesAdreno`, `advertisesGmu`, `advertisesSmmu`) turned that into a silent
+no-attach rather than a crash, but only because they too were prefixes: `"qcom,adreno"`
+is a prefix of `"qcom,adreno-gmu-630.2"`, so the GPU guard would have accepted the GMU
+node as well.
+
+The personalities now name the exact strings from `UniXNU-sdm845-common/dts/sdm845.dtsi`:
+`qcom,adreno-630.2`/`qcom,adreno` for `gpu@5000000`, `qcom,sdm845-smmu-v2`/`qcom,adreno-smmu`
+for `iommu@5040000`, and `qcom,adreno-gmu-630.2`/`qcom,adreno-gmu` for `gmu@506a000`; no
+name is claimed twice; and the three guards call `adrenoCompatibleIs()` in
+`drivers/Adreno650/NativeAdrenoCompatible.h`, which walks the `compatible` property as the
+NUL-separated list `IODTCompareNubName()` reads (`iokit/Kernel/IODeviceTreeSupport.cpp:915-992`)
+and compares whole strings, so the prefix trap is gone.
+
+The second half of the defect is that a native-only kernel never publishes these
+personalities at all.  A built-in kext reaches IOKit through
+`__PRELINK_INFO:__kmod_info` — `OSKext::loadKernelComponents()` reads that section
+(`libkern/c++/OSKext.cpp:1106-1125`) and `_PrelinkInfoDictionary`
+(`libkern/c++/OSKext.cpp:10881`) — and the Mach-O this port produces has every prelink
+segment at `0xFFFFFFF007BE4000` with `vmsize 0` and `filesize 0`: the workflow builds
+with `--skip-prelink`, so the personalities are not published by a native-only kernel
+and no IOKit match ever runs.  That is why the GPU
+chain's real entry point is not IOKit matching but a board call into
+`package/Sdm845GpuProbe.h`, and the record has to say both facts out loud.
+`scripts/check-kext-matching.py` holds the plist, the device tree, the three C guards and
+that sentence together; its mutations change a name, drop a name, duplicate a name, move
+a guard back to a prefix scan and delete the record's sentence, and all five are caught.
 
 ### The kernel series has to apply to the XNU it pins
 

@@ -8,6 +8,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOService.h>
 #include "NativeAdrenoSmmuService.h"
+#include "NativeAdrenoCompatible.h"
 
 OSDefineMetaClassAndStructors(NativeAdrenoSmmuService,IOService)
 
@@ -15,18 +16,8 @@ OSDefineMetaClassAndStructors(NativeAdrenoSmmuService,IOService)
 
 static bool advertisesSmmu(IOService *provider)
 {
-    OSObject *property=provider?provider->getProperty("compatible"):nullptr;
-    OSData *data=OSDynamicCast(OSData,property);
-    if(!data || !data->getBytesNoCopy() || !data->getLength())return false;
-    const char *text=static_cast<const char *>(data->getBytesNoCopy());
-    const size_t length=data->getLength();
-    static const char needle[]="qcom,adreno-smmu";
-    for(size_t at=0;at+sizeof(needle)-1<=length;++at) {
-        size_t index=0;
-        while(index<sizeof(needle)-1 && text[at+index]==needle[index])++index;
-        if(index==sizeof(needle)-1)return true;
-    }
-    return false;
+    return adrenoCompatibleIs(provider,"qcom,sdm845-smmu-v2") ||
+        adrenoCompatibleIs(provider,"qcom,adreno-smmu");
 }
 IOService *NativeAdrenoSmmuService::probe(IOService *provider,SInt32 *score)
 {

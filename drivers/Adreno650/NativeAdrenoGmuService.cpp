@@ -10,6 +10,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOService.h>
 #include "NativeAdrenoGmuService.h"
+#include "NativeAdrenoCompatible.h"
 
 OSDefineMetaClassAndStructors(NativeAdrenoGmuService,IOService)
 
@@ -17,18 +18,8 @@ OSDefineMetaClassAndStructors(NativeAdrenoGmuService,IOService)
 
 static bool advertisesGmu(IOService *provider)
 {
-    OSObject *property=provider?provider->getProperty("compatible"):nullptr;
-    OSData *data=OSDynamicCast(OSData,property);
-    if(!data || !data->getBytesNoCopy() || !data->getLength())return false;
-    const char *text=static_cast<const char *>(data->getBytesNoCopy());
-    const size_t length=data->getLength();
-    static const char needle[]="qcom,adreno-gmu";
-    for(size_t at=0;at+sizeof(needle)-1<=length;++at) {
-        size_t index=0;
-        while(index<sizeof(needle)-1 && text[at+index]==needle[index])++index;
-        if(index==sizeof(needle)-1)return true;
-    }
-    return false;
+    return adrenoCompatibleIs(provider,"qcom,adreno-gmu-630.2") ||
+        adrenoCompatibleIs(provider,"qcom,adreno-gmu");
 }
 IOService *NativeAdrenoGmuService::probe(IOService *provider,SInt32 *score)
 {

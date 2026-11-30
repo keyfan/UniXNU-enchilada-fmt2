@@ -7,17 +7,36 @@
   <key>CFBundlePackageType</key><string>KEXT</string>
   <key>CFBundleVersion</key><string>0.1.0</string>
   <key>OSBundleRequired</key><string>Root</string>
-  <key>IOKitPersonalities</key><dict><key>sheng SM8550 Adreno</key><dict>
+  <!-- Each personality names the device-tree strings of exactly one node. A
+       personality with no IONameMatch matches every IOPlatformDevice at its
+       score, so the first nub the platform publishes would win and the GPU
+       node might never be claimed. The strings below are the first two
+       entries of each node's "compatible" property in
+       UniXNU-sdm845-common/dts/sdm845.dtsi; scripts/check-kext-matching.py
+       fails when they stop agreeing with the tree. -->
+  <key>IOKitPersonalities</key><dict><key>enchilada a630 Adreno</key><dict>
     <key>IOClass</key><string>NativeAdrenoGpuService</string>
     <key>IOProviderClass</key><string>IOPlatformDevice</string>
     <key>IOProbeScore</key><integer>1000</integer>
-  </dict><key>sheng SM8550 Adreno SMMU</key><dict>
+    <key>IONameMatch</key><array>
+      <string>qcom,adreno-630.2</string>
+      <string>qcom,adreno</string>
+    </array>
+  </dict><key>enchilada a630 Adreno SMMU</key><dict>
     <key>IOClass</key><string>NativeAdrenoSmmuService</string>
     <key>IOProviderClass</key><string>IOPlatformDevice</string>
     <key>IOProbeScore</key><integer>1000</integer>
-  </dict><key>sheng SM8550 Adreno GMU</key><dict>
+    <key>IONameMatch</key><array>
+      <string>qcom,sdm845-smmu-v2</string>
+      <string>qcom,adreno-smmu</string>
+    </array>
+  </dict><key>enchilada a630 Adreno GMU</key><dict>
     <key>IOClass</key><string>NativeAdrenoGmuService</string>
     <key>IOProviderClass</key><string>IOPlatformDevice</string>
     <key>IOProbeScore</key><integer>1000</integer>
+    <key>IONameMatch</key><array>
+      <string>qcom,adreno-gmu-630.2</string>
+      <string>qcom,adreno-gmu</string>
+    </array>
   </dict></dict>
 </dict></plist>
