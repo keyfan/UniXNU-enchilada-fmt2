@@ -18,6 +18,11 @@ always calls prelink, and prelink needs a kernelcache (`[kernel.prelink].kernelc
 or an `[ipsw]` to take one from).  This repository carries neither, so the job must
 pass `--skip-prelink` and stage the native Mach-O; if a kernelcache source ever
 appears, the flag must come off.
+
+It also holds the job's artifact upload to the framework checkout: `unixnu build
+kernel` writes `out/<os>/<config>/<device>/kernel/kernel.macho` under the framework
+checkout, so a `device/out/**` path names a directory no step ever creates -- the
+upload then reports "No files were found" after a successful multi-hour build.
 """
 import argparse
 import re
@@ -33,6 +38,47 @@ OUT_DIR = re.compile(r"out\s*=\s*Path\('build/xnu/ios-obj/DEVELOPMENT_ARM64_([A-
 MACHINE = re.compile(r'MACHINE_CONFIGS=([A-Za-z0-9_]+)')
 UNLINK = re.compile(r"\(\s*out\s*/\s*'mach\.development\.([a-z0-9_]+)\.unstripped'\s*\)\.unlink")
 KERNEL_STEP = re.compile(r'- name: Build the kernel\n((?:[ \t]+[^\n]*\n)+)')
+UPLOAD_STEP = re.compile(r'- name: Upload the kernel\n((?:[ \t]+[^\n]*\n)+)')
+
+
+def upload_paths(block):
+    """The entries of a YAML `path: |` block, in order."""
+    lines = block.splitlines()
+    for index, line in enumerate(lines):
+        match = re.match(r'^(\s*)path:\s*\|?\s*$', line)
+        if not match:
+            continue
+        indent = len(match.group(1))
+        entries = []
+        for following in lines[index + 1:]:
+            if not following.strip():
+                continue
+            deeper = len(following) - len(following.lstrip())
+            if deeper <= indent:
+                break
+            entries.append(following.strip())
+        return entries
+    return []
+
+
+def check_upload(workflow, problems):
+    """The kernel image is written under the framework checkout, never under device/."""
+    if workflow is None:
+        return
+    step = UPLOAD_STEP.search(workflow)
+    if step is None:
+        problems.append('format2.yml: no "Upload the kernel" step carries the built Mach-O')
+        return
+    entries = upload_paths(step.group(1))
+    if not entries:
+        problems.append('format2.yml: the Upload the kernel step names no path')
+        return
+    for entry in entries:
+        if not entry.startswith('UniXNU-fmt2/out/'):
+            problems.append(f'format2.yml: the kernel artifact path {entry} is not under the '
+                            'framework checkout (unixnu writes out/ there; device/out never exists)')
+    if not any(entry.endswith('kernel/kernel.macho') for entry in entries):
+        problems.append('format2.yml: the Upload the kernel step does not name kernel/kernel.macho')
 
 
 def kernelcache_source(board):
@@ -125,6 +171,7 @@ def main():
         if source is not None and '--skip-prelink' in command:
             problems.append(f'format2.yml: the kernel step skips prelink although {source} '
                             'supplies a kernelcache')
+    check_upload(workflow, problems)
 
     if problems:
         for problem in problems:
@@ -133,7 +180,8 @@ def main():
     print(f'ok: board.toml\'s prelink kernel is the artifact the baseline leaves behind '
           f'({value}), the script builds and names the same machine '
           f'(MACHINE_CONFIGS={machine}), no other machine\'s name appears in the path, '
-          f'and the kernel job {"skips prelink because no kernelcache is in the tree" if source is None else "runs prelink because " + source + " supplies one"}')
+          f'the kernel artifact is uploaded from the framework checkout where unixnu writes '
+          f'out/, and the kernel job {"skips prelink because no kernelcache is in the tree" if source is None else "runs prelink because " + source + " supplies one"}')
     return 0
 
 

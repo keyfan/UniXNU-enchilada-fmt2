@@ -3109,9 +3109,21 @@ it parses the baseline's `out = Path('build/xnu/ios-obj/DEVELOPMENT_ARM64_<machi
 its `MACHINE_CONFIGS=<machine>` and the `mach.development.<machine>.unstripped` name it
 unlinks, refuses a baseline that disagrees with itself, and requires the board's path to
 be exactly that directory and file name with no other machine's name anywhere in it.
-Eight mutations under `work/tmp/prelink_kernel_negatives.py` cover the format-1 path
-returning, a wrong directory, a dropped `.unstripped` suffix, a path escaping the tree,
-a missing key, and three ways the baseline itself could drift.
+It also holds the kernel job's artifact upload to the framework checkout: `unixnu build
+kernel` writes `out/<os>/<config>/<device>/kernel/kernel.macho` there, so the job's
+`device/out/**` path named a directory no step ever creates. Fourteen mutations under
+`work/tmp/prelink_kernel_negatives.py` cover the format-1 path returning, a wrong
+directory, a dropped `.unstripped` suffix, a path escaping the tree, a missing key, three
+ways the baseline itself could drift, an upload from the device checkout, an upload that
+stops naming the Mach-O, and a missing upload step.
+
+With that path fixed the kernel job on `acdba64` compiled and linked the whole kernel:
+`== kernel: native only .../kernel/kernel.macho sha256
+6e93fc7031a2ecc202b75660ab7d901cdb5f3eec9d4a082c57f07039d12fb121`, an 18,667,632-byte
+Mach-O, after the 67 patches, the storage headers, both corecrypto archives,
+ArmDTPlatform, ArmCpu, the mockfs fixture, RamBlock, Adreno650 and the board archive.
+The only failing step was the upload that looked under `device/out` and found nothing,
+which is how the missing artifact path became visible in the first place.
 
 ### The kernel series has to apply to the XNU it pins
 

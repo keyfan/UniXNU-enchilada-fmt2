@@ -261,6 +261,6 @@ jobs:
         with:
           name: kernel-macho
           path: |
-            device/out/**/kernel/kernel.macho
-            device/out/**/kernel/*.json
+            UniXNU-fmt2/out/**/kernel/kernel.macho
+            UniXNU-fmt2/out/**/kernel/*.json
           if-no-files-found: warn
