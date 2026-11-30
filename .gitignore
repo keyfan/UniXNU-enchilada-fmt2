@@ -32,6 +32,9 @@ __pycache__/
 # kernel has no file system to read it from. See firmware/README.md for why it is the only one.
 !firmware/a630_gmu.bin
 *.fw
+# Except the SQE microcode the CP start copies. It is 31,980 bytes on the vendor partition and the
+# generator strips the four-byte header, so the committed blob is the file itself, not the payload.
+!firmware/a630_sqe.fw
 *.pem
 *.key
 .env
