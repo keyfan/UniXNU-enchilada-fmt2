@@ -28,8 +28,8 @@ __pycache__/
 *.dtb
 *.bc
 *.bin
-# Except the one firmware blob the archive cannot do without: the GMU cold start copies it and the
-# kernel has no file system to read it from. See firmware/README.md for why it is the only one.
+# Except the two firmware blobs the archive cannot do without: the GMU image and the SQE microcode.
+# The kernel has no file system to read them from; see firmware/README.md for why these are the only ones.
 !firmware/a630_gmu.bin
 *.fw
 # Except the SQE microcode the CP start copies. It is 31,980 bytes on the vendor partition and the
