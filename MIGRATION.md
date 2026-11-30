@@ -70,8 +70,10 @@ images until this path resolves and builds.
    `Sdm845DisplayBringUp`'s corner stage (see "The first vote on this path"), so
    the voter has traffic. Still
    missing: the RPMh/PDC driver (the providers are described, nothing programs
-   them), the UFS PHY's two gates are spelled but nothing votes them yet, and the
-   SoC-owned XNU patches.
+   them) and the SoC-owned XNU patches. The UFS controller's gates are no longer
+   in that list: `package/Sdm845UfsPower.c` votes the PHY domain and the seven
+   halt-reporting branches, the PHY's two included — see "The UFS controller's
+   gates".
 2. **Board DTS.** Must be authored from the format 1 ADT facts
    (`enchilada-facts/`, `scripts/make-enchilada-adt.py`) and the live device
    tree. The GPU wiring arrives from the SoC dtsi; the board file now also
