@@ -69,8 +69,11 @@ enum {
  * and the derived slice (the core window from +0x23000 to its end, 0xd000 bytes) has to cover it. */
 #define SDM845_GPU_ATTACH_RSCC_OFFSET 0x23000u
 #define SDM845_GPU_ATTACH_RSCC_BYTES 0x200u
-/* The cold start polls 512 times of 100 us: a6xx_gmu_start's own budget at this clock. */
-#define SDM845_GPU_ATTACH_POLL_BUDGET 512u
+/* The cold start's poll budget, which Sdm845Gmu.h owns and derives from its own loop:
+ * this header used to carry 512u under the claim that it was "a6xx_gmu_start's own budget
+ * at this clock", but a6xx_gmu_start() polls with gmu_poll_timeout(.., 100, 10000) and
+ * no such number appears in the driver at all. */
+#define SDM845_GPU_ATTACH_POLL_BUDGET SDM845_GMU_POLL_BUDGET
 /* The HFI acknowledgement budget, which is Linux's and not the SM8550 kit's. a6xx_hfi.c's
  * a6xx_hfi_wait_for_ack() waits on GMU2HOST_INTR_INFO with
  * gmu_poll_timeout(gmu, REG_A6XX_GMU_GMU2HOST_INTR_INFO, val, val & ..._MSGQ, 100, 5000) --

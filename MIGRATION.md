@@ -3071,9 +3071,10 @@ arena-too-small refusal that proves the probe itself is the thing being called.
 
 `scripts/check-gpu-boot.py` pins the four constants, the byte length of the blob on disk, the
 refusal and the defaults, the forwarding call, the recipe, the test table and this section. Its
-eight mutations in `work/tmp/gpu_boot_negatives.py` move the image length, the SID, the CBNDX and
-the budget, drop the zeroing, forward to the wrong function, remove the recipe line and forget the
-test.
+seventeen mutations in `work/tmp/gpu_boot_negatives.py` move the image length, the SID, the CBNDX
+and the budget, turn either budget alias back into a literal, drop the shared definition, revert
+the driver's argument, drop the zeroing, forward to the wrong function, remove the recipe line and
+forget the test.
 
 ### A default the gate it feeds refuses
 
@@ -3117,6 +3118,66 @@ now hands `probe.poll_budget` to `Sdm845GmuBoardArenaInit()` and requires
 the header and the checker together, because a rule that compares a source constant with the
 checker's own copy is only reachable when both move: a budget above the ceiling (`5000`), one
 above the wall-clock count (`200`), and one that no longer equals the reachable count (`50`).
+
+### One number, three copies, and two of the derivations invented
+
+Fixing the default in `Sdm845GpuBoot.h` left the same quantity defined twice more, and neither of
+the other two agreed with it:
+
+| file | macro | value | what its comment claimed |
+| --- | --- | --- | --- |
+| `package/Sdm845GpuAttach.h` | `SDM845_GPU_ATTACH_POLL_BUDGET` | `512u` | "a6xx_gmu_start's own budget at this clock" |
+| `package/Sdm845GpuBoot.h` | `SDM845_GPU_BOOT_POLL_BUDGET` | `101u` | the count the 10000 us bound reaches |
+| `drivers/Adreno650/NativeAdrenoService.cpp` | *(none)* | `1000` | nothing -- a bare literal |
+
+All three feed the same field, `Sdm845GmuConfig.poll_budget`. Two of them are larger than the
+101 reads `poll()` can ever perform, which means they are **behaviourally identical to 101** --
+the wall clock stops the loop first -- while being textually different claims about where the
+number came from. That is why fixing one left the others looking fine.
+
+The `512` claim is not merely wrong, it has no source. `grep`-ing the whole driver for the number
+returns only `SZ_512K` region sizes and the a512 chip revision:
+
+```
+tmp\gmu\adreno_device.c:54:  .gmem  = SZ_512K,
+tmp\gmu\adreno_device.c:216: .revn = 512,
+tmp\gmu\adreno_gpu.h:304:    static inline int adreno_is_a512(...)
+```
+
+`a6xx_gmu_start()`, the function the comment names, polls with
+
+```c
+ret = gmu_poll_timeout(gmu, REG_A6XX_GMU_CM3_FW_INIT_RESULT, val,
+                       (val & mask) == reset_val, 100, 10000);
+```
+
+-- a 100 us interval and a 10000 us timeout, and no 512 anywhere. The number was invented and
+then given a citation.
+
+`package/Sdm845Gmu.h` now owns it:
+
+```c
+#define SDM845_GMU_POLL_BUDGET 101u
+```
+
+and the other two are aliases of that name rather than copies of its value:
+
+```c
+#define SDM845_GPU_ATTACH_POLL_BUDGET SDM845_GMU_POLL_BUDGET
+#define SDM845_GPU_BOOT_POLL_BUDGET   SDM845_GMU_POLL_BUDGET
+```
+
+with the driver passing `SDM845_GMU_POLL_BUDGET` to `NativeAdrenoAssembleGmuConfig()` instead of
+its own `1000`. The host tests did not change at all, which is the evidence that the three were
+the same number: `test_sdm845gpuattach` compares against the macro symbol, not against `512`.
+
+`scripts/check-gpu-boot.py` resolves the alias rather than pinning a literal -- a checker that
+pinned `101u` would fail the alias, and one relaxed to accept either spelling would stop noticing
+a second copy reappearing. It now requires `SDM845_GMU_POLL_BUDGET` to exist in `Sdm845Gmu.h` and
+equal the reachable count, each alias to name that macro rather than a number, and the driver to
+pass the name. `work/tmp/gpu_boot_negatives.py` grew from thirteen cases to seventeen: the owner
+deleted, either alias turned back into a literal, an alias pointing at the other header, and the
+driver's argument reverted to `1000`.
 
 ### The cold start ends before the rail is up
 

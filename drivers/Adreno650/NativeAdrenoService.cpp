@@ -578,7 +578,7 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                     if(ShengGmuBuildStartup(&inputs,&startup)!=AdrenoHfiStartupSuccess)
                                         IOLog("NativeAdreno: startup config refused\n");
                                     else if(NativeAdrenoAssembleGmuConfig(&firmware_,&gmu_,
-                                        SHENG_GMU_VOTES_CHIP_ID,1000,&config)!=kIOReturnSuccess)
+                                        SHENG_GMU_VOTES_CHIP_ID,SDM845_GMU_POLL_BUDGET,&config)!=kIOReturnSuccess)
                                         IOLog("NativeAdreno: GMU config assembly refused\n");
                                     else if(NativeAdrenoGmuPlatform::services(&time,&services))
                                         IOLog("NativeAdreno: GMU services refused\n");

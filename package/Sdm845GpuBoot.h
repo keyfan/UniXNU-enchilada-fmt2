@@ -42,8 +42,9 @@ extern "C" {
  * count at 10000/100 + 1 = 101, which is also what Linux's gmu_poll_timeout(.., 100, 10000)
  * reaches.  200000 was a number that meant "no limit" written where a count was expected:
  * Sdm845GmuBoardConfigInit refuses anything above 1024, so a caller that left the field
- * zero got a PollBudget refusal before a single register was touched. */
-#define SDM845_GPU_BOOT_POLL_BUDGET 101u
+ * zero got a PollBudget refusal before a single register was touched.  The number itself
+ * is Sdm845Gmu.h's, so this header cannot drift from the cold start it feeds. */
+#define SDM845_GPU_BOOT_POLL_BUDGET SDM845_GMU_POLL_BUDGET
 
 typedef struct {
     const Sdm845GccIo *gcc;

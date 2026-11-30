@@ -22,6 +22,9 @@ PROBE = ROOT / "package" / "Sdm845GpuProbe.h"
 BUILD = ROOT / "scripts" / "build-enchilada-gmu.py"
 TABLE = ROOT / "scripts" / "run-board-tests.py"
 MIGRATION = ROOT / "MIGRATION.md"
+GMU = ROOT / "package" / "Sdm845Gmu.h"
+ATTACH = ROOT / "package" / "Sdm845GpuAttach.h"
+SERVICE = ROOT / "drivers" / "Adreno650" / "NativeAdrenoService.cpp"
 FIRMWARE = ROOT / "firmware" / "a630_gmu.bin"
 
 FIRMWARE_BYTES = 32768
@@ -92,10 +95,15 @@ def check(problems: list[str]) -> None:
         ("SDM845_GPU_BOOT_FIRMWARE_BYTES", FIRMWARE_BYTES),
         ("SDM845_GPU_BOOT_SMMU_SID", SID),
         ("SDM845_GPU_BOOT_CBNDX", CBNDX),
-        ("SDM845_GPU_BOOT_POLL_BUDGET", POLL_BUDGET),
     ):
         if not re.search(rf"#define\s+{macro}\s+{value}u\b", header):
             problems.append(f"package/Sdm845GpuBoot.h does not define {macro} as {value}u")
+
+    # The budget has one definition and three readers.  A checker that pinned a
+    # literal here would fail the alias; one that accepted either form would stop
+    # seeing a second copy reappear -- which is exactly what round 106 left behind
+    # (512u in the attach header, a bare 1000 in the driver).
+    check_one_budget(problems)
 
     if POLL_BUDGET < 1 or POLL_BUDGET > GATE_CEILING:
         problems.append(
@@ -157,7 +165,51 @@ def check(problems: list[str]) -> None:
         problems.append("package/test_sdm845gpuboot.c does not require the gate to accept the budget")
 
     if "Sdm845GpuBootPlanInit(" not in test:
-        problems.append("package/test_sdm845gpuhoot.c never calls the plan initialiser")
+        problems.append("package/test_sdm845gpuboot.c never calls the plan initialiser")
+
+
+def define_value(path, name):
+    """The value a header gives `name`, following one alias hop."""
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r"^#define\s+" + name + r"\s+(\S+)\s*$", text, re.M)
+    if not match:
+        return None
+    body = match.group(1)
+    if re.fullmatch(r"\d+u", body):
+        return int(body[:-1])
+    return define_value(path, body)
+
+
+def check_one_budget(problems):
+    """SDM845_GMU_POLL_BUDGET is the only place the number may appear."""
+    shared = define_value(GMU, "SDM845_GMU_POLL_BUDGET")
+    if shared is None:
+        problems.append("package/Sdm845Gmu.h does not define SDM845_GMU_POLL_BUDGET, "
+                        "so the cold start's budget has no owner")
+    elif shared != POLL_BUDGET:
+        problems.append(f"SDM845_GMU_POLL_BUDGET is {shared}, not the {POLL_BUDGET} reads "
+                        f"the cold start's own time bound reaches")
+
+    for path, macro in ((ATTACH, "SDM845_GPU_ATTACH_POLL_BUDGET"),
+                        (HEADER, "SDM845_GPU_BOOT_POLL_BUDGET")):
+        text = path.read_text(encoding="utf-8")
+        match = re.search(r"^#define\s+" + macro + r"\s+(\S+)\s*$", text, re.M)
+        if not match:
+            problems.append(f"{path.name} does not define {macro}")
+        elif re.fullmatch(r"\d+u", match.group(1)):
+            problems.append(f"{path.name} defines {macro} as its own literal {match.group(1)} "
+                            f"instead of SDM845_GMU_POLL_BUDGET")
+        elif match.group(1) != "SDM845_GMU_POLL_BUDGET":
+            problems.append(f"{path.name} defines {macro} as {match.group(1)}, "
+                            f"not SDM845_GMU_POLL_BUDGET")
+
+    service = SERVICE.read_text(encoding="utf-8")
+    call = re.search(r"NativeAdrenoAssembleGmuConfig\([^;]*?,\s*([^,]+),\s*&config\)", service, re.S)
+    if not call:
+        problems.append("NativeAdrenoService.cpp no longer calls NativeAdrenoAssembleGmuConfig")
+    elif call.group(1).strip() != "SDM845_GMU_POLL_BUDGET":
+        problems.append("NativeAdrenoService.cpp passes " + call.group(1).strip() +
+                        " to the assembler instead of SDM845_GMU_POLL_BUDGET")
 
 
 def main() -> int:
@@ -172,7 +224,9 @@ def main() -> int:
         "the measured SMMU context (SID 4, CBNDX 0) and a 101-read poll budget -- the count the "
         "cold start's own 10000 us bound reaches at its 100 us interval, and one the board config "
         "gate accepts, which the host test proves by handing it to Sdm845GmuBoardArenaInit -- and "
-        "hands the probe a plan it cannot half-fill"
+        "hands the probe a plan it cannot half-fill, and the budget has one definition "
+        "(SDM845_GMU_POLL_BUDGET in Sdm845Gmu.h) that both headers alias and the "
+        "driver passes"
     )
     return 0
 

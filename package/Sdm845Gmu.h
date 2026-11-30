@@ -30,6 +30,14 @@ enum {Sdm845GmuCore, Sdm845GmuRscc, Sdm845GmuPdc, Sdm845GmuWindows};
 #define SDM845_GMU_CORE_BYTES 0x30000u
 #define SDM845_GMU_RSCC_BYTES 0x10000u
 #define SDM845_GMU_PDC_BYTES 0x10000u
+/* The cold start's poll budget: how many times one register is read before it counts as
+ * not ready.  Sdm845Gmu's poll() reads once per 100 us and returns Timeout when
+ * `now - start >= 10000`, so 10000/100 + 1 = 101 reads are reachable and any larger
+ * number is one the wall clock stops first -- behaviourally the same, textually a
+ * different claim.  This is the only definition: Sdm845GpuAttach.h and Sdm845GpuBoot.h
+ * alias it, and the driver passes it instead of a literal, because three copies of one
+ * number is how the a630 path came to poll 512 times for a bound that reaches 101. */
+#define SDM845_GMU_POLL_BUDGET 101u
 #define SDM845_GMU_CHIP_ID 0x06030001u   /* DTS qcom,chipid */
 typedef enum {
     Sdm845GmuSuccess, Sdm845GmuArgument, Sdm845GmuFirmware, Sdm845GmuBusy, Sdm845GmuIoError, Sdm845GmuStateMismatch, Sdm845GmuTimeout,
