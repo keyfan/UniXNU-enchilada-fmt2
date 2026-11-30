@@ -4032,3 +4032,55 @@ The checker's own first version of the open-ended assertion was wrong in the way
 decoded the length from bits 18..31 without masking the NORDWR bit first, so the entry's own bit 31 read as
 part of the length and the rule rejected a table that was right. `((expected[-1] & 0x7fffffff) >> 18) & 0x3fff`
 is the fix, and the mutation that mistypes a range still lands.
+
+## A texture is decoded from a bank, and the bank is a guess unless it is written
+
+`a6xx_set_ubwc_config(gpu)` (`a6xx_gpu.c:947-1021`) is the last thing `hw_init()` does with the
+decode path (`:1333`). UBWC is the compressed-surface layout every buffer this GPU will ever sample
+is written in, and the parameter that decides whether it reads back correctly is `hbb_lo`: the two
+bits of the highest DDR bank, offset by the thirteen the hardware requires. The function's own
+comment says what the value should be and where it does not come from:
+
+> The Highest Bank Bit value represents the bit of the highest DDR bank. We then subtract 13 from it
+> (13 is the minimum value allowed by hw) and write the lowest two bits of the remaining value as
+> hbb_lo and the one above it as hbb_hi to the hardware. This should ideally use DRAM type detection.
+
+It does not use DRAM type detection. It starts at `hbb_lo = 2` — "HBB = 15" — and then every arm
+that changes it belongs to another family: a610 takes `1`, a619_holi takes `0`, a650/a660 take `3`,
+a690 takes `2` with `amsbc` and `rgb565_predicator` set, 7c3 takes `1`. An a630 matches none of
+them, so it keeps the initialisers: `hbb_lo = 2` and zero for `hbb_hi`, `min_acc_len`, `ubwc_mode`,
+`amsbc`, `rgb565_predicator` and `uavflagprd_inv`. a618 is the one family that returns before
+writing anything at all; an a630 is not it.
+
+The four writes that follow are the same number placed three ways:
+
+| register | offset | value on an a630 | why |
+| --- | --- | --- | --- |
+| `RB_NC_MODE_CNTL` | `0x8e08` | `0x4` | `hbb_lo << 1`; also carries `amsbc`, `min_acc_len`, `ubwc_mode` and `rgb565_predicator`, all zero here |
+| `TPL1_NC_MODE_CNTL` | `0xb604` | `0x4` | same word, without the RB-only bits |
+| `SP_NC_MODE_CNTL` | `0xae02` | `0x4` | same word, without `amsbc` |
+| `UCHE_MODE_CNTL` | `0x0e01` | `0x400000` | `hbb_lo << 21`, plus `min_acc_len << 23` |
+
+`NativeAdrenoCpInit::ubwc()` writes exactly those four, in that order, and the service calls it
+between `cp.protect(&cp_io)` and `cp.run(` — the same place `hw_init()` puts it, after the register
+ranges and before anything is submitted.
+
+The failure mode is why this is worth its own entry point. A wrong `hbb_lo` is not a fault and not
+a timeout: the GPU decodes the compressed surface from the wrong bank and the result is a tiled,
+striped picture. On this port the a650 family's row is the tempting one to copy — it is the row
+`ShengGmu` was written against, and `0x1e`/`0x16`/`0x3e`/`0x400000` are what it would produce — and
+copying it would look like success until the first frame was drawn. `scripts/check-cp-sqe-enable.py`
+therefore forbids the other families' literals (`0x1eu`, `0x3eu`, `0x16u`) anywhere in `ubwc()`'s
+body, not merely from the write statements: the rule is that an a630 sets nothing but `hbb_lo`.
+
+`check_ubwc()` pins the seven enum names and their values, the shared mode word
+(`nc_mode = UbwcHbbLoA630 << UbwcHbbLoShift`), the three blocks that take it, UCHE's own shift of
+21, the write order, the absence of every other family's constants, the service call's position
+between protect and start, and five test pins. Eight mutations cover it in
+`work/tmp/cp_sqe_enable_negatives.py`, which now runs forty-nine cases.
+
+Two of my own mistakes are recorded here because both were caught by the mutation suite rather than
+by reading: the first negative anchored a service block that had already grown a comment, and the
+second expected the checker's message with a comma the checker does not emit. A mutation suite is
+only as good as its anchors, and an anchor that silently matches nothing is a case that has stopped
+testing anything — the suite asserts every anchor appears exactly once for that reason.

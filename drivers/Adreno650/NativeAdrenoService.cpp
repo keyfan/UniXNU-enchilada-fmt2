@@ -721,6 +721,13 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                      * corrupting an unrelated block. */
                                                     if(!ring_status)
                                                         ring_status=cp.protect(&cp_io);
+                                                    /* a6xx_set_ubwc_config() (a6xx_gpu.c:1333) is the
+                                                     * last of hw_init()'s decode parameters: an a630 takes
+                                                     * hbb_lo = 2, so a compressed surface is decoded from
+                                                     * the bank it was written to. Wrong here is not a
+                                                     * fault -- it is a tiled picture. */
+                                                    if(!ring_status)
+                                                        ring_status=cp.ubwc(&cp_io);
                                                     if(!ring_status)
                                                         ring_status=cp.run(&cp_io,&ring_,&cfg,&start_fence);
                                                     if(!ring_status) {

@@ -384,6 +384,66 @@ def check_protect(module, header, service, test, problems):
             problems.append(f"{TEST}: the {why} is not pinned")
 
 
+def check_ubwc(module, header, service, test, problems):
+    """a6xx_set_ubwc_config(): an a630 keeps the defaults, and they are not the a650's."""
+    ubwc = body(module, "NativeAdrenoCpInit::ubwc")
+    if ubwc is None:
+        problems.append(f"{MODULE}: no NativeAdrenoCpInit::ubwc body")
+        return
+    if "IOReturn ubwc(const NativeAdrenoRingIo *);" not in header:
+        problems.append(f"{HEADER}: the class does not declare the UBWC configuration write")
+    for name, value in (("RbNcModeCntl", "0x8e08"), ("Tpl1NcModeCntl", "0xb604"),
+                        ("SpNcModeCntl", "0xae02"), ("UcheModeCntl", "0x0e01"),
+                        ("UbwcHbbLoA630", "2u"), ("UbwcHbbLoShift", "1u"),
+                        ("UbwcUcheHbbLoShift", "21u")):
+        if not re.search(rf"\b{name}\s*=\s*{re.escape(value)}\b", module):
+            problems.append(f"{MODULE}: the enum does not define {name} = {value} (a6xx.xml.h, "
+                            f"a6xx_gpu.c:1009-1020)")
+    # hbb_lo reaches three blocks at bit 1 and UCHE at bit 21, and nothing else is set on an a630.
+    if "const uint32_t nc_mode=UbwcHbbLoA630<<UbwcHbbLoShift;" not in ubwc:
+        problems.append(f"{MODULE}: ubwc() does not build hbb_lo << 1 as the shared mode word")
+    for reg in ("RbNcModeCntl", "Tpl1NcModeCntl", "SpNcModeCntl"):
+        if f"io->write32(io->cookie,{reg},nc_mode)" not in ubwc:
+            problems.append(f"{MODULE}: ubwc() does not write hbb_lo << 1 into {reg} (a6xx_gpu.c:1009-1018)")
+    if "io->write32(io->cookie,UcheModeCntl,UbwcHbbLoA630<<UbwcUcheHbbLoShift)" not in ubwc:
+        problems.append(f"{MODULE}: ubwc() does not write hbb_lo << 21 into UCHE_MODE_CNTL "
+                        f"(a6xx_gpu.c:1020)")
+    # The order is the function's: RB, TPL1, SP, then UCHE.
+    order = [ubwc.find(f"io->write32(io->cookie,{reg},")
+             for reg in ("RbNcModeCntl", "Tpl1NcModeCntl", "SpNcModeCntl", "UcheModeCntl")]
+    if -1 in order or order != sorted(order):
+        problems.append(f"{MODULE}: ubwc() does not write RB, TPL1, SP and UCHE in that order "
+                        f"(a6xx_gpu.c:1009-1020)")
+    # None of the other families' arms may appear: those values belong to a610/a640/a650/a660/a690/7c3.
+    for literal in ("0x1eu", "0x3eu", "0x16u", "0x400000u"):
+        if literal in ubwc:
+            problems.append(f"{MODULE}: ubwc() carries the {literal} another family would write, and an "
+                            f"a630 sets nothing but hbb_lo")
+    # The service runs it once, after the protect ranges and before the start.
+    ubwc_call = service.find("ring_status=cp.ubwc(&cp_io);")
+    protect_call = service.find("ring_status=cp.protect(&cp_io);")
+    run_call = service.find("cp.run(&cp_io,&ring_,&cfg,&start_fence)")
+    if ubwc_call < 0:
+        problems.append(f"{SERVICE}: the service never runs a6xx_set_ubwc_config")
+    elif protect_call < 0 or run_call < 0 or not (protect_call < ubwc_call < run_call):
+        problems.append(f"{SERVICE}: the UBWC configuration does not sit between the CP protect "
+                        f"ranges and the CP start (a6xx_gpu.c:1333)")
+    if service.count("cp.ubwc(") != 1:
+        problems.append(f"{SERVICE}: cp.ubwc appears {service.count('cp.ubwc(')} times, not once")
+    # And the host test pins the four writes and the refusal.
+    for needle, why in (
+        ("CHECK(init.ubwc(&io)==kIOReturnSuccess)", "UBWC case"),
+        ("CHECK(peer.writes.size()==4)", "four UBWC writes"),
+        ("CHECK(peer.writes[0]==0x8e08 && peer.regs[0x8e08]==0x4)", "RB_NC_MODE_CNTL value"),
+        ("CHECK(peer.writes[3]==0x0e01 && peer.regs[0x0e01]==0x400000)",
+         "UCHE_MODE_CNTL value, which carries hbb_lo at bit 21"),
+        ("init.ubwc(&no_write)==kIOReturnBadArgument && peer.writes.empty()",
+         "missing-write32 refusal"),
+    ):
+        if needle not in test:
+            problems.append(f"{TEST}: the {why} is not pinned")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", default=str(ROOT))
@@ -414,6 +474,7 @@ def main():
     check_start_budget(header, service, problems)
     check_preamble(module, header, service, test, problems)
     check_protect(module, header, service, test, problems)
+    check_ubwc(module, header, service, test, problems)
 
     if problems:
         for problem in problems:
@@ -431,7 +492,9 @@ def main():
           "arm of every family choice and no GBIF halt, because a6xx_has_gbif() answers false for an "
           "a630), and confines the CP to the register ranges the chip has with the CP_PROTECT control "
           "word and thirty-two a630 entries a6xx_set_cp_protect writes (a6xx_gpu.c:900-945), "
-          "while the a7xx sequence leaves both registers alone")
+          "while the a7xx sequence leaves both registers alone, and takes an a630's UBWC parameters "
+          "rather than the a650 family's (hbb_lo = 2, so RB, TPL1 and SP receive 0x4 and UCHE receives "
+          "0x400000; a6xx_gpu.c:947-1021)")
     return 0
 
 

@@ -223,9 +223,29 @@ int main()
         peer.fail_write=peer.writes.size()+1;
         CHECK(init.protect(&io)==kIOReturnIOError && init.poisoned() && peer.writes.empty());
     }
+    /* a6xx_set_ubwc_config() (a6xx_gpu.c:947-1021) for an a630: every arm that changes a parameter belongs to
+     * another family, so the four registers get hbb_lo = 2 and nothing else. Three of them carry it at bit 1,
+     * UCHE at bit 21 -- the a650 family would have written 0x1e, 0x16, 0x3e and 0x400000 here. */
+    {
+        reset();NativeAdrenoCpInit init;
+        CHECK(init.ubwc(&io)==kIOReturnSuccess);
+        CHECK(peer.writes.size()==4);
+        CHECK(peer.writes[0]==0x8e08 && peer.regs[0x8e08]==0x4);
+        CHECK(peer.writes[1]==0xb604 && peer.regs[0xb604]==0x4);
+        CHECK(peer.writes[2]==0xae02 && peer.regs[0xae02]==0x4);
+        CHECK(peer.writes[3]==0x0e01 && peer.regs[0x0e01]==0x400000);
+        /* Refusals precede MMIO. */
+        reset();
+        CHECK(init.ubwc(nullptr)==kIOReturnBadArgument);
+        NativeAdrenoRingIo no_write{&peer,nullptr,read32,barrier,nullptr,nullptr};
+        CHECK(init.ubwc(&no_write)==kIOReturnBadArgument && peer.writes.empty());
+        peer.fail_write=peer.writes.size()+2;
+        CHECK(init.ubwc(&io)==kIOReturnIOError && init.poisoned() && peer.writes.size()==1);
+    }
     std::printf("PASS: 1 exact CP_ME_INIT sequence with SQE base, 8 pre-MMIO refusals, 1 SQE write failure and 1 ring commit failure over a software CP register peer\n");
     std::printf("PASS: A6xx CP init sends one 8-dword CP_ME_INIT with no thread control and no power-up list\n");
     std::printf("PASS: the SECVID_TRUST_CNTL write that leaves secure mode hits 0x0f400 exactly once and refuses without MMIO\n");
     std::printf("PASS: the a630 hw_init preamble zeroes the trusted range, turns on 64-bit addressing for twelve blocks and skips the GBIF halt an a630 does not have\n");
     std::printf("PASS: a6xx_set_cp_protect's control word and all thirty-two a630 ranges land in CP_PROTECT in order, with the open-ended span in the last slot\n");
+    std::printf("PASS: a6xx_set_ubwc_config leaves an a630 at hbb_lo 2, so RB, TPL1 and SP take 0x4 and UCHE takes 0x400000\n");
 }

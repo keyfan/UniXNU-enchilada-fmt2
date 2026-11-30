@@ -62,6 +62,15 @@ enum : uint32_t {
     CpProtect0 = 0x0850,
     CpProtectSlots = 32,
     CpProtectWord = 0xbu,
+    /* a6xx_set_ubwc_config() (a6xx_gpu.c:947-1021): the four registers that carry the compressed-surface
+     * parameters, and the two bits of hbb_lo an a630 keeps (the function's own default). */
+    RbNcModeCntl = 0x8e08,
+    Tpl1NcModeCntl = 0xb604,
+    SpNcModeCntl = 0xae02,
+    UcheModeCntl = 0x0e01,
+    UbwcHbbLoA630 = 2u,
+    UbwcHbbLoShift = 1u,
+    UbwcUcheHbbLoShift = 21u,
     CpThreadControlOpcode = 0x17,
     CpMeInitOpcode = 0x48,
     CpConcurrentBinDisable = 1u << 27,
@@ -213,6 +222,24 @@ IOReturn NativeAdrenoCpInit::protect(const NativeAdrenoRingIo *io)
         if(io->write32(io->cookie,CpProtect0+slot,ranges[slot]))return poison();
     }
     if(io->write32(io->cookie,CpProtect0+(CpProtectSlots-1u),ranges[CpProtectSlots-1u]))return poison();
+    return kIOReturnSuccess;
+}
+IOReturn NativeAdrenoCpInit::ubwc(const NativeAdrenoRingIo *io)
+{
+    /* a6xx_set_ubwc_config() (a6xx_gpu.c:947-1021) is called from hw_init() between the perf-counter
+     * enable and the hang-detect window (:1333). Its defaults are the a630's: hbb_lo = 2, and hbb_hi,
+     * min_acc_len, ubwc_mode, amsbc, rgb565_predicator and uavflagprd_inv all zero, because the only
+     * arms that set any of them belong to a610, a619_holi, a640, a650/a660, a690 and 7c3. So three of
+     * the four registers receive the same word -- hbb_lo << 1 -- and the fourth receives
+     * hbb_lo << 21, which is where UCHE keeps the same two bits. A UBWC surface decoded under another
+     * family's hbb_lo is read from the wrong bank and shows up as a tiled image, not as a fault, so
+     * getting this from the a650 row would look like success until something was drawn. */
+    if(!io || !io->write32)return kIOReturnBadArgument;
+    const uint32_t nc_mode=UbwcHbbLoA630<<UbwcHbbLoShift;
+    if(io->write32(io->cookie,RbNcModeCntl,nc_mode))return poison();
+    if(io->write32(io->cookie,Tpl1NcModeCntl,nc_mode))return poison();
+    if(io->write32(io->cookie,SpNcModeCntl,nc_mode))return poison();
+    if(io->write32(io->cookie,UcheModeCntl,UbwcHbbLoA630<<UbwcUcheHbbLoShift))return poison();
     return kIOReturnSuccess;
 }
 IOReturn NativeAdrenoCpInit::run(const NativeAdrenoRingIo *io,NativeAdrenoRing *ring,

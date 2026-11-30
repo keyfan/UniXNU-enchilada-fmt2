@@ -64,6 +64,14 @@ public:
      * LAST_SPAN_INF_RANGE leaves open-ended -- in slot 31. Without it a malformed command stream can
      * write any register in the space and the damage surfaces in an unrelated block. */
     IOReturn protect(const NativeAdrenoRingIo *);
+    /* a6xx_set_ubwc_config() (a6xx_gpu.c:947-1021): the compressed-surface decode parameters. An a630
+     * takes every default the function starts with -- hbb_lo = 2 ("HBB = 15", the comment above it), and
+     * zero for hbb_hi, min_acc_len, ubwc_mode, amsbc, rgb565_predicator and uavflagprd_inv -- so the four
+     * registers come out as 0x4, 0x4, 0x4 and 0x400000 rather than as the a650 family's 0x1e, 0x16, 0x3e
+     * and 0x400000. A texture allocated with UBWC and decoded under the wrong hbb_lo is read out of the
+     * wrong bank, which shows up as a tiled image, not as a fault. a618 is the one family that returns
+     * before writing anything; an a630 is not it. */
+    IOReturn ubwc(const NativeAdrenoRingIo *);
     bool completed() const {return done_;}
     /* A GPU restart puts the CP back at reset, so CP_ME_INIT must be sent again: a6xx_recover() runs
      * a6xx_hw_init() and a6xx_cp_init() exactly as the first bring-up did. done_ was one-shot, which
