@@ -120,6 +120,30 @@ int main(void)
         assert(g.writes == before);
         assert(g.r[0x800 / 4] == 0x80000010u);
     }
-    puts("sdm845-gmu-smmu: geometry, defaults, install, refusals and fault decode passed");
+    /* The selector is the one rule, and it reads: a caller that only needs a slot (the GPU context's
+     * stream 0 in the driver) must not be able to get one by writing anything. */
+    {
+        Fake g; memset(&g, 0, sizeof(g));
+        unsigned scanned = 0;
+        uint32_t slot = 0;
+        Sdm845GmuSmmuIo gio = {&g, f_read, f_write, f_barrier, f_wait};
+        assert(Sdm845GmuSmmuSelectSlot(&gio, 5u, &slot, &scanned) == 1);
+        assert(slot == 0u && scanned == 8u && g.writes == 0u);
+        g.r[0x800 / 4] = 0x80000004u;
+        assert(Sdm845GmuSmmuSelectSlot(&gio, 5u, &slot, &scanned) == 1);
+        assert(slot == 1u && scanned == 8u && g.writes == 0u);
+        assert(Sdm845GmuSmmuSelectSlot(&gio, 4u, &slot, &scanned) == 1);
+        assert(slot == 0u && scanned == 1u && g.writes == 0u);
+        g.r[0x80c / 4] = 0x80000005u;
+        assert(Sdm845GmuSmmuSelectSlot(&gio, 5u, &slot, &scanned) == 1);
+        assert(slot == 3u && scanned == 4u && g.writes == 0u);
+        {
+            unsigned s;
+            for (s = 0; s < 8u; ++s) g.r[(0x800 + s * 4) / 4] = 0x80000000u | (0x20u + s);
+        }
+        assert(Sdm845GmuSmmuSelectSlot(&gio, 5u, &slot, &scanned) == 0);
+        assert(slot == 0xffffffffu && scanned == 8u && g.writes == 0u);
+    }
+    puts("sdm845-gmu-smmu: geometry, defaults, install, the selector, refusals and fault decode passed");
     return 0;
 }

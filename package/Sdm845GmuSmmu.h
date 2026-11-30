@@ -77,6 +77,12 @@ typedef struct {
 /* Read the geometry and the current context-bank state; changes nothing. */
 int Sdm845GmuSmmuProbe(const Sdm845GmuSmmuIo *io, Sdm845GmuSmmuResult *result);
 
+/* Choose the stream-match slot `sid` would take, without writing anything: an entry that already routes
+ * exactly this SID is reused, else the first invalid entry, else *slot = 0xffffffffu and 0 returns. The
+ * caller that only needs the slot (a second context deciding where its own stream can live) uses this
+ * instead of copying the rule; Sdm845GmuSmmuInstall() uses it too, so there is one rule. */
+int Sdm845GmuSmmuSelectSlot(const Sdm845GmuSmmuIo *io, uint32_t sid, uint32_t *slot, unsigned *scanned);
+
 /* Program context bank `cbndx`, route `sid` to it and synchronise the TLB. Every write is read back
  * into the result; a mismatch returns 0. The stream-match entry is chosen, not assumed: see the slot rule
  * above. */

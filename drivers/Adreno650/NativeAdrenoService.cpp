@@ -28,6 +28,7 @@
 #include "NativeAdrenoPwrup.h"
 #include "NativeAdrenoRing.h"
 #include "ShengGmuCommandDb.h"
+#include "Sdm845GmuSmmu.h"
 #include "ShengGmuClock.h"
 #include "ShengGmuClockSource.h"
 #include "ShengGmuPower.h"
@@ -429,7 +430,19 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                      * would route the CP's reads to the firmware's context. */
                     {
                         NativeAdrenoGmuContextReport gpu_report{};
-                        const unsigned gpu_slots[1]={slot};
+                        /* One stream-match entry routes one stream id, so the GPU context cannot borrow
+                         * the GMU's slot: the attach would find a valid SMR for a different SID and
+                         * refuse with Busy. Ask the same selector the board install uses where stream 0
+                         * can live; it reads the table and writes nothing. */
+                        Sdm845GmuSmmuIo pick_io{&window,smmu_read32,smmu_write32,smmu_barrier,
+                            NativeAdrenoKernelTime::wait_us};
+                        uint32_t gpu_slot=0;
+                        unsigned gpu_scanned=0;
+                        if(!Sdm845GmuSmmuSelectSlot(&pick_io,0u,&gpu_slot,&gpu_scanned)) {
+                            IOLog("NativeAdreno: no free stream-match slot for the GPU stream; "
+                                "ring stays unbuilt\n");
+                        } else {
+                        const unsigned gpu_slots[1]={static_cast<unsigned>(gpu_slot)};
                         const unsigned gpu_sids[1]={0u};
                         const IOReturn gpu_status=NativeAdrenoGpuContextBringupRoutes(
                             smmu_base,smmu_bytes,bank,asid,gpu_slots,gpu_sids,1,nullptr,&gpu_report);
@@ -457,6 +470,7 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                     static_cast<unsigned long long>(fence_iova),
                                     static_cast<unsigned long long>(pwrup_iova));
                             }
+                        }
                         }
                     }
 #ifdef NATIVE_ADRENO_HAVE_GMU_RULES

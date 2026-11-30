@@ -3507,9 +3507,10 @@ register.
 `ID1 = 0x20008005` (NUMCB 5, pgshift 12, numpage 8, cb_base 0x8000), the eleven-word context order
 (CBA2R, CBAR, TCR2, TCR, TTBR0, TTBR1, S1_MAIR0/1, SCTLR), a chosen stream-match slot for the
 caller's SID (see below), a `sTLBIALLNSNH` + `sTLBGSYNC` and a read-back of every register, plus
-`Sdm845GmuSmmuFault` for the FSR/FAR/FSYNR0 decode. `package/test_sdm845gmusmmu.c` exercises
-geometry, the measured defaults, install, the two refusal paths and the fault decode against a fake
-register file.
+`Sdm845GmuSmmuFault` for the FSR/FAR/FSYNR0 decode. `Sdm845GmuSmmuSelectSlot` exports the slot rule on
+its own, so a caller that only needs a slot reads the table without writing. `package/test_sdm845gmusmmu.c`
+exercises geometry, the measured defaults, install, the selector, the refusal paths and the fault decode
+against a fake register file.
 
 ## The GMU's stream-match slot is not slot 0
 
@@ -3549,11 +3550,37 @@ rule, the match/free/refuse rules, the read-back aimed at the chosen slot, the a
 in the host test. Its ok line:
 
     ok: the GMU SMMU code writes the eleven-word context in order, chooses the stream-match slot
-    instead of assuming slot 0 (reusing a match, taking the first free entry, refusing a full table
-    before any write), and the board default (stream 5) agrees with the tree while the measured
-    SMR0 = 0x80000004 stays recorded
+    through one selector instead of assuming slot 0 (reusing a match, taking the first free entry,
+    refusing a full table before any write), the driver asks that selector for the GPU's own stream
+    instead of borrowing the GMU's slot, and the board default (stream 5) agrees with the tree while
+    the measured SMR0 = 0x80000004 stays recorded
 
-Eight mutations under `work/tmp/gmu_smmu_negatives.py` exit 1: the recorded `SMR0` value changed, a
+Thirteen mutations under `work/tmp/gmu_smmu_negatives.py` exit 1: the recorded `SMR0` value changed, a
 slot write aimed at the context bank again, the reuse rule dropped, the first-free rule dropped, the
-full-table refusal dropped, the scan moved after the writes, the read-back aimed at slot 0, and the
-test no longer pinning the refusal.
+full-table refusal dropped, the selector given a write, the install given its own copy of the rule, the
+install no longer asking the selector, the GPU context borrowing the GMU's slot again, the GPU context
+no longer asking for a slot, the read-back aimed at slot 0, and the test no longer pinning the refusal
+or the selector.
+
+## One stream-match slot routes one stream
+
+The driver builds two SMMU contexts on the same window. The GMU context carries the firmware's stream
+(`iommus = <&adreno_smmu 5>` in the SoC tree, the `gpu-sid` boot argument on the driver side). The GPU
+context carries the CP's own stream, which is 0 (`iommus = <&adreno_smmu 0>`), because the ring, the
+SQE image and the power-up list are read through it. `NativeAdrenoService.cpp` passed
+`const unsigned gpu_slots[1]={slot};` - the GMU context's slot - to the second attach.
+
+One SMR entry pairs one stream ID with one context bank, and the kit says so in its contract:
+"All target S2CRs must already fault; valid target SMRs must be exact matches. ... No masked
+attachment, bypass, privilege override, implicit slot selection or context reassignment is
+supported." With the GMU's entry live, the GPU attach scans the same slot, finds a valid SMR for a
+different SID, and returns `ArmSmmu4KBusy`. The GPU context never comes up, `gpu_context_ready_` stays
+false, the ring branch is never reached, and the CP never starts - a failure with no register write to
+blame, only two callers that thought the slot was theirs.
+
+`Sdm845GmuSmmuSelectSlot(io, sid, &slot, &scanned)` is the rule, exported from the board module: an
+entry that already routes exactly this SID is reused, else the first invalid entry, else
+`0xffffffffu`. It reads and writes nothing else, and `Sdm845GmuSmmuInstall` now calls it instead of
+carrying a second copy. The driver binds the live window through `Sdm845GmuSmmuIo` and asks for the
+GPU's slot before the attach; a full table logs `no free stream-match slot for the GPU stream` and
+leaves the ring unbuilt rather than attaching on top of another master's route.

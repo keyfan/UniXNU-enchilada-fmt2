@@ -47,6 +47,33 @@ int Sdm845GmuSmmuProbe(const Sdm845GmuSmmuIo *io, Sdm845GmuSmmuResult *r)
     return 1;
 }
 
+int Sdm845GmuSmmuSelectSlot(const Sdm845GmuSmmuIo *io, uint32_t sid, uint32_t *slot, unsigned *scanned)
+{
+    unsigned index = 0, used = 0xffffffffu, looked = 0;
+    if (!io || !io->read32 || !slot) return 0;
+    *slot = 0xffffffffu;
+    if (scanned) *scanned = 0;
+    /* Every entry is read, not just up to the first free one: a match further down the table is still
+     * better than taking a free slot, because it leaves the routing the machine already had. */
+    for (index = 0; index < 8u; ++index) {
+        uint32_t smr = 0, s2cr = 0;
+        ++looked;
+        if (rd(io, Sdm845SmmuGr0Smr0 + index * 4u, &smr) ||
+            rd(io, Sdm845SmmuGr0S2cr0 + index * 4u, &s2cr))
+            return 0;
+        (void)s2cr;
+        if ((smr & SDM845_SMMU_SMR_VALID) && (smr & 0xffffu) == (sid & 0xffffu)) {
+            used = index;
+            break;
+        }
+        if (!(smr & SDM845_SMMU_SMR_VALID) && used == 0xffffffffu)
+            used = index;
+    }
+    if (scanned) *scanned = looked;
+    *slot = used;
+    return used != 0xffffffffu;
+}
+
 int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *c, Sdm845GmuSmmuResult *r)
 {
     if (!io || !c || !r) return 0;
@@ -63,23 +90,12 @@ int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *c
      * that routes a different stream. The context bank is not the slot: one bank can be reached by several
      * streams and the register index is the stream's, not the bank's. */
     {
-        unsigned slot = 0, used = 0xffffffffu, scanned = 0;
-        for (slot = 0; slot < 8u; ++slot) {
-            uint32_t smr = 0, s2cr = 0;
-            ++scanned;
-            if (rd(io, Sdm845SmmuGr0Smr0 + slot * 4u, &smr) ||
-                rd(io, Sdm845SmmuGr0S2cr0 + slot * 4u, &s2cr))
-                return 0;
-            if ((smr & SDM845_SMMU_SMR_VALID) && (smr & 0xffffu) == (c->sid & 0xffffu)) {
-                used = slot;
-                break;
-            }
-            if (!(smr & SDM845_SMMU_SMR_VALID) && used == 0xffffffffu)
-                used = slot;
-        }
+        uint32_t used = 0xffffffffu;
+        unsigned scanned = 0;
+        const int chosen = Sdm845GmuSmmuSelectSlot(io, c->sid, &used, &scanned);
         r->smr_scanned = scanned;
         r->smr_index = used;
-        if (used == 0xffffffffu)
+        if (!chosen)
             return 0;
         if (wr(io, Sdm845SmmuGr0Smr0 + used * 4u, SDM845_SMMU_SMR_VALID | (c->sid & 0xffffu)) ||
             wr(io, Sdm845SmmuGr0S2cr0 + used * 4u, (c->cbndx & 0xffu)) ||

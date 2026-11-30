@@ -38,6 +38,8 @@ MODULE = "package/Sdm845GmuSmmu.c"
 TEST = "package/test_sdm845gmusmmu.c"
 ATTACH = "package/Sdm845GpuAttach.c"
 DTSI = "../UniXNU-sdm845-common/dts/sdm845.dtsi"
+SERVICE = "drivers/Adreno650/NativeAdrenoService.cpp"
+STREAMS = "kits/ArmSmmu4K/ArmSmmu4KStreams.h"
 
 # The measured register file (Sdm845GmuSmmu.h's comment, format-1 probe).
 OFFSETS = {
@@ -169,6 +171,27 @@ def check_geometry(root, problems):
             problems.append(f"{MODULE}: {message}")
 
 
+def check_select_slot(root, problems):
+    module = mask(read(root / MODULE))
+    body = function_body(module, "Sdm845GmuSmmuSelectSlot")
+    if not body:
+        problems.append(f"{MODULE}: Sdm845GmuSmmuSelectSlot() is missing")
+        return
+    for needle, message in (
+        ("for (index = 0; index < 8u; ++index)", "the selector does not scan the eight slots"),
+        ("(smr & 0xffffu) == (sid & 0xffffu)", "the selector does not reuse the slot that routes the SID"),
+        ("if (!(smr & SDM845_SMMU_SMR_VALID) && used == 0xffffffffu)",
+         "the selector does not take the first invalid slot"),
+        ("*slot = 0xffffffffu;", "the selector does not report a refusal as 0xffffffff"),
+        ("return used != 0xffffffffu;", "the selector does not refuse a full table"),
+    ):
+        if needle not in body:
+            problems.append(f"{MODULE}: {message}")
+    # A selector that writes is not a selector: the install owns every write.
+    if "wr(io," in body:
+        problems.append(f"{MODULE}: the slot selector writes to the SMMU")
+
+
 def check_install(root, problems):
     module = mask(read(root / MODULE))
     body = function_body(module, "Sdm845GmuSmmuInstall")
@@ -184,18 +207,16 @@ def check_install(root, problems):
         positions.append(index)
     if positions != sorted(positions):
         problems.append(f"{MODULE}: the context-bank writes are not in the eleven-word order")
-    # The slot scan must come before the first context-bank write and before the SMR write.
-    scan = body.find("for (slot = 0; slot < 8u; ++slot)")
+    # The slot must be chosen before the first context-bank write and before the SMR write, and the
+    # install must not carry a second copy of the rule.
+    scan = body.find("Sdm845GmuSmmuSelectSlot(io, c->sid, &used, &scanned)")
     first_write = body.find("gr1 + 0x800u + c->cbndx * 4u")
-    if scan < 0 or first_write < 0 or scan > first_write:
+    if scan < 0:
+        problems.append(f"{MODULE}: the install does not ask the selector for its slot")
+    elif first_write < 0 or scan > first_write:
         problems.append(f"{MODULE}: the stream-match slot is not chosen before the first write")
-    # Match first, then free; never overwrite a valid entry routing a different stream.
-    if "if ((smr & SDM845_SMMU_SMR_VALID) && (smr & 0xffffu) == (c->sid & 0xffffu))" not in body:
-        problems.append(f"{MODULE}: the install does not reuse the slot that already routes the SID")
-    if "if (!(smr & SDM845_SMMU_SMR_VALID) && used == 0xffffffffu)" not in body:
-        problems.append(f"{MODULE}: the install does not take the first invalid slot")
-    if "if (used == 0xffffffffu)\n            return 0;" not in body:
-        problems.append(f"{MODULE}: a full stream-match table is not refused")
+    if "for (slot = 0; slot < 8u; ++slot)" in body:
+        problems.append(f"{MODULE}: the install carries its own copy of the slot rule")
     if "wr(io, Sdm845SmmuGr0Smr0 + used * 4u, SDM845_SMMU_SMR_VALID | (c->sid & 0xffffu))" not in body:
         problems.append(f"{MODULE}: the stream-match write is not aimed at the chosen slot")
     if "Sdm845SmmuGr0Smr0 + c->cbndx * 4u" in body:
@@ -228,9 +249,32 @@ def check_tests(root, problems):
         ("gr.smr_index == 0xffffffffu && gr.smr_scanned == 8u", "the full-table refusal is not pinned"),
         ("g.writes == before", "the full-table refusal does not prove no write happened"),
         ("0x80000004u", "the measured SMR0 value is not pinned"),
+        ("Sdm845GmuSmmuSelectSlot(&gio, 5u, &slot, &scanned) == 1", "the selector is not exercised"),
+        ("slot == 1u && scanned == 8u && g.writes == 0u", "the selector's occupied-slot case is not pinned"),
+        ("slot == 0xffffffffu && scanned == 8u && g.writes == 0u", "the selector's refusal case is not pinned"),
     ):
         if needle not in test:
             problems.append(f"{TEST}: {message}")
+
+
+def check_driver(root, problems):
+    raw = read(root / SERVICE)
+    service = mask(raw)
+    if '#include "Sdm845GmuSmmu.h"' not in raw:
+        problems.append(f"{SERVICE}: the driver does not include the board's SMMU header")
+    if "Sdm845GmuSmmuSelectSlot(&pick_io,0u,&gpu_slot,&gpu_scanned)" not in service:
+        problems.append(f"{SERVICE}: the GPU context does not ask for its own stream-match slot")
+    if "const unsigned gpu_slots[1]={static_cast<unsigned>(gpu_slot)};" not in service:
+        problems.append(f"{SERVICE}: the GPU context does not attach on the slot the selector chose")
+    # The GMU's slot is the GMU's: handing it to the GPU context is the defect this rule exists for.
+    if "const unsigned gpu_slots[1]={slot};" in service:
+        problems.append(f"{SERVICE}: the GPU context still borrows the GMU's stream-match slot")
+    if "no free stream-match slot for the GPU stream" not in raw:
+        problems.append(f"{SERVICE}: a full table does not stop the GPU context from attaching")
+    # The kit's contract is why one slot cannot carry two streams; quote it so the rule has a reason.
+    streams = read(root / STREAMS)
+    if "implicit slot selection" not in streams:
+        problems.append(f"{STREAMS}: the no-implicit-slot contract is not recorded")
 
 
 def main():
@@ -243,6 +287,8 @@ def main():
     check_geometry(root, problems)
     check_install(root, problems)
     check_defaults(root, problems)
+    check_select_slot(root, problems)
+    check_driver(root, problems)
     check_tests(root, problems)
     if problems:
         for problem in problems:
@@ -250,9 +296,10 @@ def main():
         return 1
     print(
         "ok: the GMU SMMU code writes the eleven-word context in order, chooses the stream-match "
-        "slot instead of assuming slot 0 (reusing a match, taking the first free entry, refusing a "
-        "full table before any write), and the board default (stream 5) agrees with the tree while "
-        "the measured SMR0 = 0x80000004 stays recorded"
+        "slot through one selector instead of assuming slot 0 (reusing a match, taking the first "
+        "free entry, refusing a full table before any write), the driver asks that selector for the "
+        "GPU's own stream instead of borrowing the GMU's slot, and the board default (stream 5) "
+        "agrees with the tree while the measured SMR0 = 0x80000004 stays recorded"
     )
     return 0
 
