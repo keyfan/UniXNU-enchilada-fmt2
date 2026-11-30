@@ -28,6 +28,7 @@ OFFSETS = {
     "SDM845_UFS_TX_SYMBOL_BRANCH": 0x77014,
     "SDM845_UFS_RX_SYMBOL0_BRANCH": 0x77018,
     "SDM845_UFS_RX_SYMBOL1_BRANCH": 0x770A8,
+    "SDM845_UFS_BCR": 0x77000,
 }
 BRANCH_ORDER = ("AHB", "AXI", "AGGRE_AXI", "UNIPRO", "ICE", "CLKREF", "PHY_AUX")
 
@@ -94,11 +95,14 @@ def check_header(problems, header):
                            ("SDM845_UFS_BRANCH_ENABLE", 1),
                            ("SDM845_UFS_BRANCH_CLK_OFF", 0x80000000),
                            ("SDM845_UFS_HALT_POLLS", 200),
-                           ("SDM845_UFS_HALT_DELAY_US", 10)):
+                           ("SDM845_UFS_HALT_DELAY_US", 10),
+                           ("SDM845_UFS_BCR_BIT", 1)):
         value = define_value(masked, name)
         if value != expected:
             problems.append(f"Sdm845UfsPower.h: {name} is {value}, expected {expected}")
     raw = header
+    if "deassert" not in raw or "block reset" not in raw:
+        problems.append("Sdm845UfsPower.h: the controller's block reset and its deassert are not written down")
     if "BRANCH_HALT_SKIP" not in raw:
         problems.append("Sdm845UfsPower.h: the symbol gates' halt-skip reason is not written down")
     if "PHY driver owns them" not in raw and "PHY owns them" not in raw and "the\n * QMP PHY" not in raw:
@@ -142,14 +146,40 @@ def check_module(problems, module):
     if "if (!result->gdsc_on) return Sdm845UfsPowerStateMismatch;" not in power:
         problems.append("Sdm845UfsPower.c: a GDSC that never reports on is not refused")
 
+    reset = body(masked, "static Sdm845UfsPowerStatus deassert_reset(")
+    if not reset:
+        problems.append("Sdm845UfsPower.c: the block-reset deassert is missing")
+    else:
+        if "read_reg(io, SDM845_UFS_BCR, &value)" not in reset:
+            problems.append("Sdm845UfsPower.c: the deassert does not read the reset register first")
+        if "value & ~SDM845_UFS_BCR_BIT" not in reset:
+            problems.append("Sdm845UfsPower.c: the deassert does not clear the reset bit")
+        if "read_reg(io, SDM845_UFS_BCR, &result->bcr_after)" not in reset:
+            problems.append("Sdm845UfsPower.c: the deassert does not read the reset bit back")
+        if "result->bcr_after & SDM845_UFS_BCR_BIT" not in reset:
+            problems.append("Sdm845UfsPower.c: the deassert does not check that the bit stayed clear")
+        if "result->bcr_deasserted = 1;" not in reset:
+            problems.append("Sdm845UfsPower.c: the deassert does not record that it took")
+    if "return deassert_reset(io, result);" not in power:
+        problems.append("Sdm845UfsPower.c: Sdm845UfsPowerUp never deasserts the controller reset")
+    elif power.find("return deassert_reset(io, result);") < power.find("result->all_on"):
+        problems.append("Sdm845UfsPower.c: the reset is deasserted before the branches are on")
+
 
 def check_test(problems, test):
     cold = body(test, "static int case_cold_board(")
     warm = body(test, "static int case_idempotent(")
     stuck = body(test, "static int case_gdsc_stuck(")
     branch = body(test, "static int case_branch_stuck(")
-    if "fake.writes == 8u" not in cold:
-        problems.append("test_sdm845ufspower.c: the cold-board case does not pin one write per register")
+    if "fake.writes == 9u" not in cold:
+        problems.append("test_sdm845ufspower.c: the cold-board case does not count the block-reset write")
+    if "result.bcr_deasserted == 1u" not in cold:
+        problems.append("test_sdm845ufspower.c: the cold-board case does not pin the deassert")
+    stuck_reset = body(test, "static int case_reset_stuck(")
+    if "Sdm845UfsPowerStateMismatch" not in stuck_reset:
+        problems.append("test_sdm845ufspower.c: the stuck-reset case does not expect a mismatch")
+    if "result.bcr_deasserted == 0u" not in stuck_reset:
+        problems.append("test_sdm845ufspower.c: the stuck-reset case does not pin the failed deassert")
     if "result.polls == 8u" not in cold:
         problems.append("test_sdm845ufspower.c: the cold-board case does not pin one poll per register")
     if "fake.writes == 0u" not in warm:
@@ -171,10 +201,11 @@ def main():
         for problem in problems:
             print(f"FAIL: {problem}")
         return 1
-    print("ok: the UFS power module carries the driver's eight offsets and three symbol gates "
-          "(unvoted, the PHY's), brings the PHY domain up before any branch, waits for each "
-          "branch's clock-off bit, and its host test pins the eight writes, the idempotent "
-          "second call and the refusal paths")
+    print("ok: the UFS power module carries the driver's eight offsets, the controller's block "
+          "reset and the three symbol gates (unvoted, the PHY's), brings the PHY domain up before "
+          "any branch, waits for each branch's clock-off bit, deasserts the block reset last and "
+          "reads it back, and its host test pins the nine writes, the idempotent second call, the "
+          "stuck reset and every refusal path")
     return 0
 
 

@@ -1265,12 +1265,25 @@ Three more gates are documented and deliberately not voted: the TX symbol-0
 the QMP PHY starts the lane that needs them. Claiming that hand-off from this
 module would be a claim it cannot verify.
 
-`scripts/check-ufs-power.py` holds the offsets, the order, the halt poll and the
-three unvoted gates; `work/tmp/ufs_power_negatives.py` has ten mutations for it
-(a gate moved onto the TX symbol register, the power-on bit changed, the budget
-halved, the halt-skip reason deleted, a symbol gate voted, two branches swapped,
-an enable write with no read before it, a branch that stops waiting, a collapsed
-domain accepted, a pinned write count) and each one is caught.
+`scripts/check-ufs-power.py` holds the offsets, the order, the halt poll, the
+block reset and the three unvoted gates; `work/tmp/ufs_power_negatives.py` has
+eighteen mutations for it (a gate moved onto the TX symbol register, the power-on
+bit changed, the budget halved, the halt-skip reason deleted, the block-reset
+address moved, the reset explanation deleted, a symbol gate voted, two branches
+swapped, an enable write with no read before it, a branch that stops waiting, a
+collapsed domain accepted, a deassert that writes without reading, a deassert
+that writes the bit back, a deassert without a read-back, a power-up that never
+deasserts, a pinned write count, a stuck reset that stops being pinned, and an
+idempotence pin that disappears) and each one is caught.
+
+The controller also has a block reset, `gcc_ufs_phy_bcr` at `0x77000`, bit 0.
+`drivers/clk/qcom/reset.c` defines `qcom_reset_assert()` as setting that bit and
+`qcom_reset_deassert()` as clearing it, and nothing in this port had ever
+deasserted it — every register read could have been to a block held in reset.
+The module now reads the register, clears the bit if it is set, reads it back,
+and returns `StateMismatch` if it did not take; the deassert happens after the
+AHB branch reports on, because a reset write on a gated block is dropped like
+any other.
 
 ## The UFS command path
 

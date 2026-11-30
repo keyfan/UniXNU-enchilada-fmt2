@@ -17,6 +17,7 @@ typedef struct {
     unsigned reads;
     unsigned waits;
     int stuck_gdsc;
+    int stuck_bcr;
     int stuck_branch;   /* index, or -1 */
     long fail_read_at;  /* read number counted from 1, or -1 */
     long fail_write_at;
@@ -44,6 +45,13 @@ static int fake_write(void *cookie, uint32_t address, uint32_t value)
     if (!in_range(address)) return -1;
     if (fake->fail_write_at > 0 && (long)fake->writes == fake->fail_write_at) return -1;
     fake->regs[address / 4u] = value;
+    if (address == SDM845_UFS_BCR) {
+        /* A reset that does not take keeps the block held. */
+        fake->regs[address / 4u] = fake->stuck_bcr
+            ? (value | SDM845_UFS_BCR_BIT)
+            : (value & ~SDM845_UFS_BCR_BIT);
+        return 0;
+    }
     if (address == SDM845_UFS_GDSCR) {
         if (!fake->stuck_gdsc && (value & SDM845_UFS_GDSCR_SW_COLLAPSE) == 0u)
             fake->regs[address / 4u] |= SDM845_UFS_GDSCR_PWR_ON;
@@ -74,6 +82,7 @@ static void cold_board(Fake *fake)
     fake->stuck_branch = -1;
     fake->fail_read_at = -1;
     fake->fail_write_at = -1;
+    fake->regs[SDM845_UFS_BCR / 4u] = SDM845_UFS_BCR_BIT;
     fake->regs[SDM845_UFS_GDSCR / 4u] = SDM845_UFS_GDSCR_SW_COLLAPSE;
     const uint32_t branches[] = {
         SDM845_UFS_AHB_BRANCH, SDM845_UFS_AXI_BRANCH, SDM845_UFS_AGGRE_AXI_BRANCH,
@@ -86,6 +95,7 @@ static void cold_board(Fake *fake)
 static void warm_board(Fake *fake)
 {
     cold_board(fake);
+    fake->regs[SDM845_UFS_BCR / 4u] = 0u;
     fake->regs[SDM845_UFS_GDSCR / 4u] = SDM845_UFS_GDSCR_PWR_ON;
     const uint32_t branches[] = {
         SDM845_UFS_AHB_BRANCH, SDM845_UFS_AXI_BRANCH, SDM845_UFS_AGGRE_AXI_BRANCH,
@@ -114,6 +124,7 @@ static int case_geometry(void)
     CHECK(SDM845_UFS_TX_SYMBOL_BRANCH == 0x77014u &&
           SDM845_UFS_RX_SYMBOL0_BRANCH == 0x77018u &&
           SDM845_UFS_RX_SYMBOL1_BRANCH == 0x770a8u);
+    CHECK(SDM845_UFS_BCR == 0x77000u && SDM845_UFS_BCR_BIT == 1u);
     CHECK(strcmp(Sdm845UfsPowerBranchName(0), "ahb") == 0);
     CHECK(strcmp(Sdm845UfsPowerBranchName(6), "phy-aux") == 0);
     CHECK(strcmp(Sdm845UfsPowerBranchName(7), "?") == 0);
@@ -130,8 +141,12 @@ static int case_cold_board(void)
     CHECK(result.gdsc_on && result.all_on);
     CHECK((result.gdscr_before & SDM845_UFS_GDSCR_SW_COLLAPSE) != 0u);
     CHECK((result.gdscr_after & SDM845_UFS_GDSCR_PWR_ON) != 0u);
-    CHECK(fake.writes == 8u);       /* one GDSCR + seven branches */
+    CHECK(fake.writes == 9u);       /* one GDSCR, seven branches, one BCR */
     CHECK(result.polls == 8u);      /* one read per register after the write */
+    CHECK(result.bcr_deasserted == 1u);
+    CHECK((result.bcr_before & SDM845_UFS_BCR_BIT) != 0u);
+    CHECK((result.bcr_after & SDM845_UFS_BCR_BIT) == 0u);
+    CHECK((fake.regs[SDM845_UFS_BCR / 4u] & SDM845_UFS_BCR_BIT) == 0u);
     CHECK((result.after[Sdm845UfsBranchAhb] & SDM845_UFS_BRANCH_CLK_OFF) == 0u);
     return 0;
 }
@@ -144,8 +159,25 @@ static int case_idempotent(void)
     Sdm845UfsPowerResult result;
     CHECK(Sdm845UfsPowerUp(&io, &result) == Sdm845UfsPowerSuccess);
     CHECK(result.all_on);
+    CHECK(result.bcr_deasserted == 1u);
+    CHECK((result.bcr_before & SDM845_UFS_BCR_BIT) == 0u);
     CHECK(fake.writes == 0u);
     CHECK(result.polls == 8u);
+    return 0;
+}
+
+static int case_reset_stuck(void)
+{
+    Fake fake;
+    cold_board(&fake);
+    fake.stuck_bcr = 1;
+    Sdm845UfsPowerIo io = io_of(&fake);
+    Sdm845UfsPowerResult result;
+    CHECK(Sdm845UfsPowerUp(&io, &result) == Sdm845UfsPowerStateMismatch);
+    CHECK(result.all_on == 1u);
+    CHECK(result.bcr_deasserted == 0u);
+    CHECK((result.bcr_after & SDM845_UFS_BCR_BIT) != 0u);
+    CHECK(fake.writes == 9u);
     return 0;
 }
 
@@ -233,6 +265,7 @@ int main(void)
     if (case_geometry()) return 1;
     if (case_cold_board()) return 1;
     if (case_idempotent()) return 1;
+    if (case_reset_stuck()) return 1;
     if (case_gdsc_stuck()) return 1;
     if (case_branch_stuck()) return 1;
     if (case_io_errors()) return 1;

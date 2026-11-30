@@ -84,6 +84,29 @@ static void record_branch(Sdm845UfsPowerResult *result, unsigned index, unsigned
     }
 }
 
+/* The controller's block reset: qcom_reset_assert sets bit 0 and deassert
+ * clears it (drivers/clk/qcom/reset.c). The deassert runs after the AHB branch
+ * reports on, and the read-back makes a reset that did not take an error
+ * rather than an assumption. */
+static Sdm845UfsPowerStatus deassert_reset(const Sdm845UfsPowerIo *io,
+                                           Sdm845UfsPowerResult *result)
+{
+    uint32_t value = 0;
+    Sdm845UfsPowerStatus status = read_reg(io, SDM845_UFS_BCR, &value);
+    if (status) return status;
+    result->bcr_before = value;
+    if (value & SDM845_UFS_BCR_BIT) {
+        status = write_reg(io, SDM845_UFS_BCR, value & ~SDM845_UFS_BCR_BIT, result);
+        if (status) return status;
+        io->barrier(io->cookie);
+    }
+    status = read_reg(io, SDM845_UFS_BCR, &result->bcr_after);
+    if (status) return status;
+    if (result->bcr_after & SDM845_UFS_BCR_BIT) return Sdm845UfsPowerStateMismatch;
+    result->bcr_deasserted = 1;
+    return Sdm845UfsPowerSuccess;
+}
+
 Sdm845UfsPowerStatus Sdm845UfsPowerUp(const Sdm845UfsPowerIo *io,
                                       Sdm845UfsPowerResult *result)
 {
@@ -122,7 +145,8 @@ Sdm845UfsPowerStatus Sdm845UfsPowerUp(const Sdm845UfsPowerIo *io,
     result->all_on = result->ahb_on && result->axi_on && result->aggre_axi_on &&
                      result->unipro_on && result->ice_on && result->clkref_on &&
                      result->phy_aux_on;
-    return result->all_on ? Sdm845UfsPowerSuccess : Sdm845UfsPowerStateMismatch;
+    if (!result->all_on) return Sdm845UfsPowerStateMismatch;
+    return deassert_reset(io, result);
 }
 
 const char *Sdm845UfsPowerBranchName(unsigned branch)

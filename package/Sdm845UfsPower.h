@@ -22,6 +22,13 @@
  * BRANCH_HALT_SKIP in the driver -- there is no halt bit to wait on -- and the
  * QMP PHY starts the lane that needs them, so the PHY driver owns them. Voting
  * them from here would claim a hand-off this module cannot verify.
+ *
+ * The controller also has a block reset, gcc_ufs_phy_bcr at 0x77000, bit 0.
+ * The reset controller's assert sets that bit and its deassert clears it
+ * (drivers/clk/qcom/reset.c); nothing in this port deasserted it, so the first
+ * register read could land on a block held in reset. The deassert is done here,
+ * after the AHB branch reports on, and read back so a reset that did not take
+ * is reported rather than assumed.
  */
 #ifndef SDM845_UFS_POWER_H
 #define SDM845_UFS_POWER_H
@@ -36,6 +43,8 @@
 #define SDM845_UFS_ICE_BRANCH 0x00077058u
 #define SDM845_UFS_CLKREF_BRANCH 0x0008c000u
 #define SDM845_UFS_PHY_AUX_BRANCH 0x0007708cu
+#define SDM845_UFS_BCR 0x00077000u
+#define SDM845_UFS_BCR_BIT 1u
 #define SDM845_UFS_TX_SYMBOL_BRANCH 0x00077014u
 #define SDM845_UFS_RX_SYMBOL0_BRANCH 0x00077018u
 #define SDM845_UFS_RX_SYMBOL1_BRANCH 0x000770a8u
@@ -77,6 +86,8 @@ typedef struct {
 typedef struct {
     uint32_t gdscr_before;
     uint32_t gdscr_after;
+    uint32_t bcr_before;
+    uint32_t bcr_after;
     uint32_t before[Sdm845UfsBranchCount];
     uint32_t after[Sdm845UfsBranchCount];
     unsigned polls;
@@ -89,6 +100,7 @@ typedef struct {
     unsigned ice_on : 1;
     unsigned clkref_on : 1;
     unsigned phy_aux_on : 1;
+    unsigned bcr_deasserted : 1;
     unsigned all_on : 1;
 } Sdm845UfsPowerResult;
 
