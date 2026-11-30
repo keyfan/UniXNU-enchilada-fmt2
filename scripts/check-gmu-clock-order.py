@@ -321,6 +321,52 @@ def check_smoke(problems):
         problems.append(f'tests/host/clock_smoke.c does not pin the 200 MHz row (0x{GMU_CFG_200MHZ:x})')
 
 
+def struct_fields(path, name):
+    if not path.is_file():
+        return set()
+    text = mask_comments(path.read_text(encoding='utf-8'))
+    body_at = text.find(f'}} {name};')
+    if body_at < 0:
+        return set()
+    start = text.rfind('typedef struct', 0, body_at)
+    if start < 0:
+        return set()
+    inner = text[text.find('{', start) + 1:body_at]
+    fields = set()
+    for statement in inner.split(';'):
+        statement = re.sub(r':\s*\d+\s*$', '', statement.strip())
+        if not statement:
+            continue
+        for part in statement.split(','):
+            names = re.findall(r'\b([A-Za-z_]\w*)\b', part)
+            if names:
+                fields.add(names[-1])
+    return fields
+
+
+def check_compiled_fields(problems):
+    """The two things the first real driver compile found: a volatile loop counter and a log that
+    names a field the result struct does not have. Both are invisible to this host's parse check."""
+    clock = ROOT / 'drivers/Adreno650/ShengGmuClock.h'
+    if clock.is_file() and re.search(r'for\s*\(\s*volatile\b', clock.read_text(encoding='utf-8')):
+        problems.append('ShengGmuClock.h spins on a volatile counter; clang 18 rejects '
+                        'increment of a volatile-qualified type under -Werror')
+    if not SERVICE.is_file():
+        return
+    text = mask_comments(SERVICE.read_text(encoding='utf-8'))
+    at = text.find('clocks gcc=')
+    if at < 0:
+        return
+    call = text[at:text.find(');', at) + 2] if text.find(');', at) > 0 else ''
+    gcc_fields = struct_fields(ROOT / 'package/Sdm845Gcc.h', 'Sdm845GccResult')
+    gpucc_fields = struct_fields(ROOT / 'package/Sdm845Gpucc.h', 'Sdm845GpuccResult')
+    for prefix, known in (('branches', gcc_fields), ('clocks', gpucc_fields)):
+        for field in sorted(set(re.findall(rf'\b{prefix}\.([A-Za-z_]\w*)', call))):
+            if field not in known:
+                problems.append(f'NativeAdrenoService.cpp\'s clock log reads {prefix}.{field}, and '
+                                f'{prefix}.{field} is not a member of {"Sdm845GccResult" if prefix == "branches" else "Sdm845GpuccResult"}')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--soc', default=str(ROOT.parent / 'UniXNU-sdm845-common'))
@@ -339,6 +385,7 @@ def main():
         check_refusals(text, problems)
     check_call_site(problems)
     check_smoke(problems)
+    check_compiled_fields(problems)
 
     if problems:
         for problem in problems:

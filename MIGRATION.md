@@ -2580,6 +2580,16 @@ enumerators), the bounds rules were whole-file so one function satisfied both, `
 also matched the command-DB mapping, and two smoke assertions appeared in several cases so deleting one
 in the right case passed.
 
+The first real Linux compile of `drivers/Adreno650` then found two more, both invisible to this host's
+parse-only check: the join's fallback wait spun on a `volatile` counter, which clang 18 rejects with
+`increment of object of volatile-qualified type 'volatile unsigned int' is deprecated
+[-Werror,-Wdeprecated-volatile]`, and the service's clock log printed `clocks.writes`, a field the GPUCC
+result does not have (`no member named 'writes' in 'Sdm845GpuccResult'`). The first is now an ordinary
+loop whose body holds the fence; the second prints `clocks.polls`, which is what the GPUCC module counts.
+`check-gmu-clock-order.py` gained two rules for exactly these: no `for (volatile` in the join, and every
+`branches.*`/`clocks.*` field the log reads must exist in the corresponding result struct; the negative
+suite grew to twenty-two and both new cases are caught.
+
 ### The cold start leaves the GX domain off, on purpose
 
 `Sdm845GmuPowerGx()` has existed since the legacy boot tail landed: it sends HFI id 30 with the level,

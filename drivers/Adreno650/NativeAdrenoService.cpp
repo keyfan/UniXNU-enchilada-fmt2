@@ -369,9 +369,10 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                 &branches,&clocks,&power);
             /* Numeric statuses on purpose: both enums are the board modules' own and neither publishes
              * a name table, so printing the number keeps this file from becoming a third copy of them. */
-            IOLog("NativeAdreno: clocks gcc=%d gpucc=%d ready=%u gcc_writes=%u gpucc_writes=%u rcg=0x%x\n",
+            /* The GPUCC result has no write counter; it counts polls. */
+            IOLog("NativeAdreno: clocks gcc=%d gpucc=%d ready=%u gcc_writes=%u gpucc_polls=%u rcg=0x%x\n",
                 static_cast<int>(power.gcc),static_cast<int>(power.gpucc),power.ready,
-                branches.writes,clocks.writes,clocks.rcg_cfg_after);
+                branches.writes,clocks.polls,clocks.rcg_cfg_after);
             if(voted) {
                 IOLog("NativeAdreno: clock tree refused, GMU registers stay untouched\n");
                 return false;

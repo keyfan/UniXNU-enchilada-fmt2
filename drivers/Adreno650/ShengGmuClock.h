@@ -122,7 +122,12 @@ static inline int ShengGmuClockWait(void *cookie, unsigned microseconds)
 {
     const ShengGmuClockWindow *window = (const ShengGmuClockWindow *)cookie;
     if (window && window->wait_us) return window->wait_us(window->wait_cookie, microseconds);
-    for (volatile unsigned spin = 0; spin < microseconds; ++spin) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    /* A volatile loop counter is deprecated in C++20 and rejected by clang 18's
+     * -Wdeprecated-volatile; the fence inside the loop is what keeps it from
+     * being folded away. */
+    for (unsigned spin = 0; spin < microseconds; ++spin) {
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    }
     return 0;
 }
 
