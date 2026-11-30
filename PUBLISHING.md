@@ -1,6 +1,9 @@
 # Publishing the three repositories
 
-The port lives in three working copies that are **not** on any server yet:
+All three are pushed as of 2026-11-30 (`keyfan/UniXNU-fmt2`,
+`keyfan/UniXNU-sdm845-common`, `keyfan/UniXNU-enchilada-fmt2`, branch `main`).
+This file stays as the record of the order and of the invariants the push
+established.
 
 | directory | what it is | who needs it |
 | --- | --- | --- |
@@ -24,18 +27,21 @@ mode today.
    git rev-parse HEAD        # 40 hex digits: this is the pin
    ```
 
-2. **Substitute the three tokens in this repository.** They exist because one
-   commit has to land in two files, and a hand edit that replaced only one of
-   them would leave `unixnu fetch` asking for a commit the feed never names
-   (`scripts/check-manifests.py` refuses that state):
+2. **Substitute the two tokens in this repository.** `feeds.toml` carries both:
 
-   * `feeds.toml`: `git = "REQUIRED_SOC_GIT_URL"` → `https://github.com/<owner>/UniXNU-sdm845-common.git`,
-     `commit = "REQUIRED_SOC_COMMIT"` → the commit from step 1;
-   * `soc.toml` (in the SoC repository): `"source_revision" = "REQUIRED_SOC_REVISION"` → the same commit.
+   * `git = "REQUIRED_SOC_GIT_URL"` → `https://github.com/<owner>/UniXNU-sdm845-common.git`,
+   * `commit = "REQUIRED_SOC_COMMIT"` → the commit from step 1.
 
-   Delete the `local = "../UniXNU-sdm845-common"` line in `feeds.toml` in the
-   same commit: a pinned source and a local fallback are two answers to one
-   question, and the fallback wins silently on the machine that has it.
+   `soc.toml` in the SoC repository names the same repository but carries **no
+   revision**: a tree cannot contain the hash of the commit that contains it, and
+   an earlier draft that repeated the commit there produced an invariant no
+   commit could ever satisfy. `scripts/check-manifests.py` refuses a
+   `source_revision` that reappears, and checks that the two manifests name the
+   same repository.
+
+   The `local = "../UniXNU-sdm845-common"` line is kept for offline work; the
+   pin is authoritative on any machine that has both, because the resolver only
+   falls back to `local` when the pin is still a placeholder.
 
 3. **Push the device repository.**
 
@@ -99,11 +105,12 @@ mode today.
 
 ## What is *not* publishable yet
 
-Four things in this repository are drafts and say so: the SoC pin (above), the
-`REQUIRED_SOC_COMMIT`/`REQUIRED_SOC_GIT_URL` pair, and the two hardware
-measurements the payload cannot take without a booting kernel (`MIGRATION.md`'s
-"Not done yet"). Publishing the three repositories makes `unixnu fetch` and
-`unixnu tree` work on Linux CI; it does not make the kernel boot.
+The three repositories are pushed and the SoC pin is real, so `unixnu fetch` and
+`unixnu tree` can resolve this board on a Linux CI checkout. What is still
+missing is not in these manifests: the catalog entry in the framework's
+`devices.toml` (step 4), and the two hardware measurements the payload cannot
+take without a booting kernel (`MIGRATION.md`'s "Not done yet"). Publishing does
+not make the kernel boot.
 
 The reverse problem is worth naming too: a published pin freezes the SoC layer,
 so every later SoC commit needs a new device commit that moves the pin. That is

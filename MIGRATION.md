@@ -319,24 +319,37 @@ to be caught by the other checkers or by `unixnu porting-record`.
 `scripts/check-publishing.py` answers a different question from the other
 checkers: not "is the tree right" but "would `unixnu fetch` work on the day the
 three draft repositories become public".  In draft mode it prints the value each
-placeholder has to become — today `REQUIRED_SOC_COMMIT` next to
-`43dcd40103f95fbdcaa4be252f5447c1652b5a55`, the SoC checkout's `HEAD` — and
-exits 0; with `--published` it refuses the placeholders, a pin that is not 40
-lowercase hex digits, a pin that contradicts the checkout it came from, a
-`feeds.toml` URL that is neither a placeholder nor `https://host/owner/name`, a
-local draft that is gone, a placeholder with no fallback, a `REQUIRED_` token the
-substitution does not know, a catalog entry whose `revision` is not the device
-`HEAD` or whose `repository` is not `owner/name`, and a device repository with no
-`origin`.  Eleven mutations under `work/tmp/publishing_negatives.py` fail it, and
-`PUBLISHING.md` is the order the edits have to happen in — the SoC push, then one
-commit substituted into two files, then the device push, then the catalog entry,
-then the flag.
+placeholder has to become and exits 0; with `--published` it refuses the
+placeholders, a pin that is not 40 lowercase hex digits, a pin that contradicts
+the checkout it came from, a `feeds.toml` URL that is neither a placeholder nor
+`https://host/owner/name`, a local draft that is gone, a placeholder with no
+fallback, a `REQUIRED_` token the substitution does not know, a catalog entry
+whose `revision` is not the device `HEAD` or whose `repository` is not
+`owner/name`, and a device repository with no `origin`.  Eleven mutations under
+`work/tmp/publishing_negatives.py` fail it, and `PUBLISHING.md` is the order the
+edits have to happen in — the SoC push, then the feed pin, then the device push,
+then the catalog entry, then the flag.
 
 The reason this is a check and not a paragraph: the two failures it prevents are
 both silent.  A stale catalog `revision` installs the *previous* commit, and a
 `local` fallback next to a real pin wins on the one machine that has the draft —
 so the build that reproduces on the author's disk is not the build anybody else
 gets.
+
+#### A tree cannot name its own commit
+
+The first three repositories are pushed (`keyfan/UniXNU-fmt2`,
+`keyfan/UniXNU-sdm845-common`, `keyfan/UniXNU-enchilada-fmt2`, branch `main`),
+and the feed now pins `ac5812bd59bf63a3696798ffc4b0666cd1ffc1de`.  Getting there
+exposed a defect in the gate itself: `soc.toml` used to carry a
+`source_revision` that `scripts/check-manifests.py` required to equal
+`feeds.toml`'s `commit`.  A file cannot contain the hash of the commit that
+contains it — the second commit changes the hash the first one recorded — so the
+invariant had no satisfying state.  The SoC pin has always been the only thing
+`unixnu fetch` resolves; `soc.toml` now names the repository and carries no
+revision, and both checkers refuse a `source_revision` that reappears.  What they
+do check is that the manifest and the feed name the same *repository*, which is
+a fact the manifest can hold.
 
 ## Measured: the live device tree
 

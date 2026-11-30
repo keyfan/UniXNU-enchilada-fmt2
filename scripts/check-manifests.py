@@ -14,10 +14,11 @@ nothing else notices:
   ``board.toml`` -- so a *list* in the board replaces the SoC layer's list whole.
   The board therefore has to repeat every component the SoC layer lists, and
   nothing checked that it does;
-* ``soc.toml``'s ``source_revision`` and ``feeds.toml``'s ``commit`` are the same
-  pin written in two places. This file once used a token of its own
-  (``REQUIRED_SOC_REVISION``), which no substitution would have replaced while
-  ``REQUIRED_SOC_COMMIT`` was.
+* ``soc.toml`` used to repeat ``feeds.toml``'s ``commit`` in a ``source_revision``
+  key. A tree cannot contain the hash of the commit that contains it, so that
+  invariant was unsatisfiable: the feed is the only pin now, and the manifest's
+  job is to name the same repository. This file refuses a ``source_revision``
+  that reappears.
 
 So the checks are: the manifests parse and have the keys the tool reads, every
 id they name exists, the SoC layer's components survive into the board, and a
@@ -124,6 +125,16 @@ def check_soc(failures, soc_layer, board_section, board_include):
     return manifest
 
 
+def normalise_url(url):
+    """Compare repository URLs without the parts that vary between clones."""
+    if not isinstance(url, str):
+        return None
+    text = url.strip().rstrip("/")
+    if text.endswith(".git"):
+        text = text[:-4]
+    return text.lower()
+
+
 def check_pins(failures, soc_manifest, feeds):
     sources = feeds.get("source", [])
     if not isinstance(sources, list):
@@ -147,15 +158,21 @@ def check_pins(failures, soc_manifest, feeds):
                     fail(failures, f"feeds.toml source {source.get('name')!r}: local draft {local} does not exist")
     if soc_manifest is None:
         return
-    revision = soc_manifest.get("soc", {}).get("source_revision")
     source = by_kind.get("soc")
     if source is None:
         fail(failures, "feeds.toml declares no soc source for the SoC layer")
         return
-    commit = source.get("commit")
-    if revision != commit:
-        fail(failures, f"soc.toml source_revision is {revision!r} but feeds.toml pins the soc source to {commit!r}; "
-                       "one substitution has to replace both")
+    # The SoC layer's own soc.toml names the repository but not a revision: a
+    # tree cannot contain the hash of the commit that contains it. The device's
+    # feed is the only pin, so what has to agree is the repository, not a value
+    # the manifest could never hold.
+    if "source_revision" in (soc_manifest.get("soc") or {}):
+        fail(failures, "soc.toml has a source_revision again; a tree cannot name its own commit - "
+                       "delete it and let feeds.toml be the pin")
+    repository = (soc_manifest.get("soc") or {}).get("source_repository")
+    if repository is not None and normalise_url(repository) != normalise_url(source.get("git")):
+        fail(failures, f"soc.toml names the repository {repository!r} but feeds.toml fetches {source.get('git')!r}; "
+                       "the manifest and the pin describe different layers")
     return len(sources)
 
 
@@ -280,9 +297,9 @@ def main():
                  f"os_profile {section['os_profile']} ({arch})"]
         if soc_manifest is not None:
             parts.append(f"{args.soc.name} lists {len(soc_manifest.get('components', {}).get('include', []))} components "
-                         f"the board repeats and pins the same revision token as feeds.toml")
+                         f"the board repeats and names the repository feeds.toml fetches")
         if sources is not None:
-            parts.append(f"{sources} feed source(s), each holding a local draft behind its placeholder pin")
+            parts.append(f"{sources} feed source(s), each a real pin or a placeholder with a local draft that exists")
         print("ok: " + "; ".join(parts))
     return 0
 

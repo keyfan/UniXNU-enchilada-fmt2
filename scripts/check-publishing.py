@@ -8,8 +8,9 @@ it exists because that day changes four files at once:
 
 * ``feeds.toml`` -- ``REQUIRED_SOC_GIT_URL`` and ``REQUIRED_SOC_COMMIT`` become a
   real URL and the SoC repository's commit, and the ``local`` fallback goes away;
-* ``soc.toml`` -- ``source_revision`` repeats that same commit (one substitution
-  has to replace both, which is why the two tokens exist);
+* ``soc.toml`` -- names the same repository but carries no revision: a tree
+  cannot hold the hash of the commit that contains it, so the feed is the only
+  pin (an earlier draft repeated the commit there, which could never be true);
 * ``devices.toml`` (the framework's catalog) -- a ``[[device]]`` entry names the
   repository, its commit, the board, the SoC and the components;
 * the git remotes -- a device repository has no ``origin`` until it is pushed,
@@ -59,9 +60,19 @@ TOKEN = re.compile(r"REQUIRED_[A-Z0-9_]+")
 GIT_URL = re.compile(r"^https://[A-Za-z0-9.\-]+/[A-Za-z0-9._\-]+/[A-Za-z0-9._\-]+(?:\.git)?$")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 
-# The three-placeholder trio a publish substitutes; named so a report can say
-# "one commit, two files".
-PIN_TOKENS = ("REQUIRED_SOC_GIT_URL", "REQUIRED_SOC_COMMIT", "REQUIRED_SOC_REVISION")
+# The placeholder pair a publish substitutes in feeds.toml.  soc.toml used to carry
+# a third (REQUIRED_SOC_REVISION); it cannot hold a true value, so it is gone and
+# any reappearance is a failure.
+PIN_TOKENS = ("REQUIRED_SOC_GIT_URL", "REQUIRED_SOC_COMMIT")
+
+
+def normalise_url(url):
+    if not isinstance(url, str):
+        return None
+    text = url.strip().rstrip("/")
+    if text.endswith(".git"):
+        text = text[:-4]
+    return text.lower()
 
 
 def git_executable():
@@ -138,8 +149,8 @@ def check_feed(failures, notes, source, soc_head, published):
         if not local:
             failures.append(f"{where}: git is {url} and there is no local draft; nothing can resolve this source")
         if kind == "soc" and soc_head:
-            notes.append(f"{where}: pin {pin} -> {soc_head} (the SoC checkout's HEAD; "
-                         f"soc.toml's source_revision repeats it)")
+            notes.append(f"{where}: pin {pin} -> {soc_head} (the SoC checkout's HEAD; this feed is the "
+                         f"only pin, soc.toml names the repository but no revision)")
     elif not GIT_URL.match(url):
         failures.append(f"{where}: git {url!r} is neither a REQUIRED_ placeholder nor an https://host/owner/name URL; "
                         "unixnu fetch would treat it as a path")
@@ -175,7 +186,7 @@ def check_tokens(failures, notes, published):
                 failures.append(f"{path.name}: {token} survives --published mode; replace it with the pushed value")
     if not published:
         notes.append("the publish substitution replaces "
-                     + " and ".join(PIN_TOKENS) + " in feeds.toml (git and commit) and soc.toml (source_revision)")
+                     + " and ".join(PIN_TOKENS) + " in feeds.toml (git and commit); soc.toml names the repository only")
 
 
 def check_catalog(failures, notes, board_name, device_head, published):
@@ -284,10 +295,14 @@ def main(argv=None):
 
     if SOC_MANIFEST.is_file():
         manifest = load(SOC_MANIFEST)
-        revision = manifest.get("soc", {}).get("source_revision")
-        pins = [source.get("commit") for source in sources if source.get("kind") == "soc"]
-        if pins and revision != pins[0]:
-            failures.append(f"soc.toml source_revision is {revision!r} but feeds.toml pins the soc source to {pins[0]!r}")
+        section = manifest.get("soc") or {}
+        if "source_revision" in section:
+            failures.append("soc.toml has a source_revision; a tree cannot name the commit that contains it - "
+                            "feeds.toml is the only pin")
+        repository = section.get("source_repository")
+        pins = [source.get("git") for source in sources if source.get("kind") == "soc"]
+        if pins and repository is not None and normalise_url(repository) != normalise_url(pins[0]):
+            failures.append(f"soc.toml names the repository {repository!r} but feeds.toml fetches {pins[0]!r}")
     else:
         notes.append(f"{SOC_MANIFEST} is not present; the SoC manifest cannot be read")
 
@@ -303,9 +318,10 @@ def main(argv=None):
         print(f"publishing: {len(sources)} feed source(s), {len(failures)} problem(s) in {'published' if args.published else 'draft'} mode")
         return 1
     state = "published" if args.published else "draft"
-    print(f"ok: {len(sources)} feed source(s) and the manifests are a coherent {state}: every placeholder "
-          f"has a local fallback with a recorded HEAD, no pin contradicts its checkout, and no URL or commit "
-          f"has a shape unixnu fetch would reject")
+    print(f"ok: {len(sources)} feed source(s) and the manifests are a coherent {state}: every pin names "
+          f"40 lowercase hex digits or a placeholder with a local draft, no pin contradicts its checkout, "
+          f"the SoC manifest names the repository the feed fetches, and no URL has a shape unixnu fetch "
+          f"would reject")
     return 0
 
 
