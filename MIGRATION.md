@@ -2657,6 +2657,47 @@ text and the absence of a bare `programMask(nullptr)`; sixteen mutations under
 `work/tmp/irq_mask_negatives.py` fail it, including one per IB bit and one per
 a7xx-only bit.
 
+### The Linux pipeline is green
+
+The first fully green run of `.github/workflows/format2.yml` is
+[46335364744](https://github.com/keyfan/UniXNU-enchilada-fmt2/actions/runs/46335364744)
+on `327cd6b`; all sixteen steps passed, including the six that had never run
+before: `Select the defconfig`, `Check the selected configuration`,
+`Fetch modules (writes unixnu.lock)`, `Assemble the build tree`,
+`Validate the porting record and the resolved feed set` and `Upload the lock
+file`.  That is the local `unixnu status` / `defconfig` / `fetch` / `tree` chain
+running against the published repositories on a clean checkout, which is the
+condition the migration record asked for.
+
+Getting there took four failures, and every one of them was something a Windows
+run cannot see:
+
+1. The workflow carried its own hand-written clang matrix, and the copy had
+   drifted: `test_sdm845displaybringup` still linked its old set, so the Linux
+   linker reported three undefined references (`Sdm845CornerVoteRate`,
+   `Sdm845RscDefaultConfig`, `Sdm845CornerVoteAttach`) that every local run
+   passed.  The table now lives in `scripts/run-board-tests.py`, and the
+   workflow calls that script.
+2. `package/Sdm845Ufs.c`, `Sdm845DsiPanel.c` and `Sdm845Gmu.c` named `NULL`
+   without including `<stddef.h>`: the Windows headers pull it in through
+   another include, the runner's clang does not.  All three include it now, and
+   `check-porting.py` refuses a source that says `NULL` without one of the four
+   headers that define it.
+3. `clock_smoke.c` and `power_smoke.c` lived under the developer's `work/tmp`,
+   which is not in the repository, so the two checkers that describe them
+   failed with "missing (the join has no host test)".  They live under
+   `tests/host` now, and `run-board-tests.py` builds and runs them with the
+   rest — twenty-six host tests on the runner.
+4. `check-hfi-wire.py` defaulted `--clang` to the Windows-only
+   `tools/llvm-mingw` path, so the runner reported one problem without
+   compiling anything.  It now takes `$CLANG`, then `$CC`, then `clang` on
+   `PATH`, and only then the bundled toolchain.
+
+What the green run does **not** prove: it does not build the kernel, and it does
+not compile `drivers/Adreno650/*.cpp` against real IOKit headers — the job's
+steps stop at assembling the tree and writing `unixnu.lock`.  Those two remain
+the next Linux-only gates, and they need the kernel step, not another checker.
+
 ## The composition
 
 Every module has a host test and `test_sdm845gpuattach.c` runs the production steps over one fake
