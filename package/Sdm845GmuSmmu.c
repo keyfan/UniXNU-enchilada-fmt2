@@ -74,13 +74,63 @@ int Sdm845GmuSmmuSelectSlot(const Sdm845GmuSmmuIo *io, uint32_t sid, uint32_t *s
     return used != 0xffffffffu;
 }
 
+int Sdm845GmuSmmuSelectBank(const Sdm845GmuSmmuIo *io, uint32_t sid, uint32_t *bank, unsigned *scanned)
+{
+    Sdm845GmuSmmuResult probe;
+    uint32_t used[8] = {0};
+    unsigned index = 0, looked = 0;
+    if (!io || !io->read32 || !bank) return 0;
+    *bank = SDM845_SMMU_BANK_ANY;
+    if (scanned) *scanned = 0;
+    if (!Sdm845GmuSmmuProbe(io, &probe) || probe.numcb == 0u) return 0;
+    /* Only a slot with a valid SMR routes a stream, and only its S2CR names the bank that stream reaches;
+     * an invalid SMR's S2CR may hold anything and says nothing about ownership. */
+    for (index = 0; index < 8u; ++index) {
+        uint32_t smr = 0, s2cr = 0, entry_bank = 0;
+        ++looked;
+        if (rd(io, Sdm845SmmuGr0Smr0 + index * 4u, &smr) ||
+            rd(io, Sdm845SmmuGr0S2cr0 + index * 4u, &s2cr))
+            return 0;
+        if (!(smr & SDM845_SMMU_SMR_VALID)) continue;
+        entry_bank = s2cr & 0xffu;
+        if ((smr & 0xffffu) == (sid & 0xffffu)) {
+            if (scanned) *scanned = looked;
+            if (entry_bank >= probe.numcb) return 0;
+            *bank = entry_bank;
+            return 1;
+        }
+        if (entry_bank < 8u) used[entry_bank] = 1u;
+    }
+    for (index = 0; index < probe.numcb && index < 8u; ++index) {
+        if (!used[index]) {
+            *bank = index;
+            break;
+        }
+    }
+    if (scanned) *scanned = looked;
+    return *bank != SDM845_SMMU_BANK_ANY;
+}
+
 int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *c, Sdm845GmuSmmuResult *r)
 {
+    uint32_t cbndx = 0;
     if (!io || !c || !r) return 0;
     if (!Sdm845GmuSmmuProbe(io, r)) return 0;
-    if (c->cbndx >= r->numcb || (c->ttbr0 & 0xfffull)) return 0;
+    cbndx = c->cbndx;
+    r->bank_scanned = 0;
+    if (cbndx == SDM845_SMMU_BANK_ANY) {
+        unsigned bank_scanned = 0;
+        if (!Sdm845GmuSmmuSelectBank(io, c->sid, &cbndx, &bank_scanned)) {
+            r->cbndx = SDM845_SMMU_BANK_ANY;
+            r->bank_scanned = bank_scanned;
+            return 0;
+        }
+        r->bank_scanned = bank_scanned;
+    }
+    if (cbndx >= r->numcb || (c->ttbr0 & 0xfffull)) return 0;
+    r->cbndx = cbndx;
     size_t gr1 = 1u << r->pgshift;
-    size_t bank = cb(r, c->cbndx);
+    size_t bank = cb(r, cbndx);
 
     /* The stream-match slot is chosen before anything is written: a table with no free slot and no
      * matching entry must refuse without having reprogrammed the context bank first. */
@@ -98,14 +148,14 @@ int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *c
         if (!chosen)
             return 0;
         if (wr(io, Sdm845SmmuGr0Smr0 + used * 4u, SDM845_SMMU_SMR_VALID | (c->sid & 0xffffu)) ||
-            wr(io, Sdm845SmmuGr0S2cr0 + used * 4u, (c->cbndx & 0xffu)) ||
+            wr(io, Sdm845SmmuGr0S2cr0 + used * 4u, (cbndx & 0xffu)) ||
             io->barrier(io->cookie))
             return 0;
     }
 
     /* The eleven-word order: CBA2R, CBAR, TCR2, TCR, TTBR0, TTBR1, S1_MAIR0, S1_MAIR1, SCTLR. */
-    if (wr(io, gr1 + 0x800u + c->cbndx * 4u, 0x00000001u) ||       /* CBA2R: VA64 */
-        wr(io, gr1 + 0x000u + c->cbndx * 4u, c->cbar) ||
+    if (wr(io, gr1 + 0x800u + cbndx * 4u, 0x00000001u) ||       /* CBA2R: VA64 */
+        wr(io, gr1 + 0x000u + cbndx * 4u, c->cbar) ||
         wr(io, bank + 0x010u, c->tcr2) ||
         wr(io, bank + 0x030u, c->tcr) ||
         wr(io, bank + 0x020u, (uint32_t)(c->ttbr0 & 0xffffffffu)) ||
@@ -126,7 +176,7 @@ int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *c
     }
 
     /* Read everything back. */
-    if (rd(io, gr1 + 0x000u + c->cbndx * 4u, &r->cbar_after) ||
+    if (rd(io, gr1 + 0x000u + cbndx * 4u, &r->cbar_after) ||
         rd(io, bank + 0x000u, &r->sctlr_after) || rd(io, bank + 0x020u, &r->ttbr_after) ||
         rd(io, bank + 0x030u, &r->tcr_after) || rd(io, bank + 0x010u, &r->tcr2_after) ||
         rd(io, Sdm845SmmuGr0Smr0 + r->smr_index * 4u, &r->smr_after) ||
@@ -135,7 +185,7 @@ int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *c
     return r->cbar_after == c->cbar && r->sctlr_after == c->sctlr &&
            r->ttbr_after == (uint32_t)(c->ttbr0 & 0xffffffffu) && r->tcr_after == c->tcr &&
            r->tcr2_after == c->tcr2 && r->smr_after == (SDM845_SMMU_SMR_VALID | (c->sid & 0xffffu)) &&
-           r->s2cr_after == (c->cbndx & 0xffu);
+           r->s2cr_after == (cbndx & 0xffu);
 }
 
 int Sdm845GmuSmmuFault(const Sdm845GmuSmmuIo *io, unsigned cbndx, Sdm845GmuSmmuResult *r)

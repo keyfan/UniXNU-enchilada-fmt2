@@ -3623,7 +3623,7 @@ free - the same `Sdm845GmuSmmuSelectSlot()` the board install uses, which reads 
 Asking the payload to repeat either one is redundant, and `gpu-sid` is exactly the number whose
 hand-typed copy stopped the phone in R359/R360.
 
-So the gate now requires only `gpu-bank` and `gpu-asid`; `sid` falls back to `tree_sid_` (recorded when
+So the gate stopped requiring `gpu-sid` and `gpu-slot`; `sid` falls back to `tree_sid_` (recorded when
 the `iommus` parse succeeds) and `slot` comes from the selector, with `gpu-sid` and `gpu-slot` kept as
 optional overrides for a slot already known to be right. A refusal now says which of the four is
 missing: `bring-up needs a context bank and an asid, a stream to route (iommus or gpu-sid) and a free
@@ -3632,10 +3632,38 @@ being constructed twice.
 
 `scripts/check-gmu-smmu.py` pins the fallback line, the `tree_sid_=sids[0];tree_sid_valid_=true;`
 record, that `gpu-sid` and `gpu-slot` appear exactly once each in the file (as overrides - a second
-occurrence means the gate demands them again), that the `configured` conjunction names the bank and the
-asid, and that the GMU context takes its slot from the selector. Four more mutations in
-`work/tmp/gmu_smmu_negatives.py` cover the fallback, the record, a re-added `gpu-sid` gate and a GMU
-context that stops asking - seventeen cases in all, every one caught.
+occurrence means the gate demands them again), and that the GMU context takes its slot from the
+selector. Four more mutations in `work/tmp/gmu_smmu_negatives.py` cover the fallback, the record, a
+re-added `gpu-sid` gate and a GMU context that stops asking - seventeen cases at that point; the bank
+rules below take the same suite to twenty-eight.
+
+## The context bank is not the payload's either
+
+The gate still required `gpu-bank`, and `board.toml` names no GPU argument at all, so the useful default
+was 0. The machine was measured with `SMR0 = 0x80000004` and `S2CR0 = 0`: a valid entry that routes
+stream 4 into **context bank 0**. Programming bank 0 with the GMU's `TTBR0`, `TCR` and `SCTLR` would
+replace a translation this board did not install - the same class of write as changing the stream in
+slot 0, which is one of the two the format-1 probe recorded as fatal (R359/R360). A bank is a resource
+like a slot: the live table says which ones the machine already uses.
+
+`Sdm845GmuSmmuSelectBank(io, sid, &bank, &scanned)` is the rule, exported next to the slot selector: it
+probes `ID1` for the bank count, scans the eight stream-match entries, ignores entries whose SMR is not
+valid (their S2CR holds nothing meaningful), reuses the bank a live entry routing this SID names, else
+takes the lowest bank no live entry names, else reports `SDM845_SMMU_BANK_ANY` (`0xffffffffu`) after
+writing nothing. `Sdm845GmuSmmuInstall` accepts `BANK_ANY` in `c->cbndx`, resolves it through the
+selector before the context-bank words are written, reports the bank it programmed in `result->cbndx`,
+and every context-bank write uses that local index - `c->cbndx` survives only as the initial assignment.
+
+So only `gpu-asid` remains a required boot argument. `gpu-bank`, like `gpu-sid` and `gpu-slot`, is an
+optional override, and the refusal line reads `bring-up needs an asid, a stream to route (iommus or
+gpu-sid), a free context bank and a free stream-match slot; bank=%u asid=%u sid=%u slot=%u`.
+`scripts/check-gmu-smmu.py` now pins the selector's scan, its `used[entry_bank] = 1u;` bookkeeping, the
+`BANK_ANY` refusal, the install's `if (cbndx == SDM845_SMMU_BANK_ANY)` path, that no context-bank write
+uses `c->cbndx`, and that the driver calls the bank selector; the host test covers an empty table (bank
+0), a table whose bank 0 belongs to stream 4 (stream 5 takes bank 1), a stream that keeps its own bank,
+a third bank, a full table that refuses with zero writes, and an install that reports
+`hr.cbndx == 1u && hr.bank_scanned == 8u && hr.smr_index == 1u`. Twenty-eight mutations in
+`work/tmp/gmu_smmu_negatives.py` cover every rule.
 
 ## The command DB names its own version
 

@@ -64,8 +64,8 @@ MAIR0 = "0x0000ff00u"
 SLOTS = 8
 
 INSTALL_ORDER = (
-    "gr1 + 0x800u + c->cbndx * 4u",      # CBA2R
-    "gr1 + 0x000u + c->cbndx * 4u",      # CBAR
+    "gr1 + 0x800u + cbndx * 4u",        # CBA2R
+    "gr1 + 0x000u + cbndx * 4u",        # CBAR
     "bank + 0x010u",                     # TCR2
     "bank + 0x030u",                     # TCR
     "bank + 0x020u",                     # TTBR0 low
@@ -192,6 +192,29 @@ def check_select_slot(root, problems):
         problems.append(f"{MODULE}: the slot selector writes to the SMMU")
 
 
+def check_select_bank(root, problems):
+    module = mask(read(root / MODULE))
+    body = function_body(module, "Sdm845GmuSmmuSelectBank")
+    if not body:
+        problems.append(f"{MODULE}: Sdm845GmuSmmuSelectBank() is missing")
+        return
+    for needle, message in (
+        ("if (!(smr & SDM845_SMMU_SMR_VALID)) continue;",
+         "the bank selector counts an invalid stream-match entry as an owner"),
+        ("entry_bank = s2cr & 0xffu;", "the bank selector does not read the bank out of S2CR"),
+        ("if ((smr & 0xffffu) == (sid & 0xffffu))", "the bank selector does not reuse the caller's own bank"),
+        ("used[entry_bank] = 1u;", "the bank selector does not record the banks live entries name"),
+        ("for (index = 0; index < probe.numcb && index < 8u; ++index)",
+         "the bank selector does not look for the lowest free bank the ID1 reports"),
+        ("*bank = SDM845_SMMU_BANK_ANY;", "the bank selector does not report a refusal as BANK_ANY"),
+        ("return *bank != SDM845_SMMU_BANK_ANY;", "the bank selector does not refuse a full bank table"),
+    ):
+        if needle not in body:
+            problems.append(f"{MODULE}: {message}")
+    if "wr(io," in body:
+        problems.append(f"{MODULE}: the bank selector writes to the SMMU")
+
+
 def check_install(root, problems):
     module = mask(read(root / MODULE))
     body = function_body(module, "Sdm845GmuSmmuInstall")
@@ -210,7 +233,7 @@ def check_install(root, problems):
     # The slot must be chosen before the first context-bank write and before the SMR write, and the
     # install must not carry a second copy of the rule.
     scan = body.find("Sdm845GmuSmmuSelectSlot(io, c->sid, &used, &scanned)")
-    first_write = body.find("gr1 + 0x800u + c->cbndx * 4u")
+    first_write = body.find("gr1 + 0x800u + cbndx * 4u")
     if scan < 0:
         problems.append(f"{MODULE}: the install does not ask the selector for its slot")
     elif first_write < 0 or scan > first_write:
@@ -224,6 +247,16 @@ def check_install(root, problems):
     # Read back from the chosen slot, not slot 0.
     if "rd(io, Sdm845SmmuGr0Smr0 + r->smr_index * 4u, &r->smr_after)" not in body:
         problems.append(f"{MODULE}: the read-back does not use the chosen slot")
+    # The bank is chosen the same way the slot is: SDM845_SMMU_BANK_ANY means the live table decides,
+    # and every write below must use the bank that came back, never the caller's placeholder.
+    if "if (cbndx == SDM845_SMMU_BANK_ANY)" not in body:
+        problems.append(f"{MODULE}: the install does not honour SDM845_SMMU_BANK_ANY")
+    if "Sdm845GmuSmmuSelectBank(io, c->sid, &cbndx, &bank_scanned)" not in body:
+        problems.append(f"{MODULE}: the install does not ask the bank selector")
+    if "r->cbndx = cbndx;" not in body:
+        problems.append(f"{MODULE}: the install does not report the bank it programmed")
+    if "gr1 + 0x800u + c->cbndx * 4u" in body or "gr1 + 0x000u + c->cbndx * 4u" in body:
+        problems.append(f"{MODULE}: a context-bank write still uses the caller's index")
 
 
 def check_defaults(root, problems):
@@ -252,6 +285,13 @@ def check_tests(root, problems):
         ("Sdm845GmuSmmuSelectSlot(&gio, 5u, &slot, &scanned) == 1", "the selector is not exercised"),
         ("slot == 1u && scanned == 8u && g.writes == 0u", "the selector's occupied-slot case is not pinned"),
         ("slot == 0xffffffffu && scanned == 8u && g.writes == 0u", "the selector's refusal case is not pinned"),
+        ("Sdm845GmuSmmuSelectBank(&gio, 5u, &bank, &scanned) == 1", "the bank selector is not exercised"),
+        ("bank == 1u && scanned == 8u && g.writes == 0u", "the bank selector's occupied-bank case is not pinned"),
+        ("bank == SDM845_SMMU_BANK_ANY && scanned == 8u && g.writes == 0u",
+         "the bank selector's refusal case is not pinned"),
+        ("hc.cbndx = SDM845_SMMU_BANK_ANY;", "the install is not exercised with BANK_ANY"),
+        ("hr.cbndx == 1u && hr.bank_scanned == 8u && hr.smr_index == 1u",
+         "the install does not report the bank it chose"),
     ):
         if needle not in test:
             problems.append(f"{TEST}: {message}")
@@ -283,10 +323,15 @@ def check_driver(root, problems):
         if raw.count(f'"{name}"') != 1:
             problems.append(f"{SERVICE}: {name} appears {raw.count(chr(34) + name + chr(34))} times, "
                 "not once as an optional override")
-    start = raw.find("const bool configured=")
+    start = raw.find("bool configured=")
     gate = raw[start : raw.find(";", start)] if start >= 0 else ""
-    if 'PE_parse_boot_argn("gpu-bank"' not in gate or 'PE_parse_boot_argn("gpu-asid"' not in gate:
-        problems.append(f"{SERVICE}: the bank and the asid are no longer the two payload arguments")
+    if 'PE_parse_boot_argn("gpu-asid"' not in gate:
+        problems.append(f"{SERVICE}: the asid is no longer the payload argument")
+    if "Sdm845GmuSmmuSelectBank(&pick_io,sid,&bank,&bank_scanned)" not in service:
+        problems.append(f"{SERVICE}: the GMU context does not take its bank from the selector")
+    if raw.count('"gpu-bank"') != 1:
+        problems.append(f"{SERVICE}: gpu-bank appears {raw.count(chr(34) + 'gpu-bank' + chr(34))} times, "
+            "not once as an optional override")
 
     if "Sdm845GmuSmmuSelectSlot(&pick_io,sid,&slot,&scanned)" not in service:
         problems.append(f"{SERVICE}: the GMU context does not take its slot from the selector")
@@ -307,6 +352,7 @@ def main():
     check_install(root, problems)
     check_defaults(root, problems)
     check_select_slot(root, problems)
+    check_select_bank(root, problems)
     check_driver(root, problems)
     check_tests(root, problems)
     if problems:
@@ -316,11 +362,12 @@ def main():
     print(
         "ok: the GMU SMMU code writes the eleven-word context in order, chooses the stream-match "
         "slot through one selector instead of assuming slot 0 (reusing a match, taking the first "
-        "free entry, refusing a full table before any write), the driver asks that selector for the "
-        "GPU's own stream instead of borrowing the GMU's slot, takes the GMU's stream from the node's "
-        "iommus and its slot from the same selector so only the bank and the asid remain boot "
-        "arguments, and the board default (stream 5) agrees with the tree while the measured "
-        "SMR0 = 0x80000004 stays recorded"
+        "free entry, refusing a full table before any write), chooses the context bank from the same "
+        "live table instead of defaulting to bank 0 the machine already routes stream 4 into, the "
+        "driver asks those selectors for its own bank and stream instead of borrowing the GMU's, "
+        "takes the GMU's stream from the node's iommus so only the asid remains a boot argument, and "
+        "the board default (stream 5) agrees with the tree while the measured SMR0 = 0x80000004 stays "
+        "recorded"
     )
     return 0
 

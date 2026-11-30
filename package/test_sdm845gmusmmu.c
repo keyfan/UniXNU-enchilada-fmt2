@@ -144,6 +144,56 @@ int main(void)
         assert(Sdm845GmuSmmuSelectSlot(&gio, 5u, &slot, &scanned) == 0);
         assert(slot == 0xffffffffu && scanned == 8u && g.writes == 0u);
     }
+    /* The context bank is chosen from the live table for the same reason the slot is: bank 0 already
+     * routes stream 4 on this machine, so programming it would replace a translation the board did not
+     * install. The selector reads only, and the install honours SDM845_SMMU_BANK_ANY. */
+    {
+        Fake g; memset(&g, 0, sizeof(g));
+        unsigned scanned = 0;
+        uint32_t bank = 0;
+        Sdm845GmuSmmuIo gio = {&g, f_read, f_write, f_barrier, f_wait};
+        g.r[0x004 / 4] = 0x20008005u;
+        assert(Sdm845GmuSmmuSelectBank(&gio, 5u, &bank, &scanned) == 1);
+        assert(bank == 0u && scanned == 8u && g.writes == 0u);
+        /* Bank 0 now routes stream 4, so stream 5 takes the lowest bank nobody names. */
+        g.r[0x800 / 4] = 0x80000004u;
+        g.r[0xc00 / 4] = 0x00000000u;
+        assert(Sdm845GmuSmmuSelectBank(&gio, 5u, &bank, &scanned) == 1);
+        assert(bank == 1u && scanned == 8u && g.writes == 0u);
+        /* An entry that already routes the caller's own SID keeps its bank, wherever it is. */
+        assert(Sdm845GmuSmmuSelectBank(&gio, 4u, &bank, &scanned) == 1);
+        assert(bank == 0u && scanned == 1u && g.writes == 0u);
+        g.r[0x808 / 4] = 0x80000005u;
+        g.r[0xc08 / 4] = 0x00000002u;
+        assert(Sdm845GmuSmmuSelectBank(&gio, 5u, &bank, &scanned) == 1);
+        assert(bank == 2u && scanned == 3u && g.writes == 0u);
+        /* Every bank the ID1 reports is named by a live entry: refuse before any write. */
+        {
+            unsigned s;
+            for (s = 0; s < 5u; ++s) {
+                g.r[(0x800 + s * 4) / 4] = 0x80000000u | (0x10u + s);
+                g.r[(0xc00 + s * 4) / 4] = s;
+            }
+        }
+        assert(Sdm845GmuSmmuSelectBank(&gio, 5u, &bank, &scanned) == 0);
+        assert(bank == SDM845_SMMU_BANK_ANY && scanned == 8u && g.writes == 0u);
+        /* The install asks the selector when the caller names no bank, and reports the one it used. */
+        {
+            Fake h; memset(&h, 0, sizeof(h));
+            Sdm845GmuSmmuIo hio = {&h, f_read, f_write, f_barrier, f_wait};
+            Sdm845GmuSmmuResult hr;
+            Sdm845GmuSmmuConfig hc = c;
+            h.r[0x004 / 4] = 0x20008005u;
+            h.r[0x800 / 4] = 0x80000004u;
+            hc.sid = 5u;
+            hc.cbndx = SDM845_SMMU_BANK_ANY;
+            assert(Sdm845GmuSmmuInstall(&hio, &hc, &hr) == 1);
+            assert(hr.cbndx == 1u && hr.bank_scanned == 8u && hr.smr_index == 1u);
+            assert(h.r[0x1004 / 4] == hc.cbar);                 /* CBAR(1) */
+            assert(h.r[(0x9000 + 0x020) / 4] == 0xa8301000u);   /* CB1 TTBR0 low word */
+            assert(h.r[0x800 / 4] == 0x80000004u);              /* stream 4 untouched */
+        }
+    }
     puts("sdm845-gmu-smmu: geometry, defaults, install, the selector, refusals and fault decode passed");
     return 0;
 }

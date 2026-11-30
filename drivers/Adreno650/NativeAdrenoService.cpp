@@ -399,23 +399,28 @@ bool NativeAdrenoGpuService::start(IOService *provider)
             IOLog("NativeAdreno: SMMU id0=%08x id1=%08x id2=%08x scr0=%08x fault=%08x window=%lu\n",
                 id0,id1,id2,scr0,fault,static_cast<unsigned long>(smmu_bytes));
             uint32_t bank=0,asid=0,sid=0,slot=0;
-            /* Only the context bank and the address space are the payload's to state. */
-            const bool configured=
-                PE_parse_boot_argn("gpu-bank",&bank,sizeof(bank)) &&
-                PE_parse_boot_argn("gpu-asid",&asid,sizeof(asid));
+            /* Only the address space is the payload's to state. The stream is the node's own iommus, the
+             * slot is what the live stream-match table says is free, and the bank is the one no live entry
+             * routes to: the machine was found with SMR0/S2CR0 routing stream 4 into bank 0, so a default of
+             * 0 would replace a translation this board did not install. gpu-bank and gpu-asid stay as
+             * overrides for a caller that knows better. */
+            bool configured=PE_parse_boot_argn("gpu-asid",&asid,sizeof(asid));
             /* The stream is the node's own iommus, read above; gpu-sid is an override, not a requirement. */
             if(!PE_parse_boot_argn("gpu-sid",&sid,sizeof(sid))) sid=tree_sid_valid_?tree_sid_:0u;
             NativeAdrenoSmmuWindow window{smmu_base,smmu_bytes};
             Sdm845GmuSmmuIo pick_io{&window,smmu_read32,smmu_write32,smmu_barrier,
                 NativeAdrenoKernelTime::wait_us};
+            unsigned bank_scanned=0;
+            const bool bank_known=PE_parse_boot_argn("gpu-bank",&bank,sizeof(bank)) ||
+                Sdm845GmuSmmuSelectBank(&pick_io,sid,&bank,&bank_scanned);
             /* The slot is whatever the live stream-match table says is free, chosen by the same selector
              * the board install uses; gpu-slot is an override for a slot already known to be right. */
             unsigned scanned=0;
             const bool slot_known=PE_parse_boot_argn("gpu-slot",&slot,sizeof(slot)) ||
                 Sdm845GmuSmmuSelectSlot(&pick_io,sid,&slot,&scanned);
-            if(!configured || bank>63 || !asid || asid>0xffff || sid>0xffff || !slot_known || slot>127) {
-                IOLog("NativeAdreno: bring-up needs a context bank and an asid, a stream to route "
-                    "(iommus or gpu-sid) and a free stream-match slot; bank=%u asid=%u sid=%u slot=%u\n",
+            if(!configured || !bank_known || bank>63 || !asid || asid>0xffff || sid>0xffff || !slot_known || slot>127) {
+                IOLog("NativeAdreno: bring-up needs an asid, a stream to route (iommus or gpu-sid), "
+                    "a free context bank and a free stream-match slot; bank=%u asid=%u sid=%u slot=%u\n",
                     bank,asid,sid,slot);
             } else {
                 /* The GMU context at its fixed a6xx_gmu.c addresses (NativeAdrenoGmuContext). The ring, fence,

@@ -48,6 +48,9 @@ enum {
 #define SDM845_SMMU_TCR2_DEFAULT            0x00038011u
 #define SDM845_SMMU_S2CR_TRANS              0x00000000u
 #define SDM845_SMMU_SMR_VALID               0x80000000u
+/* A context-bank index of this value means "no bank was named": the install asks
+ * Sdm845GmuSmmuSelectBank() where the caller's stream can live instead of programming bank 0. */
+#define SDM845_SMMU_BANK_ANY                0xffffffffu
 
 typedef struct {
     void *cookie;
@@ -70,6 +73,8 @@ typedef struct {
     uint32_t smr_after, s2cr_after, cbar_after, sctlr_after, ttbr_after, tcr_after, tcr2_after;
     uint32_t smr_index;       /* the stream-match slot the install used; 0xffffffffu when it refused */
     unsigned smr_scanned;     /* how many slots it looked at before deciding */
+    uint32_t cbndx;           /* the context bank the install programmed (the chosen one when it was ANY) */
+    unsigned bank_scanned;    /* how many banks the selector looked at before deciding */
     uint32_t sgfsr, sgfar, fsr, fsynr0, far;
     unsigned tlbi_polls;
 } Sdm845GmuSmmuResult;
@@ -83,9 +88,17 @@ int Sdm845GmuSmmuProbe(const Sdm845GmuSmmuIo *io, Sdm845GmuSmmuResult *result);
  * instead of copying the rule; Sdm845GmuSmmuInstall() uses it too, so there is one rule. */
 int Sdm845GmuSmmuSelectSlot(const Sdm845GmuSmmuIo *io, uint32_t sid, uint32_t *slot, unsigned *scanned);
 
+/* Choose the context bank `sid` should be routed to, without writing anything: the bank a live entry that
+ * already routes exactly this SID names is reused, else the lowest bank no live entry names, else
+ * *bank = 0xffffffffu and 0 returns. A context bank is not the payload's to pick either: the machine was found
+ * with SMR0/S2CR0 routing stream 4 into bank 0 (see the header note), so programming bank 0 would replace a
+ * translation this board did not install. `scanned` reports how many slots were read. */
+int Sdm845GmuSmmuSelectBank(const Sdm845GmuSmmuIo *io, uint32_t sid, uint32_t *bank, unsigned *scanned);
+
 /* Program context bank `cbndx`, route `sid` to it and synchronise the TLB. Every write is read back
  * into the result; a mismatch returns 0. The stream-match entry is chosen, not assumed: see the slot rule
- * above. */
+ * above. `cbndx` may be SDM845_SMMU_BANK_ANY, in which case the bank comes from Sdm845GmuSmmuSelectBank()
+ * and the one that was programmed is reported in result->cbndx. */
 int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *config, Sdm845GmuSmmuResult *result);
 
 /* Decode the last fault of a context bank (FSR/FAR/FSYNR0). */
