@@ -3916,3 +3916,81 @@ the absence of the old literal, the fence-then-idle order and the log line. Six 
 it, for twenty-two in all: the constant back to two milliseconds, the wait back to its own
 literal, the idle call removed, the idle call spent twice, the log line dropped, and the
 secure-mode write moved ahead of the idle wait.
+
+## The chip is not configured before the ring is
+
+`a6xx_hw_init()` is two halves. The second half - the SQE base, the ring, `CP_SQE_CNTL`, `a6xx_cp_init()` - is
+what this port had been building up to for several rounds. The first half is `hw_init()`
+(`a6xx_gpu.c:1209-1343`), which runs *before* the ring exists and programs the defaults the chip needs in order
+to fetch anything at all. This port performed none of it: `grep` found no write of `RBBM_SECVID_TSB_CNTL`,
+`UCHE_ADDR_MODE_CNTL`, `CP_MEM_POOL_SIZE` or `CP_AHB_CNTL` anywhere in `drivers/Adreno650`, and the only file
+naming them (`NativeAdrenoA740HwInit.h`) is the a7xx table that nothing includes.
+
+Three of those writes decide whether a start can work:
+
+* `RBBM_SECVID_TSB_TRUSTED_BASE` and `_SIZE` left at their reset values reserve part of the address space
+  for the trusted memory range. Linux zeroes both (`:1232-1233`) with the comment "we don't actually support
+  secure memory rendering at this point in time and we don't want to block off part of the virtual memory
+  space". A port that maps the ring and the SQE image into that window gets a fault that looks like a bad
+  translation.
+* The twelve `*_ADDR_MODE_CNTL = 1` writes (`:1236-1247`, "Turn on 64 bit addressing for all blocks") are
+  what let a block interpret a 64-bit address at all. The GMU firmware is loaded above 4 GiB; without them the
+  CP fetches from a truncated address.
+* `CP_AHB_CNTL = 1` (`:1325`) sets the AHB default slave response to ERROR, so a bad register access faults
+  instead of hanging the bus - the difference between a diagnosable failure and a silent one.
+
+The rest is equally load-bearing and equally absent: `UCHE_FILTER_CNTL 0x804`, `UCHE_CACHE_WAYS 0x4`, the three
+64-bit UCHE ranges (`WRITE_RANGE_MAX 0x0001ffffffffffc0`, `TRAP_BASE` and `WRITE_THRU_BASE
+0x0001fffffffff000`), `CP_ROQ_THRESHOLDS_2 0x010000c0` / `_1 0x8040362c`, `CP_MEM_POOL_SIZE 128`,
+`PC_DBG_ECO_CNTL 0x00180000`, `RBBM_PERFCTR_CNTL 1`, `RBBM_INTERFACE_HANG_INT_CNTL (1<<30)|0x1fffff`,
+`UCHE_CLIENT_PF 1`, `RBBM_VBIF_CLIENT_QOS_CNTL 0x3` and `VBIF_GATE_OFF_WRREQ_EN 0x00000009`.
+
+### The a630 is not every a6xx
+
+Two of `hw_init()`'s choices are family decisions, and copying the wrong arm would be worse than writing
+nothing. The GBIF halt pair at `:1215-1220` is gated on `a6xx_has_gbif()`, and that function is
+
+```c
+static inline bool a6xx_has_gbif(struct adreno_gpu *gpu) { if(adreno_is_a630(gpu)) return false; return true; }
+```
+
+(`a6xx_gpu.h`) - an a630 has no GBIF block to halt, and the two writes this port already performs during
+preemption (`NativeAdrenoRing.cpp:204-211`, `:622-636`) are a different sequence entirely. So the preamble
+deliberately omits them, and the host case asserts that `0x3c45` and `0x0016` never appear in the write list.
+
+The other choice is `VBIF_GATE_OFF_WRREQ_EN`: the if-arm serves the a610/a640/a650 GBIF QSB block, the else-arm
+serves an a630 with `0x00000009` (`:1265-1266`). An a630 takes the else-arm, and so does this port.
+
+`UCHE_GMEM_RANGE_MIN/MAX` is skipped only for the a650 family (`:1278-1281`), so an a630 *does* write it, and
+the window follows the chip's GMEM: `adreno_device.c:383` gives the a630 `SZ_1M`, so the range is
+`[0x00100000, 0x001fffff]`.
+
+### The preamble is forty writes, and the smoke test found two of them missing
+
+`NativeAdrenoCpInit::preamble(io, gmem_bytes)` is the a630 subset: 40 dword writes in `hw_init()`'s order, with
+`gmem_bytes` as its only argument (zero is refused, so a caller cannot silently place the GMEM window at a
+default). The service calls it before `cp.run(`, with `0x00100000u` - the a630's megabyte - and the comment
+names the three consequences above.
+
+The first run of `work/tmp/preamble_smoke.cpp` failed with `peer.count == 38` against an expected 40, and the
+cause is the kind of bug that only a counted write list catches: the UCHE range table iterated from index 1,
+so the first of the three ranges was never written. The loop now walks the whole table, and the smoke test pins
+each of the 40 writes by index. That is the reason the host case is written as a table of positions rather than
+a set of "contains" checks.
+
+`tests/test_cpinit.cpp` pins the offsets in order, both GMEM sizes (1 MiB and 2 MiB), the three refusals
+(`nullptr`, a `NativeAdrenoRingIo` without `write32`, `gmem_bytes == 0`) with an empty write list, and a
+mid-list write failure that poisons the object after exactly six writes.
+
+`scripts/check-cp-sqe-enable.py` holds the declaration, all 33 enum offsets against `a6xx.xml.h`, the zeroed
+trusted range, the twelve-entry address-mode table (each name exactly once), thirteen value pins, the computed
+GMEM window, the absence of the GBIF halt, the refusal, the call's place before `cp.run(`, its 1 MiB argument
+and nine test pins. Nine mutations in `work/tmp/cp_sqe_enable_negatives.py` cover it, for thirty-one in all: a
+moved offset, a trusted size that is not zeroed, a dropped address-mode name, the GBIF halt re-added, the a610
+`PC_DBG_ECO_CNTL` value, a frozen GMEM window, a preamble that runs after the start, a service that claims 2 MiB,
+and a test that stops pinning the GBIF omission.
+
+Two of the checker's own rules were too weak to catch those mutations and had to be tightened: the offset
+message printed a four-digit spelling for a five-digit offset, and the GMEM rule accepted any text containing
+`gmem_end` and `0x00100000u`, including a hard-coded `UINT64_C(0x001fffff)`. The rule now matches the
+computation itself.

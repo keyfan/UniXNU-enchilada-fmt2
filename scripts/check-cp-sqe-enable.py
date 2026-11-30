@@ -182,6 +182,129 @@ def check_start_budget(header, service, problems):
         problems.append(f"{SERVICE}: a start that never became visible is not logged as such")
 
 
+def check_preamble(module, header, service, test, problems):
+    """hw_init()'s register preamble before the ring: the a630 subset, and nothing an a630 lacks."""
+    pre = body(module, "NativeAdrenoCpInit::preamble")
+    if pre is None:
+        problems.append(f"{MODULE}: no NativeAdrenoCpInit::preamble body")
+        return
+    if "IOReturn preamble(const NativeAdrenoRingIo *,uint32_t gmem_bytes);" not in header:
+        problems.append(f"{HEADER}: the class does not declare the hw_init preamble")
+    # Every offset the preamble uses is from a6xx.xml.h; a wrong one is a write to an unrelated block.
+    offsets = {
+        "RbRbbmSecvidTsbCntl": 0x0F803,
+        "RbRbbmSecvidTsbTrustedBase": 0x0F800,
+        "RbRbbmSecvidTsbTrustedSize": 0x0F802,
+        "CpAddrModeCntl": 0x0842,
+        "VscAddrModeCntl": 0x0C01,
+        "GrasAddrModeCntl": 0x8601,
+        "RbAddrModeCntl": 0x8E05,
+        "PcAddrModeCntl": 0x9E01,
+        "HlsqAddrModeCntl": 0xBE05,
+        "VfdAddrModeCntl": 0xA601,
+        "VpcAddrModeCntl": 0x9601,
+        "UcheAddrModeCntl": 0x0E00,
+        "SpAddrModeCntl": 0xAE01,
+        "Tpl1AddrModeCntl": 0xB601,
+        "RbRbbmSecvidTsbAddrModeCntl": 0x0F810,
+        "UcheWriteRangeMax": 0x0E05,
+        "UcheTrapBase": 0x0E09,
+        "UcheWriteThruBase": 0x0E07,
+        "UcheGmemRangeMin": 0x0E0B,
+        "UcheGmemRangeMax": 0x0E0D,
+        "UcheFilterCntl": 0x0E18,
+        "UcheCacheWays": 0x0E17,
+        "UcheClientPf": 0x0E19,
+        "CpRoqThresholds1": 0x08C1,
+        "CpRoqThresholds2": 0x08C2,
+        "CpMemPoolSize": 0x08C3,
+        "PcDbgEcoCntl": 0x9E00,
+        "CpAhbCntl": 0x098D,
+        "RbRbbmPerfctrCntl": 0x0500,
+        "RbRbbmPerfctrGpuBusyMasked": 0x050B,
+        "RbRbbmInterfaceHangIntCntl": 0x001F,
+        "RbRbbmVbifClientQosCntl": 0x0010,
+        "VbifGateOffWrreqEn": 0x302A,
+    }
+    for name, value in offsets.items():
+        if not re.search(rf"\b{name}\s*=\s*0x0*{value:04x}\b", module, re.I):
+            problems.append(f"{MODULE}: the enum does not define {name} = "
+                            f"{'0x%05x' % value if value > 0xFFF else '0x%04x' % value} (a6xx.xml.h)")
+    # The trusted range and the TSB are zeroed, because this port has no secure memory to carve out.
+    for needle in ("RbRbbmSecvidTsbCntl,0u", "RbRbbmSecvidTsbTrustedBase,0u",
+                   "RbRbbmSecvidTsbTrustedSize,0u"):
+        if needle not in pre:
+            problems.append(f"{MODULE}: the preamble does not zero {needle.split(',')[0]}")
+    # Twelve blocks take 64-bit addressing; the table is the only place they are named.
+    if "addr_mode[]={" not in pre.replace(" ", ""):
+        problems.append(f"{MODULE}: the preamble does not walk an address-mode table")
+    for name in ("CpAddrModeCntl", "VscAddrModeCntl", "GrasAddrModeCntl", "RbAddrModeCntl",
+                 "PcAddrModeCntl", "HlsqAddrModeCntl", "VfdAddrModeCntl", "VpcAddrModeCntl",
+                 "UcheAddrModeCntl", "SpAddrModeCntl", "Tpl1AddrModeCntl",
+                 "RbRbbmSecvidTsbAddrModeCntl"):
+        if pre.count(name) != 1:
+            problems.append(f"{MODULE}: {name} appears {pre.count(name)} times in the preamble, not once")
+    # The a630 arm of each family choice, and the GBIF halt it must not write.
+    for needle, why in (
+        ("RbRbbmVbifClientQosCntl,0x3u", "the a630 takes the VBIF QOS arm, not the GBIF one"),
+        ("VbifGateOffWrreqEn,0x00000009u", "an a630 gates off write requests through VBIF"),
+        ("RbRbbmPerfctrGpuBusyMasked,0xffffffffu", "every block counts toward the GPU-busy counter"),
+        ("UcheFilterCntl,0x804u", "UCHE's filter control is the a6xx default"),
+        ("UcheCacheWays,0x4u", "UCHE's cache ways are the a6xx default"),
+        ("CpRoqThresholds2,0x010000c0u", "the a630 arm of the ROQ choice (a6xx_gpu.c:1294)"),
+        ("CpRoqThresholds1,0x8040362cu", "the ROQ thresholds shared by a630..a650"),
+        ("CpMemPoolSize,128u", "the mem pool is 128 entries on everything but an a610"),
+        ("PcDbgEcoCntl,0x00180000u", "the a630 arm of the PC_DBG_ECO_CNTL choice (a6xx_gpu.c:1322)"),
+        ("CpAhbCntl,0x1u", "the AHB default slave response must be ERROR"),
+        ("RbRbbmPerfctrCntl,0x1u", "the performance counters must be on"),
+        ("RbRbbmInterfaceHangIntCntl,(1u<<30)|0x1fffffu", "hang detection must be enabled"),
+        ("UcheClientPf,1u", "UCHE's client prefetch is the a6xx default"),
+    ):
+        if needle not in pre:
+            problems.append(f"{MODULE}: the preamble does not write {needle.split(',')[0]} "
+                            f"({why})")
+    if "0x3c45" in pre or "RbbmGbifHalt" in pre:
+        problems.append(f"{MODULE}: the preamble writes the GBIF halt, and a6xx_has_gbif() answers "
+                        f"false for an a630 (a6xx_gpu.h)")
+    # The GMEM window follows the size it is given, and the argument is refused when zero.
+    if not re.search(r"gmem_end\s*=\s*UINT64_C\(0x00100000\)\s*\+\s*gmem_bytes\s*-\s*1u", pre):
+        problems.append(f"{MODULE}: the preamble does not place the GMEM window at 0x100000 and "
+                        f"end it at gmem_bytes (a6xx_gpu.c:1278-1281)")
+    if "UcheGmemRangeMax,uint32_t(gmem_end" not in pre:
+        problems.append(f"{MODULE}: the GMEM window top is not the computed end")
+    if "!gmem_bytes" not in pre:
+        problems.append(f"{MODULE}: the preamble accepts a zero GMEM size")
+    # The service runs it once, before the start, and the chip's GMEM size is stated there.
+    pre_call = service.rfind("cp.preamble(&cp_io,")
+    run_call = service.find("cp.run(&cp_io,&ring_,&cfg,&start_fence)")
+    if pre_call < 0:
+        problems.append(f"{SERVICE}: the service never runs the hw_init preamble")
+    elif run_call < 0 or not (pre_call < run_call):
+        problems.append(f"{SERVICE}: the preamble does not run before the CP start")
+    if service.count("cp.preamble(&cp_io,") != 1:
+        problems.append(f"{SERVICE}: the preamble runs {service.count('cp.preamble(&cp_io,')} "
+                        f"times, not once before the start")
+    if "cp.preamble(&cp_io,0x00100000u)" not in service:
+        problems.append(f"{SERVICE}: the preamble is not given an a630's 1 MiB of GMEM "
+                        f"(adreno_device.c's a630_info)")
+    # And the host test pins the whole write list, both arms of the GMEM window and the refusals.
+    for needle, why in (
+        ("init.preamble(&io,0x00100000u)==kIOReturnSuccess", "the preamble case"),
+        ("CHECK(peer.writes[0]==0x0f803 && peer.regs[0x0f803]==0)", "the TSB control write"),
+        ("peer.writes[5+i]==addr_mode[i]", "the address-mode table walk"),
+        ("for(uint32_t reg:peer.writes)CHECK(reg!=0x3c45 && reg!=0x0016);",
+         "the GBIF halt omission"),
+        ("peer.regs[0x0e0d]==0x001fffffu", "the 1 MiB GMEM window top"),
+        ("peer.regs[0x9e00]==0x00180000u", "the a630 PC_DBG_ECO_CNTL value"),
+        ("init.preamble(&io,0x00200000u)==kIOReturnSuccess && peer.regs[0x0e0d]==0x002fffffu",
+         "the window following gmem"),
+        ("init.preamble(&no_write,0x100000)==kIOReturnBadArgument", "the missing-write32 refusal"),
+        ("init.preamble(&io,0)==kIOReturnBadArgument", "the zero-gmem refusal"),
+    ):
+        if needle not in test:
+            problems.append(f"{TEST}: the {why} is not pinned")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", default=str(ROOT))
@@ -210,6 +333,7 @@ def main():
     check_header(header, problems)
     check_secure_mode(module, service, test, problems)
     check_start_budget(header, service, problems)
+    check_preamble(module, header, service, test, problems)
 
     if problems:
         for problem in problems:
@@ -222,8 +346,10 @@ def main():
           "that this port takes because it ships no zap shader) once the packet has completed and "
           "before the interrupt line is attached, waits with ADRENO_IDLE_TIMEOUT's one second rather "
           "than two milliseconds and then drains and idles the core the way a6xx_cp_init does "
-          "(adreno_gpu.h:188, a6xx_gpu.c:1048-1049), while the a7xx sequence leaves both registers "
-          "alone")
+          "(adreno_gpu.h:188, a6xx_gpu.c:1048-1049), configures the chip the way hw_init() does "
+          "before any of that (the trusted range zeroed, twelve blocks on 64-bit addressing, the a630 "
+          "arm of every family choice and no GBIF halt, because a6xx_has_gbif() answers false for an "
+          "a630), while the a7xx sequence leaves both registers alone")
     return 0
 
 

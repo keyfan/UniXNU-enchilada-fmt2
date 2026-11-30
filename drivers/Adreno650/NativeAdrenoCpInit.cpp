@@ -20,6 +20,41 @@ enum : uint32_t {
      * run, and the register is what decides whether the CP treats host memory as secure. */
     RbRbbmSecvidTrustCntl = 0x0f400,
     TrustNonSecure = 0u,
+    /* The a630 subset of hw_init()'s register preamble (a6xx_gpu.c:1209-1343). Every offset is from
+     * a6xx.xml.h; a 64-bit register is two dwords written low first, the way gpu_write64 does. */
+    RbRbbmSecvidTsbCntl = 0x0f803,
+    RbRbbmSecvidTsbTrustedBase = 0x0f800,
+    RbRbbmSecvidTsbTrustedSize = 0x0f802,
+    CpAddrModeCntl = 0x0842,
+    VscAddrModeCntl = 0x0c01,
+    GrasAddrModeCntl = 0x8601,
+    RbAddrModeCntl = 0x8e05,
+    PcAddrModeCntl = 0x9e01,
+    HlsqAddrModeCntl = 0xbe05,
+    VfdAddrModeCntl = 0xa601,
+    VpcAddrModeCntl = 0x9601,
+    UcheAddrModeCntl = 0x0e00,
+    SpAddrModeCntl = 0xae01,
+    Tpl1AddrModeCntl = 0xb601,
+    RbRbbmSecvidTsbAddrModeCntl = 0x0f810,
+    UcheWriteRangeMax = 0x0e05,
+    UcheTrapBase = 0x0e09,
+    UcheWriteThruBase = 0x0e07,
+    UcheGmemRangeMin = 0x0e0b,
+    UcheGmemRangeMax = 0x0e0d,
+    UcheFilterCntl = 0x0e18,
+    UcheCacheWays = 0x0e17,
+    UcheClientPf = 0x0e19,
+    CpRoqThresholds1 = 0x08c1,
+    CpRoqThresholds2 = 0x08c2,
+    CpMemPoolSize = 0x08c3,
+    PcDbgEcoCntl = 0x9e00,
+    CpAhbCntl = 0x098d,
+    RbRbbmPerfctrCntl = 0x0500,
+    RbRbbmPerfctrGpuBusyMasked = 0x050b,
+    RbRbbmInterfaceHangIntCntl = 0x001f,
+    RbRbbmVbifClientQosCntl = 0x0010,
+    VbifGateOffWrreqEn = 0x302a,
     CpThreadControlOpcode = 0x17,
     CpMeInitOpcode = 0x48,
     CpConcurrentBinDisable = 1u << 27,
@@ -49,6 +84,68 @@ IOReturn NativeAdrenoCpInit::trustNonSecure(const NativeAdrenoRingIo *io)
      * exclusive MMIO. */
     if(!io || !io->write32)return kIOReturnBadArgument;
     if(io->write32(io->cookie,RbRbbmSecvidTrustCntl,TrustNonSecure))return poison();
+    return kIOReturnSuccess;
+}
+IOReturn NativeAdrenoCpInit::preamble(const NativeAdrenoRingIo *io,uint32_t gmem_bytes)
+{
+    /* hw_init() sets up the chip before a6xx_hw_init() touches the ring (a6xx_gpu.c:1209-1343), and
+     * this port performed none of it. Three of those writes decide whether the CP can fetch anything
+     * at all: the trusted range must be zeroed or the top of the GPU address space is carved out for
+     * memory this port never has, every block needs 64-bit addressing or the ring and the context
+     * buffers are read as 32-bit, and UCHE's L2 bypass has to be off or indirect buffers are served
+     * from a cache that was never filled. The rest are the chip's own defaults. What is deliberately
+     * NOT here: the GBIF halt pair, because a6xx_has_gbif() answers false for an a630
+     * (a6xx_gpu.h:1-8) and this chip has no GBIF; and hardware clockgating, UBWC and the CP protect
+     * ranges, which belong with the blocks they configure. */
+    if(!io || !io->write32 || !gmem_bytes)return kIOReturnBadArgument;
+    static const uint32_t addr_mode[]={
+        CpAddrModeCntl,VscAddrModeCntl,GrasAddrModeCntl,RbAddrModeCntl,PcAddrModeCntl,
+        HlsqAddrModeCntl,VfdAddrModeCntl,VpcAddrModeCntl,UcheAddrModeCntl,SpAddrModeCntl,
+        Tpl1AddrModeCntl,RbRbbmSecvidTsbAddrModeCntl
+    };
+    const uint64_t gmem_end=UINT64_C(0x00100000)+gmem_bytes-1u;
+    /* RBBM_SECVID_TSB_CNTL: 0 keeps the TSB out of the way; the trusted range that follows is what
+     * the chip would otherwise hand to secure rendering (a6xx_gpu.c:1227-1233). */
+    if(io->write32(io->cookie,RbRbbmSecvidTsbCntl,0u))return poison();
+    if(io->write32(io->cookie,RbRbbmSecvidTsbTrustedBase,0u))return poison();
+    if(io->write32(io->cookie,RbRbbmSecvidTsbTrustedBase+1u,0u))return poison();
+    if(io->write32(io->cookie,RbRbbmSecvidTsbTrustedSize,0u))return poison();
+    if(io->write32(io->cookie,RbRbbmSecvidTsbTrustedSize+1u,0u))return poison();
+    for(size_t index=0;index<sizeof addr_mode/sizeof addr_mode[0];++index)
+        if(io->write32(io->cookie,addr_mode[index],1u))return poison();
+    /* a630 takes the VBIF arm of the QOS choice, not the GBIF one (a6xx_gpu.c:1261-1266). */
+    if(io->write32(io->cookie,RbRbbmVbifClientQosCntl,0x3u))return poison();
+    if(io->write32(io->cookie,VbifGateOffWrreqEn,0x00000009u))return poison();
+    if(io->write32(io->cookie,RbRbbmPerfctrGpuBusyMasked,0xffffffffu))return poison();
+    /* "Disable L2 bypass in the UCHE" (a6xx_gpu.c:1271-1281): three 64-bit ranges below the GMEM
+     * window, then the window itself at [0x100000, 0x100000 + gmem - 1]. */
+    static const struct { uint32_t reg; uint64_t value; } uche_ranges[]={
+        {UcheWriteRangeMax,UINT64_C(0x0001ffffffffffc0)},
+        {UcheTrapBase,UINT64_C(0x0001fffffffff000)},
+        {UcheWriteThruBase,UINT64_C(0x0001fffffffff000)},
+    };
+    for(size_t index=0;index<sizeof uche_ranges/sizeof uche_ranges[0];++index){
+        if(io->write32(io->cookie,uche_ranges[index].reg,
+            uint32_t(uche_ranges[index].value&0xffffffffu)))return poison();
+        if(io->write32(io->cookie,uche_ranges[index].reg+1u,
+            uint32_t(uche_ranges[index].value>>32)))return poison();
+    }
+    if(io->write32(io->cookie,UcheGmemRangeMin,0x00100000u))return poison();
+    if(io->write32(io->cookie,UcheGmemRangeMin+1u,0u))return poison();
+    if(io->write32(io->cookie,UcheGmemRangeMax,uint32_t(gmem_end&0xffffffffu)))return poison();
+    if(io->write32(io->cookie,UcheGmemRangeMax+1u,uint32_t(gmem_end>>32)))return poison();
+    if(io->write32(io->cookie,UcheFilterCntl,0x804u))return poison();
+    if(io->write32(io->cookie,UcheCacheWays,0x4u))return poison();
+    /* The a630 arm of both ROQ and PC_DBG_ECO_CNTL: a640/a650/a660 and a610 have their own values,
+     * and the else-arm of each is the a630's (a6xx_gpu.c:1287-1296, 1311-1322). */
+    if(io->write32(io->cookie,CpRoqThresholds2,0x010000c0u))return poison();
+    if(io->write32(io->cookie,CpRoqThresholds1,0x8040362cu))return poison();
+    if(io->write32(io->cookie,CpMemPoolSize,128u))return poison();
+    if(io->write32(io->cookie,PcDbgEcoCntl,0x00180000u))return poison();
+    if(io->write32(io->cookie,CpAhbCntl,0x1u))return poison();
+    if(io->write32(io->cookie,RbRbbmPerfctrCntl,0x1u))return poison();
+    if(io->write32(io->cookie,RbRbbmInterfaceHangIntCntl,(1u<<30)|0x1fffffu))return poison();
+    if(io->write32(io->cookie,UcheClientPf,1u))return poison();
     return kIOReturnSuccess;
 }
 IOReturn NativeAdrenoCpInit::run(const NativeAdrenoRingIo *io,NativeAdrenoRing *ring,

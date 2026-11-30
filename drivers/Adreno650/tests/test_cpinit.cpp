@@ -144,7 +144,58 @@ int main()
         peer.fail_write=peer.writes.size()+1;
         CHECK(init.trustNonSecure(&io)==kIOReturnIOError && init.poisoned());
     }
+    /* The a630 subset of hw_init()'s preamble (a6xx_gpu.c:1209-1343): the trusted range and the TSB are
+     * zeroed, all twelve blocks take 64-bit addressing, UCHE's L2 bypass is turned off around the GMEM
+     * window, and the chip's own defaults follow. The GBIF halt pair is absent because an a630 has no GBIF. */
+    {
+        reset();NativeAdrenoCpInit init;
+        CHECK(init.preamble(&io,0x00100000u)==kIOReturnSuccess);
+        /* The TSB and the trusted range: five dwords, all zero. */
+        CHECK(peer.writes[0]==0x0f803 && peer.regs[0x0f803]==0);
+        CHECK(peer.writes[1]==0x0f800 && peer.regs[0x0f800]==0);
+        CHECK(peer.writes[2]==0x0f801 && peer.regs[0x0f801]==0);
+        CHECK(peer.writes[3]==0x0f802 && peer.regs[0x0f802]==0);
+        /* Twelve address-mode dwords, each 1: CP, VSC, GRAS, RB, PC, HLSQ, VFD, VPC, UCHE, SP, TPL1, TSB. */
+        static const uint32_t addr_mode[12]={0x0842,0x0c01,0x8601,0x8e05,0x9e01,0xbe05,
+            0xa601,0x9601,0x0e00,0xae01,0xb601,0x0f810};
+        for(unsigned i=0;i<12;++i){
+            CHECK(peer.writes[5+i]==addr_mode[i] && peer.regs[addr_mode[i]]==1);
+        }
+        /* The a630 takes VBIF's QoS register, not the GBIF one, and the GBIF halt pair is never written. */
+        CHECK(peer.writes[17]==0x0010 && peer.regs[0x0010]==3);
+        CHECK(peer.writes[18]==0x302a && peer.regs[0x302a]==9);
+        for(uint32_t reg:peer.writes)CHECK(reg!=0x3c45 && reg!=0x0016);
+        CHECK(peer.writes[19]==0x050b && peer.regs[0x050b]==0xffffffffu);
+        /* UCHE: L2 bypass off, so the three 64-bit ranges are the ones below the GMEM window. */
+        CHECK(peer.writes[20]==0x0e05 && peer.regs[0x0e05]==0xffffffc0u);
+        CHECK(peer.writes[21]==0x0e06 && peer.regs[0x0e06]==0x0001ffffu);
+        CHECK(peer.writes[22]==0x0e09 && peer.regs[0x0e09]==0xfffff000u);
+        CHECK(peer.writes[23]==0x0e0a && peer.regs[0x0e0a]==0x0001ffffu);
+        CHECK(peer.writes[24]==0x0e07 && peer.regs[0x0e07]==0xfffff000u);
+        CHECK(peer.writes[25]==0x0e08 && peer.regs[0x0e08]==0x0001ffffu);
+        /* The GMEM window [0x100000, 0x100000 + gmem - 1]: 1 MiB of GMEM on an a630, so 0x1fffff. */
+        CHECK(peer.writes[26]==0x0e0b && peer.regs[0x0e0b]==0x00100000u && peer.regs[0x0e0c]==0);
+        CHECK(peer.writes[28]==0x0e0d && peer.regs[0x0e0d]==0x001fffffu && peer.regs[0x0e0e]==0);
+        CHECK(peer.regs[0x0e18]==0x804 && peer.regs[0x0e17]==0x4);
+        /* The a630 arm of the ROQ and PC_DBG_ECO_CNTL choices, then the mem pool and the AHB default. */
+        CHECK(peer.regs[0x08c2]==0x010000c0u && peer.regs[0x08c1]==0x8040362cu);
+        CHECK(peer.regs[0x08c3]==128 && peer.regs[0x9e00]==0x00180000u && peer.regs[0x098d]==1);
+        CHECK(peer.regs[0x0500]==1 && peer.regs[0x001f]==0x401fffffu && peer.regs[0x0e19]==1);
+        /* The window follows gmem: 2 MiB moves the top to 0x2fffff. */
+        reset();
+        CHECK(init.preamble(&io,0x00200000u)==kIOReturnSuccess && peer.regs[0x0e0d]==0x002fffffu);
+        /* Refusals precede MMIO. */
+        reset();
+        CHECK(init.preamble(nullptr,0x100000)==kIOReturnBadArgument);
+        NativeAdrenoRingIo no_write{&peer,nullptr,read32,barrier,nullptr,nullptr};
+        CHECK(init.preamble(&no_write,0x100000)==kIOReturnBadArgument);
+        CHECK(init.preamble(&io,0)==kIOReturnBadArgument);
+        CHECK(peer.writes.empty());
+        peer.fail_write=peer.writes.size()+7;
+        CHECK(init.preamble(&io,0x100000)==kIOReturnIOError && init.poisoned() && peer.writes.size()==6);
+    }
     std::printf("PASS: 1 exact CP_ME_INIT sequence with SQE base, 8 pre-MMIO refusals, 1 SQE write failure and 1 ring commit failure over a software CP register peer\n");
     std::printf("PASS: A6xx CP init sends one 8-dword CP_ME_INIT with no thread control and no power-up list\n");
     std::printf("PASS: the SECVID_TRUST_CNTL write that leaves secure mode hits 0x0f400 exactly once and refuses without MMIO\n");
+    std::printf("PASS: the a630 hw_init preamble zeroes the trusted range, turns on 64-bit addressing for twelve blocks and skips the GBIF halt an a630 does not have\n");
 }

@@ -50,6 +50,14 @@ public:
      * ring, the SQE and the context buffers as non-secure memory, so a CP left in secure mode faults on
      * the first indirect buffer instead of fetching it -- which reads as "the fence never came". */
     IOReturn trustNonSecure(const NativeAdrenoRingIo *);
+    /* The a630 subset of the register preamble hw_init() performs before a6xx_hw_init() touches the
+     * ring (a6xx_gpu.c:1209-1343): RBBM_SECVID_TSB_CNTL and the trusted range zeroed so the top of the
+     * GPU address space is not carved out for secure memory this port never has, 64-bit addressing on
+     * for all twelve blocks, the UCHE L2-bypass ranges and the GMEM window, and the chip's own ROQ,
+     * mem-pool, AHB, perf-counter and hang-detect defaults. The GBIF halt pair is absent on purpose:
+     * a6xx_has_gbif() answers false for an a630. gmem_bytes is the chip's GMEM size (1 MiB on an
+     * a630); the window Linux programs is [0x100000, 0x100000 + gmem_bytes - 1]. */
+    IOReturn preamble(const NativeAdrenoRingIo *,uint32_t gmem_bytes);
     bool completed() const {return done_;}
     /* A GPU restart puts the CP back at reset, so CP_ME_INIT must be sent again: a6xx_recover() runs
      * a6xx_hw_init() and a6xx_cp_init() exactly as the first bring-up did. done_ was one-shot, which

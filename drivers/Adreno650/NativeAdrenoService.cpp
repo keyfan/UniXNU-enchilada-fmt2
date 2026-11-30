@@ -707,7 +707,15 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                     NativeAdrenoCpInit cp;
                                                     NativeAdrenoCpInitConfig cfg{sqe_iova,pwrup_iova,0,generation};
                                                     uint32_t start_fence=0;
-                                                    ring_status=cp.run(&cp_io,&ring_,&cfg,&start_fence);
+                                                    /* hw_init() programs the chip's own defaults before a6xx_hw_init()
+                                                     * touches the ring (a6xx_gpu.c:1209-1343). Without them the trusted
+                                                     * range still carves out the top of the GPU address space, the
+                                                     * blocks still read 32-bit addresses, and UCHE still bypasses L2 --
+                                                     * each of which turns a working CP into a fault or a stale fetch.
+                                                     * An a630 has 1 MiB of GMEM (adreno_device.c's a630_info). */
+                                                    ring_status=cp.preamble(&cp_io,0x00100000u);
+                                                    if(!ring_status)
+                                                        ring_status=cp.run(&cp_io,&ring_,&cfg,&start_fence);
                                                     if(!ring_status) {
                                                         NativeAdrenoRingClock clock{nullptr,ring_now,nullptr};
                                                         /* The budget Linux gives the same observation: ADRENO_IDLE_TIMEOUT
