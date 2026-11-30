@@ -204,9 +204,12 @@ jobs:
 
       # This is the step no Windows host can run: it replays XNU's own makefiles with
       # the patched clang and links the kernel, including the Adreno650 archives.
+      # --skip-prelink because prelink needs the iPadOS kernelcache, which comes from
+      # the IPSW and is not in this repository: the job is a compile gate and stages
+      # the native Mach-O. A release run supplies --kernelcache (or --ipsw) instead.
       - name: Build the kernel
         working-directory: device
-        run: python ../UniXNU-fmt2/unixnu build kernel -D "$PWD"
+        run: python ../UniXNU-fmt2/unixnu build kernel --skip-prelink -D "$PWD"
 
       - name: Report what was built
         working-directory: device

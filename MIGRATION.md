@@ -2711,6 +2711,15 @@ what will tell us whether the kernel side compiles, separately from whether the
 board's checks pass; until it is green, "the pipeline runs `unixnu tree`" is the
 accurate claim, not "the pipeline builds the phone's kernel".
 
+The job builds with `--skip-prelink`, and that is a statement about its scope, not a
+shortcut: `unixnu build kernel` always runs `kernel.prelink()`, and prelink needs a
+kernelcache — `[kernel.prelink].kernelcache`, or an `[ipsw]` to take one from — while
+this repository carries neither (the kernelcache is an Apple artifact).  Prelinked
+kernels are a release input, supplied per run with `--kernelcache` or `--ipsw`; the
+compile gate stages the native Mach-O and its record says `prelink_skipped`.  The
+checker refuses the flag while a kernelcache source exists and demands it while none
+does, so the two cannot drift apart silently.
+
 ### The archive builders do not assume a host
 
 Two recipes produce the archives the kernel links, and both spelled their binutils

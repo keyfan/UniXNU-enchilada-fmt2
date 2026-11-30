@@ -12,6 +12,12 @@ DEVELOPMENT_ARM64_SWEET/mach.development.sweet, while
 scripts/build-xnu-4k-baseline.sh builds MACHINE_CONFIGS=BCM2837 under
 OBJROOT=build/xnu/ios-obj.  This checker reads both files and refuses to let them
 disagree again.
+
+It also holds the workflow's kernel job to what prelink needs: `unixnu build kernel`
+always calls prelink, and prelink needs a kernelcache (`[kernel.prelink].kernelcache`,
+or an `[ipsw]` to take one from).  This repository carries neither, so the job must
+pass `--skip-prelink` and stage the native Mach-O; if a kernelcache source ever
+appears, the flag must come off.
 """
 import argparse
 import re
@@ -21,10 +27,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / 'board.toml'
+WORKFLOW = ROOT / '.github/workflows/format2.yml'
 
 OUT_DIR = re.compile(r"out\s*=\s*Path\('build/xnu/ios-obj/DEVELOPMENT_ARM64_([A-Za-z0-9_]+)'\)")
 MACHINE = re.compile(r'MACHINE_CONFIGS=([A-Za-z0-9_]+)')
 UNLINK = re.compile(r"\(\s*out\s*/\s*'mach\.development\.([a-z0-9_]+)\.unstripped'\s*\)\.unlink")
+KERNEL_STEP = re.compile(r'- name: Build the kernel\n\s+working-directory: device\n\s+run: (.+)')
+
+
+def kernelcache_source(board):
+    """Where prelink would take its kernelcache, or None when it cannot run here."""
+    prelink = board.get('kernel', {}).get('prelink', {})
+    if prelink.get('kernelcache'):
+        return 'board.toml [kernel.prelink].kernelcache'
+    if board.get('ipsw', {}).get('url'):
+        return 'board.toml [ipsw].url'
+    return None
 
 
 def baseline_path(framework):
@@ -87,13 +105,33 @@ def main():
                 problems.append(f'board.toml: prelink kernel still names the format-1 '
                                 f'machine {token}')
 
+    workflow = WORKFLOW.read_text(encoding='utf-8') if WORKFLOW.is_file() else None
+    step = KERNEL_STEP.search(workflow) if workflow else None
+    source = kernelcache_source(board)
+    if workflow is None:
+        problems.append(f'{WORKFLOW}: the kernel job is missing')
+    elif step is None:
+        problems.append('format2.yml: no "Build the kernel" step runs unixnu inside the device tree')
+    else:
+        command = step.group(1).strip()
+        if 'unixnu build kernel' not in command:
+            problems.append(f'format2.yml: the kernel step runs "{command}", not unixnu build kernel')
+        if source is None and '--skip-prelink' not in command:
+            problems.append('format2.yml: the kernel step runs prelink, but this repository has '
+                            'no kernelcache (no [kernel.prelink].kernelcache and no [ipsw].url), '
+                            'so it must pass --skip-prelink')
+        if source is not None and '--skip-prelink' in command:
+            problems.append(f'format2.yml: the kernel step skips prelink although {source} '
+                            'supplies a kernelcache')
+
     if problems:
         for problem in problems:
             print(f'FAIL: {problem}')
         return 1
     print(f'ok: board.toml\'s prelink kernel is the artifact the baseline leaves behind '
           f'({value}), the script builds and names the same machine '
-          f'(MACHINE_CONFIGS={machine}), and no other machine\'s name appears in the path')
+          f'(MACHINE_CONFIGS={machine}), no other machine\'s name appears in the path, '
+          f'and the kernel job {"skips prelink because no kernelcache is in the tree" if source is None else "runs prelink because " + source + " supplies one"}')
     return 0
 
 
