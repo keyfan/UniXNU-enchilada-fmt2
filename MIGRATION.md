@@ -2960,7 +2960,7 @@ it reads the rule out of `scripts/unixnu/tree.py`, collects every top-level dire
 this board's build recipes reach through `ROOT` (validators are excluded — they run at
 the checkout root, which is why `board.toml` and `MIGRATION.md` reads are not build
 inputs), and fails when a recipe reads a directory the tree leaves out, a directory that
-does not exist here, or repository metadata.  Six mutations under
+does not exist here, or repository metadata.  Six of the eight mutations under
 `work/tmp/tree_layout_negatives.py` cover the carry loop removed, `firmware/` added to
 the provided set, the provided set emptied, a recipe reading a missing directory, a
 recipe reading `.git`, and a framework without a tree assembler.  The measured answer is
@@ -2971,6 +2971,27 @@ The general lesson is the one the archive section states in a different form: a 
 that runs where the author works cannot see what a build assembles.  `unixnu tree` is
 the only step that decides what a build can read, so the repository has to state what it
 expects the tree to contain.
+
+The same run's next failure was the same lesson one directory over.  With `firmware/`
+carried, `archive-08-build-enchilada-gmu` reached the recipe and reported
+
+```
+missing source: .../tree/package/Sdm845Gcc.c
+```
+
+because in the assembled tree `package/` is the BASE repository's package: `feeds.py`
+registers the base package as `main` and the device package as `device`, and
+`tree.py` links only `main` at `tree/package`, putting the board's own package under
+`tree/kits/<board.kit>/`.  `scripts/build-enchilada-gmu.py` had spelled every source as
+`ROOT / 'package/Sdm845…c'`, which is right in the checkout and wrong in the tree.  The
+recipe now resolves the package the way `scripts/build-adreno650.py` already did — the
+first `kits/*/Sdm845Gmu.c` wins, `package/` is the fallback for the checkout — and the
+checker grew a fourth rule: a build recipe that compiles board sources must name the
+resolved directory (`BOARD`/`PACKAGE`), and its source list must use it, so a literal
+`ROOT / 'package/…'` in `SOURCES` fails before a CI run does.  Eight mutations now cover
+the two rules together.  Both defects were reachable only from a tree, which is why the
+resolve job's `Assemble the build tree` step and the kernel job's archive steps have to
+stay in the loop.
 
 ### The prelink names an artifact the build does not produce
 

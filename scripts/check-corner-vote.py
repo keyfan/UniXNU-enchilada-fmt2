@@ -156,8 +156,15 @@ def check_test(test, problems):
             problems.append(f"test_sdm845cornervote.c never exercises {needed}")
 
 
+def sources_block(text: str) -> str:
+    """The recipe's SOURCES list, which names every source the archive carries."""
+    if 'SOURCES = [' not in text:
+        return ''
+    return text.split('SOURCES = [', 1)[1].split(']', 1)[0]
+
+
 def check_wiring(build, problems):
-    if "package/Sdm845CornerVote.c" not in build:
+    if "Sdm845CornerVote.c" not in sources_block(build):
         problems.append("scripts/build-enchilada-gmu.py does not compile "
                         "package/Sdm845CornerVote.c")
 

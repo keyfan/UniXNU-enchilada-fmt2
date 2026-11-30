@@ -95,8 +95,16 @@ def table_checks() -> list[str]:
 
 
 def compiled_sources() -> list[str]:
-    """The package/*.c sources the board archive recipe compiles."""
+    """The board sources the archive recipe compiles.
+
+    Read from the SOURCES list, not from the whole file: the recipe resolves its package directory
+    at runtime (`PACKAGE`), so the literal `package/NAME.c` only survives in comments.
+    """
     text = mask_comments(BUILD.read_text(encoding="utf-8"))
+    block = text.split("SOURCES = [", 1)[-1].split("]", 1)[0] if "SOURCES = [" in text else text
+    written = re.findall(r"\(PACKAGE / '([^']+\.c)'", block)
+    if written:
+        return written
     return re.findall(r"package/(Sdm845[\w]*\.c)", text)
 
 

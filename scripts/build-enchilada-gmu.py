@@ -30,6 +30,13 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'build/enchilada-gmu'
+# The board package is package/ in the device repository and kits/<board.kit>/ in the assembled
+# tree, where tree/package belongs to the base repository (the base has no package/ here, so the
+# tree's package link is the DEVICE package: feeds.py names the base one `main` and the device one
+# `device`, and only the `main` kind is linked at the tree root). Resolve it by a file only this
+# board carries, so the recipe works from either layout without an environment variable.
+BOARD = next((path.parent for path in sorted((ROOT / 'kits').glob('*/Sdm845Gmu.c'))), ROOT / 'package')
+PACKAGE = Path(os.environ.get('ENCHILADA_PACKAGE', str(BOARD)))
 
 
 def archiver():
@@ -70,32 +77,32 @@ def load_sqe_generator():
 
 
 SOURCES = [
-    (ROOT / 'package/Sdm845Gcc.c', OUT / 'Sdm845Gcc.o'),
-    (ROOT / 'package/Sdm845Gpucc.c', OUT / 'Sdm845Gpucc.o'),
-    (ROOT / 'package/Sdm845Dispcc.c', OUT / 'Sdm845Dispcc.o'),
-    (ROOT / 'package/Sdm845PanelPower.c', OUT / 'Sdm845PanelPower.o'),
-    (ROOT / 'package/Sdm845Rsc.c', OUT / 'Sdm845Rsc.o'),
-    (ROOT / 'package/Sdm845Rpmpd.c', OUT / 'Sdm845Rpmpd.o'),
-    (ROOT / 'package/Sdm845CmdDb.c', OUT / 'Sdm845CmdDb.o'),
-    (ROOT / 'package/Sdm845CornerVote.c', OUT / 'Sdm845CornerVote.o'),
-    (ROOT / 'package/Sdm845Ufs.c', OUT / 'Sdm845Ufs.o'),
-    (ROOT / 'package/Sdm845UfsPower.c', OUT / 'Sdm845UfsPower.o'),
-    (ROOT / 'package/Sdm845DsiLink.c', OUT / 'Sdm845DsiLink.o'),
-    (ROOT / 'package/Sdm845DsiPanel.c', OUT / 'Sdm845DsiPanel.o'),
-    (ROOT / 'package/Sdm845DisplayBringUp.c', OUT / 'Sdm845DisplayBringUp.o'),
+    (PACKAGE / 'Sdm845Gcc.c', OUT / 'Sdm845Gcc.o'),
+    (PACKAGE / 'Sdm845Gpucc.c', OUT / 'Sdm845Gpucc.o'),
+    (PACKAGE / 'Sdm845Dispcc.c', OUT / 'Sdm845Dispcc.o'),
+    (PACKAGE / 'Sdm845PanelPower.c', OUT / 'Sdm845PanelPower.o'),
+    (PACKAGE / 'Sdm845Rsc.c', OUT / 'Sdm845Rsc.o'),
+    (PACKAGE / 'Sdm845Rpmpd.c', OUT / 'Sdm845Rpmpd.o'),
+    (PACKAGE / 'Sdm845CmdDb.c', OUT / 'Sdm845CmdDb.o'),
+    (PACKAGE / 'Sdm845CornerVote.c', OUT / 'Sdm845CornerVote.o'),
+    (PACKAGE / 'Sdm845Ufs.c', OUT / 'Sdm845Ufs.o'),
+    (PACKAGE / 'Sdm845UfsPower.c', OUT / 'Sdm845UfsPower.o'),
+    (PACKAGE / 'Sdm845DsiLink.c', OUT / 'Sdm845DsiLink.o'),
+    (PACKAGE / 'Sdm845DsiPanel.c', OUT / 'Sdm845DsiPanel.o'),
+    (PACKAGE / 'Sdm845DisplayBringUp.c', OUT / 'Sdm845DisplayBringUp.o'),
     (OUT / 'Sdm845GmuFirmware.c', OUT / 'Sdm845GmuFirmware.o'),
     (OUT / 'Sdm845SqeFirmware.c', OUT / 'Sdm845SqeFirmware.o'),
-    (ROOT / 'package/Sdm845Gmu.c', OUT / 'Sdm845Gmu.o'),
-    (ROOT / 'package/Sdm845GmuSmmu.c', OUT / 'Sdm845GmuSmmu.o'),
-    (ROOT / 'package/Sdm845GmuBoardConfig.c', OUT / 'Sdm845GmuBoardConfig.o'),
-    (ROOT / 'package/Sdm845GmuPlatform.c', OUT / 'Sdm845GmuPlatform.o'),
-    (ROOT / 'package/Sdm845GpuWindows.c', OUT / 'Sdm845GpuWindows.o'),
-    (ROOT / 'package/Sdm845GpuBringUp.c', OUT / 'Sdm845GpuBringUp.o'),
-    (ROOT / 'package/Sdm845GpuProbe.c', OUT / 'Sdm845GpuProbe.o'),
-    (ROOT / 'package/Sdm845GpuAttach.c', OUT / 'Sdm845GpuAttach.o'),
+    (PACKAGE / 'Sdm845Gmu.c', OUT / 'Sdm845Gmu.o'),
+    (PACKAGE / 'Sdm845GmuSmmu.c', OUT / 'Sdm845GmuSmmu.o'),
+    (PACKAGE / 'Sdm845GmuBoardConfig.c', OUT / 'Sdm845GmuBoardConfig.o'),
+    (PACKAGE / 'Sdm845GmuPlatform.c', OUT / 'Sdm845GmuPlatform.o'),
+    (PACKAGE / 'Sdm845GpuWindows.c', OUT / 'Sdm845GpuWindows.o'),
+    (PACKAGE / 'Sdm845GpuBringUp.c', OUT / 'Sdm845GpuBringUp.o'),
+    (PACKAGE / 'Sdm845GpuProbe.c', OUT / 'Sdm845GpuProbe.o'),
+    (PACKAGE / 'Sdm845GpuAttach.c', OUT / 'Sdm845GpuAttach.o'),
 ]
 
-EXTRA = ['-I', str(ROOT / 'package'), '-I', str(OUT), '-I', str(ROOT / 'kits/AdrenoFirmware'),
+EXTRA = ['-I', str(PACKAGE), '-I', str(OUT), '-I', str(ROOT / 'kits/AdrenoFirmware'),
          '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unknown-warning-option']
 
 

@@ -27,9 +27,13 @@ So this check reads the two sides and refuses to let them drift:
      `.cache`), or a board directory that exists in this repository and is therefore
      carried;
   3. nothing in that list is a directory the tree's rule deliberately skips, which is
-     how the original defect would have read if the rule had existed then.
+     how the original defect would have read if the rule had existed then;
+  4. no recipe takes its board sources from `ROOT / 'package'`: in the assembled tree
+     `package/` is the BASE repository's package and the board's own sources live under
+     `kits/<board.kit>/`, so a recipe that spells the device layout fails there with
+     `missing source: .../tree/package/Sdm845Gcc.c` after every patch has applied.
 
-Exit status is 0 only when all three hold; each failure names the script, the directory
+Exit status is 0 only when all four hold; each failure names the script, the directory
 and the reason a build would not find it.
 """
 
@@ -52,6 +56,10 @@ NOT_DATA = (".git",)
 READ = re.compile(r"ROOT\s*/\s*['\"]([^'\"]+)['\"]")
 PROVIDED = re.compile(r"provided\s*=\s*\{(?P<body>[^}]*)\}", re.S)
 CARRIES = re.compile(r"for\s+child\s+in\s+sorted\(ctx\.device\.iterdir\(\)\)")
+# A recipe's source list, and the two ways it may name a board source directory.
+SOURCES = re.compile(r"SOURCES\s*=\s*\[(?P<body>[^\]]*)\]", re.S)
+BOARD_PACKAGE = re.compile(r"ROOT\s*/\s*['\"]package['\"/]")
+RESOLVED = re.compile(r"^(BOARD|PACKAGE)\s*=", re.M)
 # Validators run from the repository, never from a tree: CI invokes them at the checkout
 # root and `unixnu tree` copies them only so a tree can be checked the same way.  Their
 # ROOT-relative reads (board.toml, MIGRATION.md, the workflow file) are therefore not a
@@ -135,6 +143,45 @@ def check_directories(seen: dict[str, list[str]], provided: set[str],
     return carried
 
 
+def check_sources(problems: list[str]) -> list[str]:
+    """No recipe may take its board sources from `ROOT / 'package'`.
+
+    In the assembled tree `package/` is the base repository's package, and the board's own
+    sources are linked under `kits/<board.kit>/`; a recipe that spells the device layout
+    fails there with `missing source: .../tree/package/Sdm845Gcc.c`.
+    """
+    resolved = []
+    for script in sorted((ROOT / "scripts").glob("*.py")):
+        if VALIDATOR.match(script.name):
+            continue
+        text = read(script)
+        block = SOURCES.search(text)
+        if block is None or "Sdm845" not in block.group("body"):
+            continue
+        body = block.group("body")
+        if BOARD_PACKAGE.search(body):
+            problems.append(
+                f"{script.name}: takes its sources from ROOT / 'package', which is the base "
+                "repository's package in the assembled tree; resolve the board package first "
+                "(the tree links it at kits/<board.kit>/)"
+            )
+            continue
+        names = set(RESOLVED.findall(text))
+        if not names:
+            problems.append(
+                f"{script.name}: compiles board sources without resolving the board package; "
+                "in the assembled tree they live under kits/<board.kit>/, not package/"
+            )
+            continue
+        if not names & set(re.findall(r"\b(BOARD|PACKAGE)\b", body)):
+            problems.append(
+                f"{script.name}: resolves a board package but its source list does not use it"
+            )
+            continue
+        resolved.append(script.name)
+    return resolved
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--framework", type=pathlib.Path, default=DEFAULT_FRAMEWORK)
@@ -146,6 +193,7 @@ def main(argv: list[str]) -> int:
     provided = check_framework(tree_py, problems)
     seen = read_directories(problems)
     carried = check_directories(seen, provided, problems)
+    resolved = check_sources(problems)
 
     for problem in problems:
         print(f"FAIL: {problem}")
@@ -155,8 +203,9 @@ def main(argv: list[str]) -> int:
         print(f"ok: the tree carries the {len(carried)} board director"
               f"{'y' if len(carried) == 1 else 'ies'} this board's scripts read through ROOT "
               f"({', '.join(carried)}), {len(seen) - len(carried)} directory reference(s) are "
-              f"modules or the tree's own, and scripts/unixnu/tree.py still links what it does "
-              f"not own")
+              f"modules or the tree's own, scripts/unixnu/tree.py still links what it does "
+              f"not own, and {len(resolved)} recipe(s) resolve the board package instead of "
+              f"assuming package/ ({', '.join(resolved)})")
     return 0
 
 

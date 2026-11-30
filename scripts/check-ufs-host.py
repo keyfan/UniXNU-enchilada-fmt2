@@ -496,7 +496,8 @@ def check_tree(problems: list[str]) -> None:
 
 def check_build(problems: list[str]) -> None:
     text = BUILD.read_text(encoding="utf-8")
-    if "package/Sdm845Ufs.c" not in text:
+    block = text.split("SOURCES = [", 1)[-1].split("]", 1)[0] if "SOURCES = [" in text else ""
+    if "Sdm845Ufs.c" not in block:
         problems.append("scripts/build-enchilada-gmu.py does not compile package/Sdm845Ufs.c")
 
 
