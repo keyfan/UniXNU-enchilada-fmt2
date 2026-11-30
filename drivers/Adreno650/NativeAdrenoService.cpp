@@ -29,6 +29,7 @@
 #include "NativeAdrenoRing.h"
 #include "ShengGmuCommandDb.h"
 #include "Sdm845GmuSmmu.h"
+#include "Sdm845GpuAttach.h"
 #include "ShengGmuClock.h"
 #include "ShengGmuClockSource.h"
 #include "ShengGmuPower.h"
@@ -587,7 +588,14 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                          * refused with Argument before a single register is touched. */
                                         gmu_device_.io=gmu_io_;
                                         gmu_device_.services=services;
-                                        ShengGmuStartupLimits limits{4,100,1000,10000};
+                                        /* The budget is the board's, not a second copy of it:
+                                         * Sdm845GpuAttach.h holds Linux's ack wait (50 reads of 100 us,
+                                         * 5000 us per command) next to the numbers the SM8550 kit shipped,
+                                         * and this is the path that runs on the machine. */
+                                        ShengGmuStartupLimits limits{SDM845_GPU_ATTACH_POLLS_PER_COMMAND,
+                                            SDM845_GPU_ATTACH_WAIT_INTERVAL_US,
+                                            SDM845_GPU_ATTACH_COMMAND_TIMEOUT_US,
+                                            SDM845_GPU_ATTACH_TOTAL_TIMEOUT_US};
                                         const ShengGmuStatus started=ShengGmuColdStart(
                                             &gmu_device_,&config,&startup,&limits,&gmu_startup_);
                                         IOLog("NativeAdreno: ColdStart status=%d fw_ready=%u hfi_ready=%u stage=%u\n",

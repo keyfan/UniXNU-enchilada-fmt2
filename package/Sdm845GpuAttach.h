@@ -71,11 +71,21 @@ enum {
 #define SDM845_GPU_ATTACH_RSCC_BYTES 0x200u
 /* The cold start polls 512 times of 100 us: a6xx_gmu_start's own budget at this clock. */
 #define SDM845_GPU_ATTACH_POLL_BUDGET 512u
-/* The driver's limits (ShengGmuStartupLimits{4, 100, 1000, 10000} in the SM8550 kit, same cold start). */
-#define SDM845_GPU_ATTACH_POLLS_PER_COMMAND 4u
+/* The HFI acknowledgement budget, which is Linux's and not the SM8550 kit's. a6xx_hfi.c's
+ * a6xx_hfi_wait_for_ack() waits on GMU2HOST_INTR_INFO with
+ * gmu_poll_timeout(gmu, REG_A6XX_GMU_GMU2HOST_INTR_INFO, val, val & ..._MSGQ, 100, 5000) --
+ * a 100 us interval and a 5000 us timeout: a read at 0, 100, ... 5000 us, so up to
+ * fifty-one reads for ONE message. The kit
+ * this port started from used {4, 100, 1000, 10000}: four polls leave a 300 us window and
+ * the command timeout cut a handshake off at 1000 us, which is a fifth of Linux's and is
+ * the difference between a firmware that is slow to answer and one that never does.
+ *
+ * The total covers the five legacy messages (INIT, FW_VERSION, PERF, BW, TEST) at their
+ * full per-command budget plus the ACD table when it is enabled. */
+#define SDM845_GPU_ATTACH_POLLS_PER_COMMAND 51u
 #define SDM845_GPU_ATTACH_WAIT_INTERVAL_US 100u
-#define SDM845_GPU_ATTACH_COMMAND_TIMEOUT_US 1000u
-#define SDM845_GPU_ATTACH_TOTAL_TIMEOUT_US 10000u
+#define SDM845_GPU_ATTACH_COMMAND_TIMEOUT_US 5000u
+#define SDM845_GPU_ATTACH_TOTAL_TIMEOUT_US 100000u
 
 typedef struct {
     volatile void *base; /* the mapped window; null means the caller could not map it */

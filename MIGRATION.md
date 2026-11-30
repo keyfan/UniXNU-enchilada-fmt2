@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: fifty-six checks in the table, `all-checks True` over
-the fifty-eight rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: fifty-seven checks in the table, `all-checks True` over
+the fifty-nine rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -4127,6 +4127,79 @@ compares all 105 rows by offset and value against the extracted table, requires 
 drop, the walk, the raise and the final write in that order, and requires the walk's bound to be `HwcgRows`
 rather than a literal that can drift from it. Fifty-eight mutations under `work/tmp/cp_sqe_enable_negatives.py`
 fail it.
+
+## The acknowledgement budget was another board's
+
+Every HFI message the cold start sends is answered by a GMU that has to run
+firmware to answer it. How long the host is willing to wait is therefore a
+statement about the firmware, and the statement this port shipped was not
+measured on this board: `package/Sdm845GpuAttach.h` carried
+
+```
+SDM845_GPU_ATTACH_POLLS_PER_COMMAND   4u
+SDM845_GPU_ATTACH_WAIT_INTERVAL_US  100u
+SDM845_GPU_ATTACH_COMMAND_TIMEOUT_US 1000u
+SDM845_GPU_ATTACH_TOTAL_TIMEOUT_US  10000u
+```
+
+with a comment saying where they came from -- `ShengGmuStartupLimits{4, 100,
+1000, 10000}` in the SM8550 kit -- and `NativeAdrenoService.cpp`, the file that
+actually runs on the machine, kept its own literal copy of the same four
+numbers rather than reading them.
+
+Four polls of a hundred microseconds are **three intervals**, not four: the
+last read happens at 300 us and the loop then reports a timeout, while
+`command_timeout_us` would not have cut it off until 1000 us. So the window a
+firmware had to answer in was 300 us, and it was decided by a table copied from
+a different SoC's bring-up kit.
+
+Linux waits five thousand. `a6xx_hfi_wait_for_ack()` (`a6xx_hfi.c:100-119`)
+is
+
+```c
+gmu_poll_timeout(gmu, REG_A6XX_GMU_GMU2HOST_INTR_INFO, val,
+                 val & A6XX_GMU_GMU2HOST_INTR_INFO_MSGQ, 100, 5000)
+```
+
+and `gmu_poll_timeout` (`a6xx_gmu.h:140-142`) is `readl_poll_timeout` on
+`gmu->mmio + (addr << 2)` with those two numbers. `readl_poll_timeout` reads
+*before* it sleeps, so a 5000 us timeout at a 100 us interval is fifty-one
+reads -- at 0, 100, ... 5000 us -- and the answer count is the timeout divided
+by the interval plus one. Writing fifty here was the first thing this round got
+wrong, and the checker caught it with "the polls cover 4900 us of a 5000 us
+command timeout, so the last 100 us are unreachable".
+
+The cost of the mistake is not a crash. `AdrenoHfiStartupValidateServices()`
+bounds the four numbers but cannot know whether they are long enough, and
+`AdrenoHfiStartupRun()` poisons the device on any stage failure. A firmware
+that needs 400 us to answer INIT and a firmware that was never loaded produce
+the same `AdrenoHfiStartupTimeout` at the same stage, the same poisoned device
+and the same log line -- the difference between a slow GMU and an absent one
+was unobservable, which is exactly the distinction this port keeps needing.
+
+The four numbers now read
+
+```
+SDM845_GPU_ATTACH_POLLS_PER_COMMAND    51u
+SDM845_GPU_ATTACH_WAIT_INTERVAL_US    100u
+SDM845_GPU_ATTACH_COMMAND_TIMEOUT_US 5000u
+SDM845_GPU_ATTACH_TOTAL_TIMEOUT_US 100000u
+```
+
+with the arithmetic in the header: the poll window has to cover the command
+timeout, and the total has to hold five command timeouts because the legacy
+sequence sends five messages before the ACD table. `NativeAdrenoService.cpp`
+now builds `ShengGmuStartupLimits` from the four macros and includes the header,
+so there is one statement of the budget instead of two.
+
+`scripts/check-gmu-hfi-budget.py` holds it: it pins the four defines, refuses
+the kit's `4`/`1000`/`10000` anywhere in a `SDM845_GPU_ATTACH_*` define, checks
+the poll-window and five-command arithmetic, refuses a `ShengGmuStartupLimits`
+literal in the driver and requires the four macro names and the include, and
+reads the kit's own three bounds out of `AdrenoHfiStartup.c` to refuse a budget
+past them. Ten mutations under `work/tmp/hfi_budget_negatives.py` fail it --
+including the one that puts the driver's private `{4, 100, 1000, 10000}` copy
+back.
 
 ## A hang is measurable only because two counters were told to count
 

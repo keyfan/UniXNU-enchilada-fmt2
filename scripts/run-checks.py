@@ -102,6 +102,7 @@ CHECKS = [
     ("ring-no-update", "check-ring-no-update.py", [], ("pre",), False),
     ("gpu-windows", "check-gpu-windows.py", [], ("pre",), True),
     ("hfi-wire", "check-hfi-wire.py", [], ("pre",), False),
+    ("gmu-hfi-budget", "check-gmu-hfi-budget.py", [], ("pre",), False),
     ("config", "check-selected-config.py", [], ("post",), True),
 ]
 
