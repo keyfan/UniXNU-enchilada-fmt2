@@ -104,6 +104,11 @@ TESTS = {
                                         'package/Sdm845Gcc.c', 'package/Sdm845Gpucc.c',
                                         'package/Sdm845Gmu.c',
                                         'package/test_sdm845gpuprobe.c'] + HFI,
+    'test_sdm845gpuboot': WITH_KITS + ['package/Sdm845GpuBoot.c', 'package/Sdm845GpuProbe.c',
+                                       'package/Sdm845GpuBringUp.c', 'package/Sdm845GmuBoardConfig.c',
+                                       'package/Sdm845GmuSmmu.c', 'package/Sdm845Gcc.c',
+                                       'package/Sdm845Gpucc.c', 'package/Sdm845Gmu.c',
+                                       'package/test_sdm845gpuboot.c'] + HFI,
     'test_sdm845gpuwindows': WITH_KITS + ['package/Sdm845GpuWindows.c', 'package/Sdm845GmuPlatform.c',
                                           'package/test_sdm845gpuwindows.c'],
     # The attach join drives the whole probe over one fake register file, so it needs every

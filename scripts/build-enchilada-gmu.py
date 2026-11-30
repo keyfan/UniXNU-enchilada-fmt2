@@ -98,6 +98,7 @@ SOURCES = [
     (PACKAGE / 'Sdm845GmuPlatform.c', OUT / 'Sdm845GmuPlatform.o'),
     (PACKAGE / 'Sdm845GpuWindows.c', OUT / 'Sdm845GpuWindows.o'),
     (PACKAGE / 'Sdm845GpuBringUp.c', OUT / 'Sdm845GpuBringUp.o'),
+    (PACKAGE / 'Sdm845GpuBoot.c', OUT / 'Sdm845GpuBoot.o'),
     (PACKAGE / 'Sdm845GpuProbe.c', OUT / 'Sdm845GpuProbe.o'),
     (PACKAGE / 'Sdm845GpuAttach.c', OUT / 'Sdm845GpuAttach.o'),
     (PACKAGE / 'Sdm845KernelHooks.c', OUT / 'Sdm845KernelHooks.o'),

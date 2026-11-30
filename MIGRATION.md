@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: fifty-one checks in the table, `all-checks True` over
-the fifty-three rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: fifty-two checks in the table, `all-checks True` over
+the fifty-four rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -2985,6 +2985,27 @@ C translation to stay in place.  Six mutations under
 `work/tmp/board_archive_negatives.py` cover a dropped source, a phantom source, a renamed
 object, the board list losing the archive, the link losing it, and the C++ language
 returning.
+
+### The board's GPU entry names the two numbers nobody else may guess
+
+`Sdm845GpuProbe` joins the four stages, but its caller still had to know how long the firmware
+image is and which SMMU context the board measured for the GMU. Both are board facts, and both
+already appeared in more than one file. `package/Sdm845GpuBoot.h` now says them once:
+`SDM845_GPU_BOOT_FIRMWARE_BYTES` 32768 (`firmware/a630_gmu.bin` is exactly 32 KiB),
+`SDM845_GPU_BOOT_SMMU_SID` 4 and `SDM845_GPU_BOOT_CBNDX` 0 (the pair `Sdm845GpuProbe.h` documents),
+and `SDM845_GPU_BOOT_POLL_BUDGET` 200000 for the ten startup messages.
+
+`Sdm845GpuBootPlanInit()` zeroes its output first, refuses any other image length with
+`Sdm845GpuProbeArgument`, and fills the plan's SMMU pair and poll budget from those constants;
+`Sdm845GpuBoot()` then hands the plan to the probe unchanged, and a refusal clears the result so a
+failed boot cannot leave a half-filled report behind. The test pins all of it, including the
+arena-too-small refusal that proves the probe itself is the thing being called.
+
+`scripts/check-gpu-boot.py` pins the four constants, the byte length of the blob on disk, the
+refusal and the defaults, the forwarding call, the recipe, the test table and this section. Its
+eight mutations in `work/tmp/gpu_boot_negatives.py` move the image length, the SID, the CBNDX and
+the budget, drop the zeroing, forward to the wrong function, remove the recipe line and forget the
+test.
 
 ### The kernel link needs the board to answer six questions
 
