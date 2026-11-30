@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "NativeAdrenoGpu.h"
+#include "ShengGmuGeneration.h"
 #include <IOKit/IOLib.h>
 IOReturn NativeAdrenoGpu::fail(IOReturn status)
 {
@@ -15,9 +16,14 @@ IOReturn NativeAdrenoGpu::start(const NativeAdrenoGpuBoard *board,
     if(started_)return kIOReturnBusy;
     if(!board || !config || !board->reserve || !board->bootGmu ||
         !board->programSmmu || !board->quiesce)return kIOReturnBadArgument;
+    /* The generation decides whether a power-up register list is part of the
+     * sequence: a6xx_cp_init() reads none, so an a6xx config is not asked for one
+     * (NativeAdrenoCpInit::run applies the same rule). */
+    const unsigned generation=ShengGmuCoreGeneration(config->chip_id);
     if(!config->mmio.write32 || !config->mmio.read32 || !config->mmio.barrier ||
         !config->cache.publish || !config->cache.acquire || !config->ring ||
-        !config->fence || !config->sqe_iova || !config->pwrup_reglist_iova ||
+        !config->fence || !config->sqe_iova ||
+        (generation!=6 && !config->pwrup_reglist_iova) ||
         !config->clock.now_us || !config->start_timeout_us)
         return kIOReturnBadArgument;
     started_=true;board_=*board;
@@ -28,10 +34,13 @@ IOReturn NativeAdrenoGpu::start(const NativeAdrenoGpuBoard *board,
     steps_=2;
     if((status=board_.programSmmu(board_.cookie)))return fail(status);
     steps_=3;
+    /* The prologue the ring emits is the family's as well: setGeneration() refuses
+     * anything but 6 or 7 and only takes effect before attach(). */
+    if((status=ring_.setGeneration(generation)))return fail(status);
     if((status=ring_.attach(&config->mmio,&config->cache,config->ring,config->ring_bytes,
         config->ring_iova,config->fence,config->fence_bytes,config->fence_iova)))return fail(status);
     steps_=4;
-    NativeAdrenoCpInitConfig cp{config->sqe_iova,config->pwrup_reglist_iova,0};
+    NativeAdrenoCpInitConfig cp{config->sqe_iova,config->pwrup_reglist_iova,0,generation};
     if((status=cp_.run(&config->mmio,&ring_,&cp,&fence_)))return fail(status);
     /* A started CP is not ready until its init fence is actually observed. */
     const NativeAdrenoRingFence started=ring_.wait(fence_,&config->clock,

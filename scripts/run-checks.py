@@ -78,6 +78,7 @@ CHECKS = [
     ("gmu-abi-shim", "check-gmu-abi-shim.py", [], ("pre",), False),
     ("gmu-clock-order", "check-gmu-clock-order.py", [], ("pre",), True),
     ("gmu-power-on", "check-gmu-power-on.py", [], ("pre",), False),
+    ("gpu-context-join", "check-gpu-context-join.py", [], ("pre",), True),
     ("gpu-windows", "check-gpu-windows.py", [], ("pre",), True),
     ("hfi-wire", "check-hfi-wire.py", [], ("pre",), False),
     ("config", "check-selected-config.py", [], ("post",), True),

@@ -36,6 +36,12 @@ struct NativeAdrenoGpuConfig {
     uint64_t fence_iova;
     uint64_t sqe_iova;                 /* verified SQE microcode IOVA */
     uint64_t pwrup_reglist_iova;
+    /* The GPU's chip id (major in bits 31:24, minor in 23:16), or 0 for "the a7xx
+     * sequence this driver was written for". It reaches both the ring's prologue
+     * (NativeAdrenoRing::setGeneration) and the CP_ME_INIT packet, because the two
+     * must agree: an a6xx ring that emitted the a7xx prologue would program thread
+     * control on a core that has one thread. ShengGmuGeneration.h answers it. */
+    uint32_t chip_id;
 };
 enum { NativeAdrenoGpuSteps = 6 };
 class NativeAdrenoGpu final {

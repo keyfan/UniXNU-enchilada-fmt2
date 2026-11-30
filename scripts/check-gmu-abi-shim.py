@@ -65,14 +65,14 @@ COMMAND_DB_BYTES = 0x20000
 # so it has to be counted, or the rule would report ShengGmuPowerResult as undefined.
 SHIM_HEADERS = ("ShengGmu.h", "ShengGmuCommandDb.h", "ShengGmuSource.h", "ShengGmuVotesSource.h",
                 "ShengGmuCommandDbSource.h", "ShengGmuClock.h", "ShengGmuClockSource.h",
-                "ShengGmuPower.h")
+                "ShengGmuPower.h", "ShengGmuGeneration.h")
 ABI_HEADERS = 5
 DRIVER_FILES = ("NativeAdrenoService.cpp", "NativeAdrenoGmuConfig.cpp", "NativeAdrenoGmuConfig.h",
                 "NativeAdrenoGmuPlatform.cpp", "NativeAdrenoGmuPlatform.h")
 # Include guards and include names, not symbols the shim has to define.
 NOT_SYMBOLS = {"ShengGmu", "ShengGmuSource", "ShengGmuVotesSource", "ShengGmuCommandDb",
                "ShengGmuCommandDbSource", "ShengGmuH", "ShengGmuClock", "ShengGmuClockSource",
-               "ShengGmuPower"}
+               "ShengGmuPower", "ShengGmuGeneration"}
 
 
 def mask_comments(text: str) -> str:

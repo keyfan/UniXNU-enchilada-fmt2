@@ -248,3 +248,16 @@ poison the queues or spend the one startup attempt. The service now gates the ri
 `scripts/check-gmu-power-on.py` holds the level, the translation and the gate;
 `work/tmp/power_smoke.c` runs the refusals in C11 and C++17 and asserts that none of them touched a
 register.
+
+The CP start that follows has two more of the same kind. `NativeAdrenoCpInitConfig.generation` was a
+literal 0 at both construction sites, and a zero there is not "unset" -- the class reads it as "not
+an a6xx", i.e. the a7xx packet stream, which sends a thread control and a seven-word `CP_ME_INIT`
+plus a power-up list where `a6xx_cp_init()` sends one eight-word `CP_ME_INIT` and nothing else.
+`drivers/Adreno650/ShengGmuGeneration.h` answers the question once from the chip id, and both the
+ring's prologue and the CP's config now carry it. And `gpu_context_ready_` was never set, so the
+ring/SQE/CP branch was dead code: the ring, the SQE image and the power-up list are read by the CP
+through the GPU's own SMMU streams (`iommus = <&adreno_smmu 0>`), not the GMU's (`5`), so they need
+a second address space with its own four fixed addresses. `NativeAdrenoService.cpp` now builds it,
+takes the addresses from `NativeAdrenoGpuContextBuffers()` in the header's order, and maps nothing
+into the firmware's VM. `scripts/check-gpu-context-join.py` holds both halves; the seventeen
+mutations under `work/tmp/gpu_context_negatives.py` all fail it.

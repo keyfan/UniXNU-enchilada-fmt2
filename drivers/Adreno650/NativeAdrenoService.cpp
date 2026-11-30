@@ -30,6 +30,8 @@
 #include "ShengGmuClock.h"
 #include "ShengGmuClockSource.h"
 #include "ShengGmuPower.h"
+#include "ShengGmuGeneration.h"
+#include "NativeAdrenoGpuContext.h"
 #include "NativeAdrenoSmmuService.h"
 #include <pexpert/pexpert.h>
 #if __has_include("ShengGmuSource.h")
@@ -402,7 +404,11 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                  * SQE and power-up list are read by the CP through the GPU's own streams (iommus 0/1) and need
                  * the GPU context, which is not built yet; they are never placed in the GMU context. */
                 [[maybe_unused]] const size_t ring_bytes=0x8000,fence_bytes=0x1000;
-                [[maybe_unused]] const uint64_t ring_iova=0,fence_iova=0,sqe_iova=0,pwrup_iova=0;
+                /* The GPU context's fixed addresses (NativeAdrenoGpuContext.h), not zeros: a zero SQE base is
+                 * refused by NativeAdrenoCpInit::run before it touches a register, so the CP could never start.
+                 * They are filled from NativeAdrenoGpuContextBuffers() once the GPU context is ready; before
+                 * that they stay zero and the ring branch below is not reached. */
+                [[maybe_unused]] uint64_t ring_iova=0,fence_iova=0,sqe_iova=0,pwrup_iova=0;
                 [[maybe_unused]] const uint64_t sqe_bytes=(reinterpret_cast<uintptr_t>(&native_adreno_sqe_firmware_image_size)&&
                     reinterpret_cast<uintptr_t>(native_adreno_sqe_firmware_image))?
                     ((native_adreno_sqe_firmware_image_size+0xfff)&~UINT64_C(0xfff)):0;
@@ -423,6 +429,44 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                 } else {
                     IOLog("NativeAdreno: GMU payloads mapped, bank=%u asid=%u sid=%u slot=%u ttbr0=0x%llx\n",
                         bank,asid,sid,slot,static_cast<unsigned long long>(report.ttbr0));
+                    /* The GPU's own context, and the reason it is a second one: the GMU's streams
+                     * (iommus = <&adreno_smmu 5> in the tree) carry the firmware's traffic, while the ring,
+                     * the SQE and the power-up list are read by the CP through the GPU's streams
+                     * (iommus = <&adreno_smmu 0>). The GPU stream id is therefore 0, not the gpu-sid the
+                     * GMU context took -- the boot argument names the GMU's stream, and reusing it here
+                     * would route the CP's reads to the firmware's context. */
+                    {
+                        NativeAdrenoGmuContextReport gpu_report{};
+                        const unsigned gpu_slots[1]={slot};
+                        const unsigned gpu_sids[1]={0u};
+                        const IOReturn gpu_status=NativeAdrenoGpuContextBringupRoutes(
+                            smmu_base,smmu_bytes,bank,asid,gpu_slots,gpu_sids,1,nullptr,&gpu_report);
+                        if(gpu_status) {
+                            IOLog("NativeAdreno: GPU context stopped at step %u status 0x%x; ring stays unbuilt\n",
+                                gpu_report.step,gpu_status);
+                        } else {
+                            NativeAdrenoGpuBuffer buffers[GpuBufferCount]{};
+                            if(NativeAdrenoGpuContextBuffers(buffers)) {
+                                IOLog("NativeAdreno: GPU context buffers refused after a successful bring-up\n");
+                            } else {
+                                /* The buffer order is the header's: sqe, ring, memptrs, pwrup, scratch. The
+                                 * ring's fence word lives in memptrs (+4), which is why fence_iova is the
+                                 * memptrs buffer and not a fourth allocation. */
+                                sqe_iova=buffers[0].iova;
+                                ring_iova=buffers[1].iova;
+                                fence_iova=buffers[2].iova;
+                                pwrup_iova=buffers[3].iova;
+                                gpu_context_ready_=true;
+                                IOLog("NativeAdreno: GPU context ready ttbr0=0x%llx sqe=0x%llx ring=0x%llx "
+                                    "memptrs=0x%llx pwrup=0x%llx\n",
+                                    static_cast<unsigned long long>(gpu_report.ttbr0),
+                                    static_cast<unsigned long long>(sqe_iova),
+                                    static_cast<unsigned long long>(ring_iova),
+                                    static_cast<unsigned long long>(fence_iova),
+                                    static_cast<unsigned long long>(pwrup_iova));
+                            }
+                        }
+                    }
 #ifdef NATIVE_ADRENO_HAVE_GMU_RULES
                     if(reinterpret_cast<uintptr_t>(native_adreno_firmware_image) &&
                         reinterpret_cast<uintptr_t>(&native_adreno_firmware_image_size)) {
@@ -529,14 +573,21 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                     } else if(started==ShengGmuSuccess && !gpu_context_ready_) {
                                         IOLog("NativeAdreno: ring/SQE refused: the GPU context (iommus 0/1) is not built\n");
                                     } else if(started==ShengGmuSuccess) {
-                                        IOReturn ring_status=ring_mem_.allocate(ring_bytes,40,true,ring_bytes);
+                                        /* The CP's buffers belong in the GPU context's address space, not the
+                                         * GMU's: the firmware never reads the ring, and the CP resolves these
+                                         * IOVAs through the GPU's streams. NativeAdrenoGpuContextVm() is null
+                                         * before Ready, which is exactly the state the branch above reports. */
+                                        NativeAdrenoVm *gpu_vm=NativeAdrenoGpuContextVm();
+                                        const unsigned generation=ShengGmuCoreGeneration(SHENG_GMU_VOTES_CHIP_ID);
+                                        IOReturn ring_status=gpu_vm?kIOReturnSuccess:kIOReturnNotReady;
+                                        if(!ring_status)ring_status=ring_mem_.allocate(ring_bytes,40,true,ring_bytes);
                                         if(!ring_status)ring_status=fence_mem_.allocate(fence_bytes,40,true,fence_bytes);
                                         if(!ring_status && sqe_bytes)
                                             ring_status=sqe_mem_.allocate(size_t(sqe_bytes),40,true,size_t(sqe_bytes));
-                                        if(!ring_status)ring_status=vm_.map(&ring_mem_,1,ring_iova,3,0,2,&ring_map_);
-                                        if(!ring_status)ring_status=vm_.map(&fence_mem_,1,fence_iova,3,0,2,&fence_map_);
+                                        if(!ring_status)ring_status=gpu_vm->map(&ring_mem_,1,ring_iova,3,0,2,&ring_map_);
+                                        if(!ring_status)ring_status=gpu_vm->map(&fence_mem_,1,fence_iova,3,0,2,&fence_map_);
                                         if(!ring_status && fence_mem_.spanCount())native_adreno_fence_phys=fence_mem_.spans()[0].physical;
-                                        if(!ring_status)ring_status=vm_.map(&sqe_mem_,1,sqe_iova,3,0,2,&sqe_map_);
+                                        if(!ring_status)ring_status=gpu_vm->map(&sqe_mem_,1,sqe_iova,3,0,2,&sqe_map_);
                                         if(ring_status) {
                                             IOLog("NativeAdreno: ring/SQE setup stopped at 0x%x\n",ring_status);
                                         } else {
@@ -547,7 +598,11 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                 gmu_io_bound_?&gmu_io_:nullptr,gmu_io_bound_?gmu_fence_status:nullptr};
                                             ring_cache_={&ring_mem_,&fence_mem_};
                                             NativeAdrenoRingCache cache{&ring_cache_,ring_publish,fence_acquire};
-                                            ring_status=ring_.attach(&ring_io,&cache,ring_mem_.mapping(),
+                                            /* The generation decides the prologue, the fence form and CP_RB_CNTL's
+                                             * NO_UPDATE, and it can only be set before attach(). A zero here is not
+                                             * "unset": NativeAdrenoCpInit reads generation 0 as the a7xx sequence. */
+                                            ring_status=ring_.setGeneration(generation);
+                                            if(!ring_status)ring_status=ring_.attach(&ring_io,&cache,ring_mem_.mapping(),
                                                 ring_bytes,ring_iova,fence_mem_.mapping(),fence_bytes,fence_iova);
                                             /* With the diagnostics (diag=1) framed submissions stamp the CP's always-on counter before and after their
                                              * buffers; gpu-timeline=0 or 1 overrides that. */
@@ -574,17 +629,25 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                     static_cast<size_t>(windows[0].bytes)};
                                                 NativeAdrenoRingIo cp_io{&cp_window,gpu_write32,gpu_read32,gpu_barrier,nullptr,nullptr};
                                                 ring_status=pwrup_mem_.allocate(0x1000,40,true,0x1000);
-                                                if(!ring_status)ring_status=vm_.map(&pwrup_mem_,1,
+                                                if(!ring_status)ring_status=gpu_vm->map(&pwrup_mem_,1,
                                                     pwrup_iova,3,0,2,&pwrup_map_);
                                                 size_t list_bytes=0;
-                                                if(!ring_status)ring_status=NativeAdrenoPwrupList::buildA740(
-                                                    gpu_read32,&cp_window,
-                                                    static_cast<uint8_t *>(pwrup_mem_.mapping()),
-                                                    0x1000,&list_bytes);
-                                                if(!ring_status)ring_status=pwrup_mem_.publishForDevice(0,0x1000,false);
+                                                /* An a630 takes no power-up register list: a6xx_cp_init()
+                                                 * sends one 8-word CP_ME_INIT and nothing else, while the list
+                                                 * and the CP_THREAD_CONTROL that precedes it are the a7xx
+                                                 * sequence. Building it here would leave a page of a740
+                                                 * register addresses the CP never reads, and worse, would make
+                                                 * the packet stream say a7xx. */
+                                                if(!ring_status && generation!=6)
+                                                    ring_status=NativeAdrenoPwrupList::buildA740(
+                                                        gpu_read32,&cp_window,
+                                                        static_cast<uint8_t *>(pwrup_mem_.mapping()),
+                                                        0x1000,&list_bytes);
+                                                if(!ring_status && generation!=6)
+                                                    ring_status=pwrup_mem_.publishForDevice(0,0x1000,false);
                                                 if(!ring_status) {
                                                     NativeAdrenoCpInit cp;
-                                                    NativeAdrenoCpInitConfig cfg{sqe_iova,pwrup_iova,0};
+                                                    NativeAdrenoCpInitConfig cfg{sqe_iova,pwrup_iova,0,generation};
                                                     uint32_t start_fence=0;
                                                     ring_status=cp.run(&cp_io,&ring_,&cfg,&start_fence);
                                                     if(!ring_status) {
@@ -604,8 +667,8 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                         execbuf_=new NativeAdrenoSubmit;
                                                         core_=new NativeAdrenoUserClient;
                                                         if(execbuf_ && core_ &&
-                                                            execbuf_->attach(&vm_,&ring_)==kIOReturnSuccess &&
-                                                            core_->open(NativeAdrenoAbiVersion,&vm_,execbuf_,
+                                                            execbuf_->attach(gpu_vm,&ring_)==kIOReturnSuccess &&
+                                                            core_->open(NativeAdrenoAbiVersion,gpu_vm,execbuf_,
                                                                 &ring_,32,40)==kIOReturnSuccess)
                                                             core_ready_=true;
                                                         ready_=true;

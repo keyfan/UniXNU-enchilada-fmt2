@@ -261,8 +261,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: thirty-four checks in the table, `all-checks True` over
-the thirty-six rows the wrapper runs, and a fifteen-step workflow whose only
+Measured on this host: thirty-five checks in the table, `all-checks True` over
+the thirty-seven rows the wrapper runs, and a fifteen-step workflow whose only
 hand-written `python scripts/...` line is the generator.
 
 ### The record is a claim about the tree
@@ -2548,6 +2548,47 @@ the `gx_on` gate; `work/tmp/power_negatives.py` mutates each of those sixteen wa
 caught. Two of those mutations found real holes: the status rule accepted any call to the board function
 even when the join then invented its own return value, and the gate rule matched
 `!gx_on` as a prefix, so `!gx_on_seen` passed.
+
+### The chip decides the packet stream, and the CP needs its own address space
+
+Two more places in the driver assumed a newer chip without saying so.
+
+The first is `NativeAdrenoCpInitConfig.generation`. `NativeAdrenoCpInit::run()` treats it as a
+switch: `6` means the a6xx sequence, anything else means the a7xx one. Both construction sites
+passed a literal `0`, and a zero there is not "unset" -- it is the answer "not an a6xx". On this
+board that would have sent `CP_THREAD_CONTROL` followed by a 7-word `CP_ME_INIT` and a power-up
+register list, where `a6xx_cp_init()` sends one 8-word `CP_ME_INIT`
+(`0x0000002f`, `0x00000003`, `0x20000000`, then four zeros) and no thread control and no list at
+all. The packet stream would have described a GPU this board does not have, and the first
+symptom would have been a CP that never starts with no register obviously wrong.
+
+`drivers/Adreno650/ShengGmuGeneration.h` answers the question once:
+`ShengGmuCoreGeneration(chip_id)` returns `6` when the major nibble is 6 and `7` otherwise, with
+`ShengGmuIsA6xx()` for callers that only want the yes/no. `NativeAdrenoGpuConfig` carries the chip
+id, `NativeAdrenoGpu.cpp` derives the generation from it, sets it on the ring before `attach()`
+(the prologue, the fence form and `CP_RB_CNTL`'s NO_UPDATE are all generation-dependent), and
+passes it into its `NativeAdrenoCpInitConfig`. `NativeAdrenoService.cpp` does the same for the
+ring it owns, and skips both the a740 power-up-list build and its publish when the generation is
+6 -- an a630 takes no list.
+
+The second is the GPU's address space. `gpu_context_ready_` was declared, read once, and never
+set, so the whole ring/SQE/CP branch was dead code: every boot stopped at "the GPU context
+(iommus 0/1) is not built". The four IOVAs the branch used were literal zeros, and the ring mapped
+into the GMU context's VM. That is the wrong space as well as an empty one: the GMU's streams are
+`iommus = <&adreno_smmu 5>` and carry the firmware's traffic, while the ring, the SQE image and
+the power-up list are read by the CP through the GPU's own streams, `iommus = <&adreno_smmu 0>`.
+So the join calls `NativeAdrenoGpuContextBringupRoutes()` with stream id **0** -- not the
+`gpu-sid` boot argument, which names the GMU's stream -- then takes the four addresses from
+`NativeAdrenoGpuContextBuffers()`: buffer 0 is the SQE, 1 is the ring, 2 is memptrs and 3 is the
+power-up list. `fence_iova` is buffer 2 and not a fourth allocation because the ring's fence word
+is memptrs `+4`. Everything downstream (`ring_.attach`, the pwrup mapping, `execbuf_->attach`,
+`core_->open`) uses `NativeAdrenoGpuContextVm()`.
+
+`scripts/check-gpu-context-join.py` holds the formula, the two construction sites, the
+setGeneration-before-attach order, the `generation != 6` guards, the buffer-to-address order, the
+stream id and the absence of any remaining `vm_.map(&ring_mem_...)`; `work/tmp/gpu_context_negatives.py`
+breaks each claim in turn and all seventeen are caught. `work/tmp/host_syntax.py` now also parses
+`NativeAdrenoGpu.cpp`, so a typo in the generation threading fails on this host.
 
 ## The composition
 
