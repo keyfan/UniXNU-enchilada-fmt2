@@ -18,7 +18,10 @@ So this check reads the list and the files it names:
      resolves to a patch file beside it;
   3. the arch series is not empty (this board pins an xnu-10063 profile, which is
      the revision that series was written for), and neither the OS nor the
-     device series is empty.
+     device series is empty;
+  4. no patch file name is claimed by two layers: the arch series already
+     carries the owner-boot patches, so a device series that repeats them
+     would make the second `git apply` fail with "patch does not apply".
 
 Exit status is 0 only when all three hold; each failure names the file a reader
 needs to open.
@@ -111,6 +114,7 @@ def check(problems: list[str]) -> tuple[list[tuple[str, Path]], int]:
                         f"a build applies {' -> '.join(LAYERS)}")
 
     total = 0
+    seen: dict[str, tuple[str, Path]] = {}
     for layer, series in resolved:
         entries = series_entries(series)
         total += len(entries)
@@ -122,6 +126,13 @@ def check(problems: list[str]) -> tuple[list[tuple[str, Path]], int]:
             target = resolve_entry(series, entry)
             if not target.is_file():
                 problems.append(f"{series}:{number}: {entry} does not resolve to a patch in this checkout")
+                continue
+            first = seen.get(target.name)
+            if first and first[1].resolve() != target.resolve():
+                problems.append(f"{series}:{number}: {target.name} is already applied by the {first[0]} layer "
+                                f"({first[1]}); two layers applying the same patch makes the second `git apply` fail")
+            else:
+                seen[target.name] = (layer, target)
     return resolved, total
 
 

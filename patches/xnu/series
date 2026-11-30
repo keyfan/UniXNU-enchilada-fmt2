@@ -2,8 +2,6 @@
 # Shared arch/SoC/OS patches come from their own series files.
 
 enchilada-pcpu.patch
-offline-owner-boot-manifest.patch
-offline-owner-systemos-mount.patch
 zzv-native-dwc3-personality.patch
 zzzc-native-exec-mac-label.patch
 zzzd-native-shared-region-probe.patch

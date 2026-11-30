@@ -2945,10 +2945,21 @@ revision; this profile pins xnu-10063.141.1, the revision the series was written
 `scripts/check-patch-series.py` reads the list and the files it names: the four layers must
 appear in build order (arch, soc, os, device), every reference must resolve to a series file,
 every entry in a series must resolve to a patch in this checkout (including `component:` and
-layer-prefixed entries, mirroring `scripts/unixnu/patches.py`), and the arch series may not
-shrink below forty patches.  The clean tree reports `arch 56, soc 0, os 3, device 10 — 69
-patch(es) in all`; eight mutations (dropped layer, layer out of order, misspelled path, missing
-patch file, twenty-patch arch series, duplicate OS layer, unknown prefix, empty list) all fail.
+layer-prefixed entries, mirroring `scripts/unixnu/patches.py`), no patch file name may be
+claimed by two layers, and the arch series may not shrink below forty patches.  The clean tree
+reports `arch 56, soc 0, os 3, device 8 — 67 patch(es) in all`; nine mutations (dropped layer,
+layer out of order, misspelled path, missing patch file, twenty-patch arch series, duplicate OS
+layer, unknown prefix, empty list, a device series that repeats an arch patch) all fail.
+
+Restoring the arch layer exposed a second defect the CI had never reached: the device series
+repeated `offline-owner-boot-manifest.patch` and `offline-owner-systemos-mount.patch`, which the
+arch series already applies.  The first `git apply` succeeds and the second fails with "patch
+does not apply" — a message that names the file, not the duplicate.  The two entries were
+removed from `patches/xnu/series` (the arch copies own the feature); the tool below is what
+found it.  With the duplicates gone, `scripts/check-patch-apply.py` applies all 67 patches in
+order to the pinned XNU `d8b80295118e` in a scratch tree, fetching only the 73 files they touch:
+`ok: all 67 patch(es) apply in order to xnu d8b80295118e (73 file(s) fetched)`.  That tool needs
+the network and a `git` on PATH, so it stays a developer tool rather than a workflow step.
 
 ## The composition
 
