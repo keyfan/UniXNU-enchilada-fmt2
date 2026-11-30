@@ -56,6 +56,8 @@ enum {
     GMU_HOST2GMU_INTR_SET = 0x5194,
     GMU_AO_HOST_INTERRUPT_CLR = 0x9304, GMU_AO_HOST_INTERRUPT_STATUS = 0x9305,
     GMU_RSCC_CONTROL_REQ = 0x9307, GMU_RSCC_CONTROL_ACK = 0x9308,
+    GMU_DCVS_ACK_OPTION = 0x23fc, GMU_DCVS_PERF_SETTING = 0x23fd,
+    GMU_DCVS_BW_SETTING = 0x23fe, GMU_DCVS_RETURN = 0x23ff,
     RSCC_RSC_STATUS0_DRV0 = 0x004, RSCC_SEQ_BUSY_DRV0 = 0x101, RSCC_SEQ_MEM_0_DRV0 = 0x180,
 };
 
@@ -68,6 +70,12 @@ enum {
 #define OOB_GPU_SET_ACK_LEGACY 24u
 #define OOB_BOOT_SLUMBER_REQUEST 22u
 #define OOB_BOOT_SLUMBER_ACK 30u
+/* The legacy frequency pair. An a630's firmware is HFI v1 and has no GX_BW_PERF_VOTE handler, so the level the rail comes
+ * up at is asked for on these bits (a6xx_gmu_set_freq's legacy branch) and never by a message to the firmware. */
+#define OOB_DCVS_SET_REQUEST_LEGACY 23u
+#define OOB_DCVS_SET_ACK_LEGACY 31u
+#define DCVS_PERF_SETTING_MODE (3u << 28)
+#define DCVS_BW_INVALID 0xffu
 
 /* The measured GMU SMMU identity: ID1 0x20008005 is NUMCB 5, NUMPAGENDXB 2, pgshift 12 (Sdm845GmuSmmu.h). */
 #define SMMU_ID1 0x20008005u
@@ -187,6 +195,7 @@ typedef struct {
     uint32_t core[SDM845_GMU_CORE_BYTES / 4], rscc[SDM845_GMU_RSCC_BYTES / 4],
         pdc[SDM845_GMU_PDC_BYTES / 4];
     unsigned reads, writes;
+    unsigned dcvs_request_seen, dcvs_clear_seen;
 } GmuFake;
 
 static GmuFake g_gmu;
@@ -262,6 +271,13 @@ static int gmu_write(void *cookie, unsigned window, size_t offset, uint32_t valu
         }
         if (value & (1u << OOB_BOOT_SLUMBER_REQUEST))
             f->core[GMU_GMU2HOST_INTR_INFO] |= 1u << OOB_BOOT_SLUMBER_ACK;
+        /* The legacy frequency path asks for GMU_OOB_DCVS_SET on bit 23 and clears it through this same register on bit 31
+         * (a6xx_gmu_clear_oob). Only the request raises the answer; the clear drops it again and leaves GMU_DCVS_RETURN,
+         * which stays zero here because the fake accepts every level it is given. */
+        if (value & (1u << OOB_DCVS_SET_REQUEST_LEGACY)) ++f->dcvs_request_seen;
+        if (value & (1u << OOB_DCVS_SET_ACK_LEGACY)) ++f->dcvs_clear_seen;
+        if (value & (1u << OOB_DCVS_SET_REQUEST_LEGACY))
+            f->core[GMU_GMU2HOST_INTR_INFO] |= 1u << OOB_DCVS_SET_ACK_LEGACY;
         return 0;
     }
     if (dword == GMU_GX_SPTPRAC_POWER_CONTROL) {
@@ -464,9 +480,17 @@ static void expect_pipeline(void)
     CHECK(TestHfiAnswers == 5u);
 
     /* 5. The first GPU_SET after a cold start: still bits 16/24 because the device remembers it is legacy,
-     * and the GX headswitch comes down on the answer. */
+     * and the GX headswitch comes down on the answer. The level the rail comes up at is asked for in the DCVS
+     * registers on the same call -- an a630's firmware has no GX_BW_PERF_VOTE handler, so an HFI vote there
+     * would be a message nobody answers and the rail would stay collapsed. */
     Sdm845GmuGxResult gx;
+    const unsigned sends = TestHfiSends;
     CHECK(Sdm845GmuPowerGx(&result.device, 4, &gx) == Sdm845GmuSuccess);
+    CHECK(TestHfiSends == sends);                     /* not one message went out */
+    CHECK(g_gmu.dcvs_request_seen == 1u && g_gmu.dcvs_clear_seen == 1u);
+    CHECK(g_gmu.core[GMU_DCVS_PERF_SETTING] == (DCVS_PERF_SETTING_MODE | 4u));
+    CHECK(g_gmu.core[GMU_DCVS_BW_SETTING] == DCVS_BW_INVALID);
+    CHECK(gx.dcvs_return == 0u);
     CHECK(gx.gx_on);
     CHECK(gx.gx_before == (GX_OFF_BITS | SPTPRAC_READY));
     CHECK(gx.gx_after == SPTPRAC_READY);
@@ -474,10 +498,9 @@ static void expect_pipeline(void)
     CHECK(g_gmu.core[GMU_HOST2GMU_INTR_SET] & (1u << OOB_GPU_SET_REQUEST_LEGACY));
     CHECK((g_gmu.core[GMU_GMU2HOST_INTR_INFO] & (1u << OOB_GPU_SET_ACK_LEGACY)) == 0u);
 
-    /* The vote went out after the queues were up: two more commands, both acknowledged, and the four
-     * startup ids are still the ones just checked. */
-    CHECK(TestHfiIdCount > 5u);
-    CHECK(TestHfiAnswers == TestHfiIdCount);
+    /* The five startup ids are still exactly the five that went out: the power-on path adds no traffic. */
+    CHECK(TestHfiIdCount == 5u);
+    CHECK(TestHfiAnswers == 5u);
     CHECK(TestHfiIds[0] == 0u && TestHfiIds[1] == 1u && TestHfiIds[2] == 4u && TestHfiIds[3] == 3u &&
           TestHfiIds[4] == 5u);
 

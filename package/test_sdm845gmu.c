@@ -859,7 +859,15 @@ static void expect_power_gx_legacy(void)
     Sdm845GmuGxResult gx;
     assert(Sdm845GmuColdStart(&device, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
     assert(device.legacy == 1);
+    /* An a630's firmware is HFI v1 and has no GX_BW_PERF_VOTE handler, so the power-on path must not send one: the level
+     * comes from the DCVS registers and the GMU_OOB_DCVS_SET handshake, exactly as a6xx_gmu_set_freq's legacy branch does
+     * before hw_init asks for the rail. */
+    const unsigned sends = TestHfiSends;
     assert(Sdm845GmuPowerGx(&device, 4, &gx) == Sdm845GmuSuccess);
+    assert(TestHfiSends == sends);
+    assert(fake.dcvs_request_seen == 1u && fake.dcvs_clear_seen == 1u);
+    assert(fake.core[GMU_DCVS_PERF_SETTING] == (DCVS_PERF_SETTING_MODE | 4u));
+    assert(fake.core[GMU_DCVS_BW_SETTING] == DCVS_BW_INVALID);
     assert(gx.vote_status == AdrenoHfiSuccess && gx.gx_on == 1);
     assert(gx.gx_before == (GX_OFF_BITS | SPTPRAC_READY) && gx.gx_after == SPTPRAC_READY);
     assert(gx.oob_polls == 1 && (gx.oob_info & (1u << OOB_GPU_SET_ACK_LEGACY)));
@@ -867,13 +875,15 @@ static void expect_power_gx_legacy(void)
     /* The answer was cleared again, and the newer pair's bit never rose: nothing answered on 31. */
     assert(!(fake.core[GMU_GMU2HOST_INTR_INFO] & (1u << OOB_GPU_SET_ACK_LEGACY)));
     assert(!(fake.core[GMU_GMU2HOST_INTR_INFO] & (1u << OOB_GPU_SET_ACK)));
-    /* The same wait must still time out rather than pass when the firmware never answers. */
+    /* The same wait must still time out rather than pass when the firmware never answers. It is the DCVS handshake that
+     * goes unanswered first now, so the rail is never even asked for. */
     reset_fake();
     fake.oob_never_ack = 1;
     Sdm845GmuDevice again = new_device();
     assert(Sdm845GmuColdStart(&again, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
     assert(Sdm845GmuPowerGx(&again, 4, &gx) == Sdm845GmuTimeout);
     assert(gx.oob_polls == 100 && gx.gx_on == 0 && gx.gx_after == (GX_OFF_BITS | SPTPRAC_READY));
+    assert(fake.dcvs_request_seen == 1u && fake.dcvs_clear_seen == 1u);
 }
 
 int main(void)

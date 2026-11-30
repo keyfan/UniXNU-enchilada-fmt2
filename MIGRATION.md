@@ -3051,6 +3051,33 @@ case, the build recipe and the test table. Eight mutations (the vote moved befor
 edited, the recipe line dropped, the table key renamed, the perf override removed) are all caught
 by `work/tmp/gpu_start_negatives.py`.
 
+### An a630 has no HFI frequency message
+
+`Sdm845GmuPowerGx` used to ask for the level with HFI message 30, `GX_BW_PERF_VOTE`, on every GMU
+family. An a630's firmware speaks HFI v1 and has no handler for that message — `package/Sdm845Gmu.c`
+already said so in `Sdm845GmuSetFreq`'s comment, and the legacy startup sequence was written for the
+same reason. On the chip the vote is a message nobody answers: the wait runs out with the rail still
+collapsed, so the CP never starts. The host double answers every id it is handed, which is why
+`package/test_sdm845gmu.c`'s `expect_power_gx_legacy` could assert a success the silicon cannot give.
+
+Linux splits by family in `a6xx_gmu_set_freq()` (`a6xx_gmu.c:107-166`): the legacy branch writes
+`GMU_DCVS_ACK_OPTION = 0`, `GMU_DCVS_PERF_SETTING = ((3 & 0xf) << 28) | perf_index` and
+`GMU_DCVS_BW_SETTING = 0xff`, runs the `GMU_OOB_DCVS_SET` handshake (request 23, answer 31) and
+clears it through `GMU_HOST2GMU_INTR_SET`, then reads `GMU_DCVS_RETURN` and only logs a non-zero
+answer. The non-legacy branch sends the HFI vote and nothing else.
+`a6xx_gmu_set_initial_freq()` runs from `a6xx_gmu_fw_start()` (`:1010`) — inside the cold start and
+before `hw_init()`'s `GMU_OOB_GPU_SET` — so the level is chosen before the rail is asked for.
+
+The DCVS writes now live in one helper, `set_freq_legacy`, called by both `Sdm845GmuSetFreq` (a
+change with the rail already up) and `Sdm845GmuPowerGx` (the level the rail comes up at); the vote
+sits only in the branch whose firmware implements it. `PowerGx` still reads the rail word after the
+level, even when the level did not take, because "the vote failed" and "the rail is down" are
+different answers for the caller. `scripts/check-gmu-power-on.py` gained the board rule (the helper
+exists once, its five writes and the `GMU_DCVS_RETURN` read, the legacy branch asks the helper and
+does not vote, the rail read precedes the failure return) and the case rule (the legacy power-on
+test pins the pre-call send count and the DCVS words). Five mutations are caught by
+`work/tmp/power_negatives.py`, which now runs twenty-two cases.
+
 ### The kernel link needs the board to answer six questions
 
 The first run that got every archive built and every patch applied reached `ld` and

@@ -147,6 +147,13 @@ def check_legacy_branch(module: str, problems: list[str]) -> None:
         fail(problems, "the legacy frequency path does not report the vote as success once the handshake completed")
     if "if (waited != Sdm845GmuSuccess) return waited;" not in body:
         fail(problems, "the legacy frequency path ignores the DCVS handshake's own result")
+    rejected = re.search(r"return[^;]*dcvs_return", body)
+    if rejected:
+        fail(
+            problems,
+            "the legacy frequency path lets GMU_DCVS_RETURN decide its result: a6xx_gmu_set_freq logs it and still "
+            "succeeds (" + " ".join(rejected.group(0).split()) + ")",
+        )
 
 
 def check_split(module: str, problems: list[str]) -> None:
@@ -157,13 +164,18 @@ def check_split(module: str, problems: list[str]) -> None:
         return
     end = text.find("\n}\n", start)
     body = text[start:end if end > 0 else len(text)]
-    legacy = body.find("if (d->legacy) {")
+    legacy = body.find("if (d->legacy)")
     if legacy < 0:
         fail(
             problems,
             "Sdm845GmuSetFreq has no `if (d->legacy)` branch: an a630 takes the DCVS path and a newer GMU the HFI one",
         )
         return
+    # The legacy branch takes the shared helper. The pin is the whole statement, not the condition: a
+    # `&& 0` or a bare call without the return would leave the a630 on the HFI path this file is about.
+    if "if (d->legacy) return set_freq_legacy(d, perf_index, r);" not in body:
+        fail(problems, "the legacy branch of Sdm845GmuSetFreq does not return set_freq_legacy(d, perf_index, r), "
+                       "so the level writes it needs are somewhere else")
     hfi = body.find("AdrenoHfiExchange(&d->hfi, 30")
     if hfi < 0:
         fail(problems, "Sdm845GmuSetFreq never sends HFI_H2F_MSG_GX_BW_PERF_VOTE for a newer GMU")
@@ -171,13 +183,6 @@ def check_split(module: str, problems: list[str]) -> None:
         fail(problems, "Sdm845GmuSetFreq sends HFI message 30 before it checks d->legacy, so the a630 takes the HFI path")
     elif "GMU_DCVS_PERF_SETTING" in body[hfi:]:
         fail(problems, "the non-legacy branch writes the DCVS registers as well as the HFI command")
-    bad = re.search(r"return[^;]*dcvs_return", body)
-    if bad:
-        fail(
-            problems,
-            "Sdm845GmuSetFreq lets GMU_DCVS_RETURN decide its result: a6xx_gmu_set_freq logs it and still succeeds "
-            "(" + " ".join(bad.group(0).split()) + ")",
-        )
 
 
 def check_unit_test(test: str, problems: list[str]) -> None:

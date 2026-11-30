@@ -39,6 +39,8 @@ ROOT = Path(__file__).resolve().parents[1]
 POWER = ROOT / 'drivers/Adreno650/ShengGmuPower.h'
 SERVICE = ROOT / 'drivers/Adreno650/NativeAdrenoService.cpp'
 SMOKE = ROOT / 'tests/host/power_smoke.c'
+GMU = ROOT / 'package/Sdm845Gmu.c'
+GMU_TEST = ROOT / 'package/test_sdm845gmu.c'
 
 # a6xx_gmu_pwrlevels_probe(): current_perf_index = nr_gpu_freqs - 1 over {0, 257, 342, 414, 520, 596,
 # 675, 710} MHz. Index 0 is the "off" level, so the fastest GPU level is 7.
@@ -228,6 +230,96 @@ def check_smoke(problems):
         problems.append('work/tmp/power_smoke.c does not exercise a poisoned device')
 
 
+def check_level_mechanism(problems):
+    """The level the rail comes up at is asked for in the registers an a630 answers.
+
+    `Sdm845GmuPowerGx` used to send HFI message 30 (GX_BW_PERF_VOTE) for every family. An a630's firmware is
+    HFI v1 and has no handler for it: the wait times out and the rail never comes up. Linux's
+    a6xx_gmu_set_freq() splits by family, and its legacy branch is the DCVS registers plus
+    GMU_OOB_DCVS_SET. The two callers that can ask for a level therefore share one helper, and the vote sits
+    only in the branch whose firmware implements it.
+    """
+    if not GMU.is_file():
+        problems.append(f'{GMU.name}: missing')
+        return
+    text = GMU.read_text(encoding='utf-8')
+    masked = mask_comments(text)
+    if masked.count('static Sdm845GmuStatus set_freq_legacy(') != 1:
+        problems.append('package/Sdm845Gmu.c does not define set_freq_legacy exactly once; a second copy '
+                        'of the DCVS writes is how the vote reached an a630 in the first place')
+    helper = body(text, 'static Sdm845GmuStatus set_freq_legacy(')
+    if not helper:
+        problems.append('package/Sdm845Gmu.c: set_freq_legacy is not defined')
+    else:
+        for needle, why in (
+                ('core_write(d, GMU_DCVS_ACK_OPTION, 0, &io)',
+                 'the acknowledgement-option write a6xx_gmu_set_freq makes first'),
+                ('DCVS_PERF_SETTING_MODE | (perf_index & 0xfu)', 'the level word with its mode field'),
+                ('core_write(d, GMU_DCVS_BW_SETTING, DCVS_BW_INVALID, &io)', 'the bandwidth word'),
+                ('core_write(d, GMU_HOST2GMU_INTR_SET, 1u << OOB_DCVS_SET_ACK_LEGACY, &io)',
+                 'the clear a6xx_gmu_clear_oob sends through the request register'),
+                ('core_read(d, GMU_DCVS_RETURN, &r->dcvs_return, &io)',
+                 'the answer read Linux logs rather than fails on')):
+            if needle not in helper:
+                problems.append(f'Sdm845Gmu.c: set_freq_legacy drops {why}')
+    frequency = body(text, 'Sdm845GmuStatus Sdm845GmuSetFreq(')
+    if not frequency:
+        problems.append('package/Sdm845Gmu.c: Sdm845GmuSetFreq is not defined')
+    elif 'if (d->legacy) return set_freq_legacy(d, perf_index, r);' not in frequency:
+        problems.append('Sdm845Gmu.c: Sdm845GmuSetFreq no longer takes the shared legacy path')
+    power = body(text, 'Sdm845GmuStatus Sdm845GmuPowerGx(')
+    if not power:
+        problems.append('package/Sdm845Gmu.c: Sdm845GmuPowerGx is not defined')
+        return
+    if 'if (d->legacy) {' not in power or 'tuned = set_freq_legacy(d, perf_index, r);' not in power:
+        problems.append('Sdm845Gmu.c: PowerGx does not set the level through set_freq_legacy on a legacy '
+                        'GMU; an a630 firmware cannot answer the HFI vote')
+    legacy_branch = ''
+    at = power.find('if (d->legacy) {')
+    if at >= 0:
+        end = power.find('} else {', at)
+        if end >= 0:
+            legacy_branch = power[at:end]
+    if 'AdrenoHfiExchange(&d->hfi, 30,' in legacy_branch:
+        problems.append('Sdm845Gmu.c: PowerGx still sends the HFI vote in the legacy branch; an a630 '
+                        'firmware has no GX_BW_PERF_VOTE handler, so the rail would never come up')
+    if 'AdrenoHfiExchange(&d->hfi, 30,' not in power:
+        problems.append('Sdm845Gmu.c: PowerGx no longer has the non-legacy vote either, so a newer GMU would '
+                        'never set a level')
+    read_rail = 'core_read(d, GMU_SPTPRAC_PWR_CLK_STATUS, &r->gx_after, &io)'
+    read_at = power.find(read_rail)
+    fail_at = power.find('if (tuned != Sdm845GmuSuccess)')
+    if read_at < 0:
+        problems.append('Sdm845Gmu.c: PowerGx does not read the rail word after setting the level')
+    elif fail_at >= 0 and read_at > fail_at:
+        problems.append('Sdm845Gmu.c: PowerGx reports a failed level before it reads the rail; the caller '
+                        'would be told the vote failed without being told whether GX came up')
+
+
+def check_board_test(problems):
+    """The board test pins the mechanism, not just a success the host double can always give."""
+    if not GMU_TEST.is_file():
+        problems.append(f'{GMU_TEST.name}: missing')
+        return
+    text = GMU_TEST.read_text(encoding='utf-8')
+    # Scoped to the one case that powers the rail on a legacy device: the same two lines appear in the
+    # cold-start cases, where they assert something else entirely.
+    case = body(text, 'static void expect_power_gx_legacy(')
+    if not case:
+        problems.append('package/test_sdm845gmu.c no longer has expect_power_gx_legacy; the legacy power-on '
+                        'path would have no case of its own')
+        return
+    for needle, why in (('const unsigned sends = TestHfiSends;', 'the pre-call send count'),
+                        ('assert(TestHfiSends == sends);', 'the assertion that no HFI message went out'),
+                        ('fake.dcvs_request_seen == 1u && fake.dcvs_clear_seen == 1u',
+                         'the DCVS request and its clear'),
+                        ('fake.core[GMU_DCVS_PERF_SETTING] == (DCVS_PERF_SETTING_MODE | 4u)',
+                         'the level word'),
+                        ('fake.core[GMU_DCVS_BW_SETTING] == DCVS_BW_INVALID', 'the bandwidth word')):
+        if needle not in case:
+            problems.append(f'package/test_sdm845gmu.c does not pin {why} in the legacy power-on case')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--service', default=str(SERVICE))
@@ -245,6 +337,8 @@ def main():
         problems.append(f'{POWER.name}: missing')
     check_call_site(problems)
     check_smoke(problems)
+    check_level_mechanism(problems)
+    check_board_test(problems)
 
     if problems:
         for problem in problems:
@@ -252,8 +346,10 @@ def main():
         return 1
     print(f'ok: drivers/Adreno650 powers the GX rail at level {BOOT_INDEX} (the fastest OPP, '
           f'nr_gpu_freqs - 1) after the cold start and before the ring, both entry points translate '
-          f'through ShengGmuBoardDevice/ShengGmuCopyDevice and refuse a null argument, and the service '
-          f'gates the ring path on gx_on instead of started alone')
+          f'through ShengGmuBoardDevice/ShengGmuCopyDevice and refuse a null argument, the service '
+          f'gates the ring path on gx_on instead of started alone, and the level a legacy GMU comes up at '
+          f'is asked for in the DCVS registers and the GMU_OOB_DCVS_SET handshake rather than in an HFI '
+          f'message an a630 firmware does not implement')
     return 0
 
 

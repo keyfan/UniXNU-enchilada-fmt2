@@ -102,17 +102,18 @@ typedef struct {
  * a6xx_gmu_resume. */
 Sdm845GmuStatus Sdm845GmuColdStart(Sdm845GmuDevice *, const Sdm845GmuConfig *, const AdrenoHfiStartupConfig *,
     const Sdm845GmuStartupLimits *, Sdm845GmuStartupResult *);
-/* After a complete cold start: GX power through the GMU, as Linux brings it up. a6xx_gmu_set_initial_freq ->
- * a6xx_hfi_set_freq sends GX_BW_PERF_VOTE {ack_type 1 (blocking), perf_index, bandwidth 0}; hw_init's
- * a6xx_gmu_set_oob(GMU_OOB_GPU_SET) sets HOST2GMU bit 16 and waits for GMU2HOST bit 24 on a legacy GMU, or 30 and 31 on a
- * newer one (100 us apart, 10 ms), then clears it. GX is on when SPTPRAC_PWR_CLK_STATUS shows neither GX_HM_GDSC_POWER_OFF
- * (bit 6) nor GX_HM_CLK_OFF (bit 7) (a6xx_gmu_gx_is_on). perf_index 1..7 picks the GPU level of Sdm845GmuBuildStartup's
- * table (257 to 710 MHz). */
+/* After a complete cold start: GX power through the GMU, as Linux brings it up. The level is set first, in the mechanism
+ * the family has: a6xx_gmu_set_initial_freq's legacy branch (the DCVS registers plus GMU_OOB_DCVS_SET) on an a630, whose
+ * HFI v1 firmware has no GX_BW_PERF_VOTE handler, or the vote {ack_type 1 (blocking), perf_index, bandwidth 0} on a newer
+ * one. Then hw_init's a6xx_gmu_set_oob(GMU_OOB_GPU_SET) sets HOST2GMU bit 16 and waits for GMU2HOST bit 24 on a legacy
+ * GMU, or 30 and 31 on a newer one (100 us apart, 10 ms), then clears it. GX is on when SPTPRAC_PWR_CLK_STATUS shows
+ * neither GX_HM_GDSC_POWER_OFF (bit 6) nor GX_HM_CLK_OFF (bit 7) (a6xx_gmu_gx_is_on). perf_index 1..7 picks the GPU level
+ * of Sdm845GmuBuildStartup's table (257 to 710 MHz). */
 typedef struct {
     uint32_t vote_status, vote_error, oob_polls, oob_info, gx_before, gx_after;
     uint32_t gx_on;
-    /* The legacy frequency path's GMU_DCVS_RETURN, which Linux logs rather than fails on; 0 when it accepted the level and
-     * unused by the non-legacy path and by Sdm845GmuPowerGx. */
+    /* The legacy frequency path's GMU_DCVS_RETURN, which Linux logs rather than fails on; 0 when it accepted the level.
+     * Set by both Sdm845GmuSetFreq and a legacy Sdm845GmuPowerGx, unused by the non-legacy path. */
     uint32_t dcvs_return;
 } Sdm845GmuGxResult;
 Sdm845GmuStatus Sdm845GmuPowerGx(Sdm845GmuDevice *, unsigned perf_index, Sdm845GmuGxResult *);

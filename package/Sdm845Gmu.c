@@ -506,6 +506,32 @@ static int hfi_wait(void *cookie) {Sdm845GmuDevice *d = cookie; return d->servic
  * a630 is legacy -- its firmware is HFI v1 and has no GX_BW_PERF_VOTE handler -- so the vote alone, which is what this
  * function used to send for every chip, would ask the firmware for a command it does not implement. GMU_OOB_GPU_SET is the
  * power-on request and is not part of either path. */
+/* The legacy frequency mechanism, shared by the two callers that can ask for a level: Sdm845GmuSetFreq (a later change
+ * with GX already up) and Sdm845GmuPowerGx (the level the rail comes up at). It is a helper and not a paragraph copied
+ * twice because the copy is what this file has already been burned by: the HFI vote below sat in the power-on path for
+ * an a630 while the DCVS writes it needs sat here, and the host double answered the vote the chip never answers. */
+static Sdm845GmuStatus set_freq_legacy(Sdm845GmuDevice *d, unsigned perf_index, Sdm845GmuGxResult *r)
+{
+    Sdm845GmuResult io = {0};
+    if (core_write(d, GMU_DCVS_ACK_OPTION, 0, &io) ||
+        core_write(d, GMU_DCVS_PERF_SETTING, DCVS_PERF_SETTING_MODE | (perf_index & 0xfu), &io) ||
+        core_write(d, GMU_DCVS_BW_SETTING, DCVS_BW_INVALID, &io) || d->io.barrier(d->io.cookie))
+        return Sdm845GmuIoError;
+    const Sdm845GmuStatus waited = set_oob(d, OOB_DCVS_SET_REQUEST_LEGACY, OOB_DCVS_SET_ACK_LEGACY, &r->oob_info,
+                                           &r->oob_polls, &io);
+    /* a6xx_gmu_clear_oob writes the CLEAR bit through HOST2GMU_INTR_SET -- the request register, not the ack one the
+     * set_oob path uses -- and it does so whatever the wait returned, so a failed handshake still drops the request. */
+    if (core_write(d, GMU_HOST2GMU_INTR_SET, 1u << OOB_DCVS_SET_ACK_LEGACY, &io) || d->io.barrier(d->io.cookie))
+        return Sdm845GmuIoError;
+    if (waited != Sdm845GmuSuccess) return waited;
+    if (core_read(d, GMU_DCVS_RETURN, &r->dcvs_return, &io)) return Sdm845GmuIoError;
+    /* Linux logs a non-zero GMU_DCVS_RETURN and carries on, so the status stays Success and the raw answer is the caller's
+     * to read -- devfreq treats the change as applied, exactly as it would there. */
+    r->vote_status = AdrenoHfiSuccess;
+    r->vote_error = 0;
+    return Sdm845GmuSuccess;
+}
+
 Sdm845GmuStatus Sdm845GmuSetFreq(Sdm845GmuDevice *d, unsigned perf_index, Sdm845GmuGxResult *r)
 {
     if (!r) return Sdm845GmuArgument;
@@ -514,26 +540,7 @@ Sdm845GmuStatus Sdm845GmuSetFreq(Sdm845GmuDevice *d, unsigned perf_index, Sdm845
     if (d->poisoned || d->hfi.poisoned) return Sdm845GmuPoisoned;
     if (!d->startup.completed) return Sdm845GmuStateMismatch;
     r->gx_on = 1;                    /* this path does not touch GX */
-    if (d->legacy) {
-        Sdm845GmuResult io = {0};
-        if (core_write(d, GMU_DCVS_ACK_OPTION, 0, &io) ||
-            core_write(d, GMU_DCVS_PERF_SETTING, DCVS_PERF_SETTING_MODE | (perf_index & 0xfu), &io) ||
-            core_write(d, GMU_DCVS_BW_SETTING, DCVS_BW_INVALID, &io) || d->io.barrier(d->io.cookie))
-            return Sdm845GmuIoError;
-        const Sdm845GmuStatus waited = set_oob(d, OOB_DCVS_SET_REQUEST_LEGACY, OOB_DCVS_SET_ACK_LEGACY, &r->oob_info,
-                                               &r->oob_polls, &io);
-        /* a6xx_gmu_clear_oob writes the CLEAR bit through HOST2GMU_INTR_SET -- the request register, not the ack one the
-         * set_oob path uses -- and it does so whatever the wait returned, so a failed handshake still drops the request. */
-        if (core_write(d, GMU_HOST2GMU_INTR_SET, 1u << OOB_DCVS_SET_ACK_LEGACY, &io) || d->io.barrier(d->io.cookie))
-            return Sdm845GmuIoError;
-        if (waited != Sdm845GmuSuccess) return waited;
-        if (core_read(d, GMU_DCVS_RETURN, &r->dcvs_return, &io)) return Sdm845GmuIoError;
-        /* Linux logs a non-zero GMU_DCVS_RETURN and carries on, so the status stays Success and the raw answer is the caller's
-         * to read -- devfreq treats the change as applied, exactly as it would there. */
-        r->vote_status = AdrenoHfiSuccess;
-        r->vote_error = 0;
-        return Sdm845GmuSuccess;
-    }
+    if (d->legacy) return set_freq_legacy(d, perf_index, r);
     /* The bandwidth word is 0: a6xx_hfi_set_freq sets msg.bw = 0 with a "TODO: bus scaling" beside it, and the table it would
      * index into has a single level anyway (a6xx_build_bw_table for an a630). */
     const uint32_t vote[3] = {1, perf_index, 0u};
@@ -552,10 +559,23 @@ Sdm845GmuStatus Sdm845GmuPowerGx(Sdm845GmuDevice *d, unsigned perf_index, Sdm845
     if (!d->startup.completed) return Sdm845GmuStateMismatch;
     Sdm845GmuResult io = {0};
     if (core_read(d, GMU_SPTPRAC_PWR_CLK_STATUS, &r->gx_before, &io)) return Sdm845GmuIoError;
-    const uint32_t vote[3] = {1, perf_index, 0u};
-    uint32_t out[16]; size_t count = 0;
-    r->vote_status = AdrenoHfiExchange(&d->hfi, 30, vote, 3, 1000, hfi_wait, out, 16, &count, &r->vote_error);
-    if (r->vote_status != AdrenoHfiSuccess) return r->vote_status == AdrenoHfiFirmwareError ? Sdm845GmuProtocolError : Sdm845GmuTimeout;
+    /* An a630's firmware is HFI v1: it has no GX_BW_PERF_VOTE handler, so a vote here is a message nobody answers and
+     * the wait would time out with the rail still collapsed. Linux sets the level with the DCVS registers and the
+     * GMU_OOB_DCVS_SET handshake -- a6xx_gmu_set_freq's legacy branch, which a6xx_gmu_fw_start runs before hw_init's
+     * GMU_OOB_GPU_SET -- so the power-on path uses the same mechanism and then asks for the rail. */
+    Sdm845GmuStatus tuned = Sdm845GmuSuccess;
+    if (d->legacy) {
+        tuned = set_freq_legacy(d, perf_index, r);
+    } else {
+        const uint32_t vote[3] = {1, perf_index, 0u};
+        uint32_t out[16]; size_t count = 0;
+        r->vote_status = AdrenoHfiExchange(&d->hfi, 30, vote, 3, 1000, hfi_wait, out, 16, &count, &r->vote_error);
+        if (r->vote_status != AdrenoHfiSuccess) tuned = r->vote_status == AdrenoHfiFirmwareError ? Sdm845GmuProtocolError : Sdm845GmuTimeout;
+    }
+    /* The rail word is read even when the level did not take: a caller that is told the vote failed still needs to know
+     * whether GX is up, and the two answers are different failures. */
+    if (core_read(d, GMU_SPTPRAC_PWR_CLK_STATUS, &r->gx_after, &io)) return Sdm845GmuIoError;
+    if (tuned != Sdm845GmuSuccess) { r->gx_on = 0; return tuned; }
     /* a6xx_gmu_set_oob(GMU_OOB_GPU_SET): the legacy GMU answers on 16/24, the newer one on 30/31 (a6xx_gmu.c:259-293). */
     const unsigned request = d->legacy ? OOB_GPU_SET_REQUEST_LEGACY : OOB_GPU_SET_REQUEST;
     const unsigned ack = d->legacy ? OOB_GPU_SET_ACK_LEGACY : OOB_GPU_SET_ACK;
