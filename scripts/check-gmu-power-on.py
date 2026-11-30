@@ -38,7 +38,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 POWER = ROOT / 'drivers/Adreno650/ShengGmuPower.h'
 SERVICE = ROOT / 'drivers/Adreno650/NativeAdrenoService.cpp'
-SMOKE = ROOT.parent / 'tmp/power_smoke.c'
+SMOKE = ROOT / 'tests/host/power_smoke.c'
 
 # a6xx_gmu_pwrlevels_probe(): current_perf_index = nr_gpu_freqs - 1 over {0, 257, 342, 414, 520, 596,
 # 675, 710} MHz. Index 0 is the "off" level, so the fastest GPU level is 7.
@@ -209,7 +209,7 @@ def check_smoke(problems):
     text = SMOKE.read_text(encoding='utf-8')
     masked = mask_comments(text)
     if f'SHENG_GMU_BOOT_PERF_INDEX != {BOOT_INDEX}u' not in masked:
-        problems.append(f'work/tmp/power_smoke.c does not pin the level ({BOOT_INDEX})')
+        problems.append(f'tests/host/power_smoke.c does not pin the level ({BOOT_INDEX})')
     for entry, why in (('ShengGmuPowerGx(0, SHENG_GMU_BOOT_PERF_INDEX, &gx)', 'the null-device refusal'),
                        ('ShengGmuPowerGx(&device, SHENG_GMU_BOOT_PERF_INDEX, 0)', 'the null-result '
                         'refusal'),
@@ -217,7 +217,7 @@ def check_smoke(problems):
                        ('ShengGmuSetFreq(&device, 4, 0)', 'the null-result refusal on the frequency '
                         'path')):
         if entry not in masked:
-            problems.append(f'work/tmp/power_smoke.c does not exercise {why}')
+            problems.append(f'tests/host/power_smoke.c does not exercise {why}')
     # The poisoned case is the one that proves the copy-back: the board sets it, the driver keeps it.
     poisoned = body(text, 'int main(void)') or ''
     if 'device.poisoned = 1;' not in poisoned:

@@ -44,7 +44,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CLOCK = ROOT / 'drivers/Adreno650/ShengGmuClock.h'
 SOURCE = ROOT / 'drivers/Adreno650/ShengGmuClockSource.h'
 SERVICE = ROOT / 'drivers/Adreno650/NativeAdrenoService.cpp'
-SMOKE = ROOT.parent / 'tmp/clock_smoke.c'
+SMOKE = ROOT / 'tests/host/clock_smoke.c'
 GCC_H = ROOT / 'package/Sdm845Gcc.h'
 GPUCC_H = ROOT / 'package/Sdm845Gpucc.h'
 
@@ -307,18 +307,18 @@ def check_smoke(problems):
             ('expect_no_wait_spins', 'the no-timer case is missing'),
             ('expect_cold_board', 'the cold-board case is missing')):
         if needle not in masked:
-            problems.append(f'work/tmp/clock_smoke.c: {why}')
+            problems.append(f'tests/host/clock_smoke.c: {why}')
     # The two assertions that carry the rule are scoped to the case that carries the rule: the same
     # `gpucc.writes == 0` line appears in three cases, so a whole-file search would accept a deleted one.
     gated = body(text, 'static void expect_gcc_failure_stops_before_gpucc(') or ''
     if 'CHECK(board.gpucc.writes == 0)' not in gated:
-        problems.append('work/tmp/clock_smoke.c does not assert that a refused GCC vote leaves the GPUCC '
+        problems.append('tests/host/clock_smoke.c does not assert that a refused GCC vote leaves the GPUCC '
                         'window untouched')
     cold = body(text, 'static void expect_cold_board(') or ''
     if 'CHECK(!board.gpucc.pll_touched)' not in cold:
-        problems.append('work/tmp/clock_smoke.c does not assert that PLL1 is never touched')
+        problems.append('tests/host/clock_smoke.c does not assert that PLL1 is never touched')
     if f'GpuccCfg200MHz 0x{GMU_CFG_200MHZ:08x}u' not in masked:
-        problems.append(f'work/tmp/clock_smoke.c does not pin the 200 MHz row (0x{GMU_CFG_200MHZ:x})')
+        problems.append(f'tests/host/clock_smoke.c does not pin the 200 MHz row (0x{GMU_CFG_200MHZ:x})')
 
 
 def main():

@@ -127,6 +127,17 @@ TESTS = {
     # itself and nothing that talks to a register.
     'test_sdm845hfipayload': WITH_KITS + ['package/Sdm845Gmu.c',
                                           'package/test_sdm845hfipayload.c'] + HFI,
+    # Two joins that are header-only: the clock vote and the GX power-on.  They live
+    # under tests/host because they are smoke tests over a fake register file rather
+    # than unit tests of one module, and the checkers that describe them read them here.
+    'clock_smoke': COMMON + ['-I', 'drivers/Adreno650', 'package/Sdm845Gcc.c', 'package/Sdm845Gpucc.c',
+                             'tests/host/clock_smoke.c'],
+    'power_smoke': WITH_KITS + ['-I', 'drivers/Adreno650', 'package/Sdm845Gmu.c', 'package/Sdm845CmdDb.c',
+                                'package/test_sdm845gmu_hfi.c',
+                                'kits/AdrenoFirmware/AdrenoFirmware.c',
+                                'kits/AdrenoFirmware/AdrenoHfiStartup.c',
+                                'kits/AdrenoFirmware/AdrenoHfiVotes.c',
+                                'tests/host/power_smoke.c'],
 }
 
 

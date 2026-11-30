@@ -244,7 +244,7 @@ clock — which does not fault, it drops the write, and the cold start would hav
 if the six branches came up. The driver maps the two windows itself (`ShengGmuClockSource.h`, both
 measured from `dts/sdm845.dtsi`), because this board publishes no clock-controller service.
 `scripts/check-gmu-clock-order.py` holds the order, the refusals, the bounds checks and the call site;
-`work/tmp/clock_smoke.c` runs seven cases in C11 and C++17 over a fake register file.
+`tests/host/clock_smoke.c` runs seven cases in C11 and C++17 over a fake register file.
 
 The clock was not the last uncalled pair. `package/Sdm845Gmu.c`'s `Sdm845GmuPowerGx` and
 `Sdm845GmuSetFreq` were host-tested too, and the driver called neither, which left the GX domain
@@ -258,7 +258,7 @@ entry points through `ShengGmuBoardDevice`/`ShengGmuCopyDevice`, because a refus
 poison the queues or spend the one startup attempt. The service now gates the ring path on
 `gx_on` rather than on `started` alone, so `ready_` cannot be set with the rail down.
 `scripts/check-gmu-power-on.py` holds the level, the translation and the gate;
-`work/tmp/power_smoke.c` runs the refusals in C11 and C++17 and asserts that none of them touched a
+`tests/host/power_smoke.c` runs the refusals in C11 and C++17 and asserts that none of them touched a
 register.
 
 The CP start that follows has two more of the same kind. `NativeAdrenoCpInitConfig.generation` was a

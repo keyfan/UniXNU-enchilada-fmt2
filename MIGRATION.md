@@ -2510,7 +2510,7 @@ that never reports halt-clear is a `Timeout`, not a warning -- the caller must n
 of it. The 200 MHz `gmu_clk_src` row off `GPLL0_DIV` belongs to `Sdm845GpuccBringUp()`; the join never
 configures PLL1 and never spells the row, so the 500 MHz PLL1 path stays the board's business.
 
-`work/tmp/clock_smoke.c` runs seven cases over a fake register file, in **both** languages because the
+`tests/host/clock_smoke.c` runs seven cases over a fake register file, in **both** languages because the
 header is C and the driver is C++: a cold board reaching all six branches and `rcg_cfg_after == 0x602`
 with PLL1 untouched; a stuck `SnocDvm` returning `Timeout` with **zero** GPUCC writes and reads and
 GDSCR still `0x00222001`; a GPUCC failure reported apart with the GCC votes not rolled back; an I/O
@@ -2553,7 +2553,7 @@ forgot either would re-enter a sequence the firmware has already seen. `NativeAd
 after the cold start and before the ring, and the chain below is now gated on `gx_on` rather than on
 `started` alone, so `ready_` can no longer be set with the rail down.
 
-`work/tmp/power_smoke.c` pins the level, the two argument refusals on both entry points, the
+`tests/host/power_smoke.c` pins the level, the two argument refusals on both entry points, the
 `StateMismatch` a device without a completed startup gets, the `Argument` an out-of-range level gets, the
 `Poisoned` a poisoned device keeps across the crossing, and that no refusal wrote a register. It builds as
 C and as C++, because the driver that calls the header is C++.
