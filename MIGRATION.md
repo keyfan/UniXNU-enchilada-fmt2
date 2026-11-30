@@ -2785,6 +2785,33 @@ Eight mutations under `work/tmp/prelink_kernel_negatives.py` cover the format-1 
 returning, a wrong directory, a dropped `.unstripped` suffix, a path escaping the tree,
 a missing key, and three ways the baseline itself could drift.
 
+### The kernel series has to apply to the XNU it pins
+
+The first dispatched kernel job got past the toolchain, `defconfig`, `fetch` and `tree`,
+then stopped in one second at
+
+```
+kernel: prepare XNU d8b80295118e
+kernel: patch zzz-boot-progress.patch
+error: patch failed: bsd/kern/bsd_init.c:773
+error: bsd/kern/bsd_init.c: patch does not apply
+```
+
+`scripts/unixnu/patches.py` applies `[kernel] patch_series` in order and aborts on the
+first rejection.  The OS profile's series begins with `zzz-boot-progress.patch`, and three
+of its hunks instrument blocks that do not exist when it runs: the `XNU_SHENG_PMGR` block
+comes from a sheng-platform-power patch this SoC layer does not carry, and the owner-root
+and owner-mount blocks come from the *device* series, which is applied after the OS series.
+The patch now applies to the pinned XNU on its own: those three hunks were dropped and the
+reason is written into the patch's header, so the layers that add the blocks can instrument
+themselves.  The check is mechanical and reproducible: the ten files the patch touches were
+fetched at `d8b80295118e` and `git apply --check` ran against them, once to reproduce the three
+failures and once to show zero.
+
+The lesson is worth the paragraph: the series order is `soc`, `os`, `device`, so an OS patch
+may only rely on stock XNU.  A patch that references a later layer's symbol looks fine in the
+repository where both layers were developed together and fails on the first clean checkout.
+
 ## The composition
 
 Every module has a host test and `test_sdm845gpuattach.c` runs the production steps over one fake
