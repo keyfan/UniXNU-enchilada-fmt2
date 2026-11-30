@@ -714,6 +714,13 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                      * each of which turns a working CP into a fault or a stale fetch.
                                                      * An a630 has 1 MiB of GMEM (adreno_device.c's a630_info). */
                                                     ring_status=cp.preamble(&cp_io,0x00100000u);
+                                                    /* a6xx_set_cp_protect() is the other half of the same setup
+                                                     * (a6xx_gpu.c:1366): it confines the CP to the register ranges
+                                                     * the chip actually has and turns a violation into a fault, so a
+                                                     * malformed packet is reported where it happened instead of
+                                                     * corrupting an unrelated block. */
+                                                    if(!ring_status)
+                                                        ring_status=cp.protect(&cp_io);
                                                     if(!ring_status)
                                                         ring_status=cp.run(&cp_io,&ring_,&cfg,&start_fence);
                                                     if(!ring_status) {

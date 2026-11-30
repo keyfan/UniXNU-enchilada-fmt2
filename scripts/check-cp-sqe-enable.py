@@ -305,6 +305,85 @@ def check_preamble(module, header, service, test, problems):
             problems.append(f"{TEST}: the {why} is not pinned")
 
 
+def check_protect(module, header, service, test, problems):
+    """a6xx_set_cp_protect(): the CP is confined to the register ranges the chip has."""
+    protect = body(module, "NativeAdrenoCpInit::protect")
+    if protect is None:
+        problems.append(f"{MODULE}: no NativeAdrenoCpInit::protect body")
+        return
+    if "IOReturn protect(const NativeAdrenoRingIo *);" not in header:
+        problems.append(f"{HEADER}: the class does not declare the CP protect write")
+    for name, value in (("CpProtectCntl", "0x084f"), ("CpProtect0", "0x0850"),
+                        ("CpProtectSlots", "32"), ("CpProtectWord", "0xbu")):
+        if not re.search(rf"\b{name}\s*=\s*{re.escape(value)}\b", module):
+            problems.append(f"{MODULE}: the enum does not define {name} = {value} (a6xx.xml.h)")
+    # The control word: enable the ranges, fault on a violation, and let the last span run open.
+    if "io->write32(io->cookie,CpProtectCntl,CpProtectWord)" not in protect:
+        problems.append(f"{MODULE}: protect() does not write CP_PROTECT_CNTL before the ranges")
+    if protect.find("CpProtectCntl,CpProtectWord") > protect.find("CpProtect0+slot"):
+        problems.append(f"{MODULE}: the control word is written after the ranges it enables")
+    # The loop stops one entry short and skips the entries that encode to nothing.
+    if "for(uint32_t slot=0;slot+1u<CpProtectSlots;++slot)" not in protect:
+        problems.append(f"{MODULE}: the range loop does not stop one entry short of the table "
+                        f"(a6xx_gpu.c:938-941)")
+    if "if(!ranges[slot])continue;" not in protect:
+        problems.append(f"{MODULE}: the range loop writes the entries that encode to zero")
+    if "CpProtect0+(CpProtectSlots-1u)" not in protect:
+        problems.append(f"{MODULE}: the open-ended last range is not written into the last slot")
+    # Every a630 range, in the order a6xx_gpu.c:738-771 lists them.
+    expected = [
+        0x13FC0000, 0x00140501, 0x0BD0050B, 0x8000050E, 0x80000510, 0x80000534,
+        0x82080800, 0x802008A0, 0x809008AB, 0x02B808DE, 0x81340900, 0x89C8098D,
+        0x80040E00, 0x80300E03, 0x830C3C00, 0x7FFC3CC4, 0x873C8630, 0x80008E00,
+        0x80008E08, 0x807C8E50, 0x876C9624, 0x80049E70, 0x861C9E78, 0x873CA630,
+        0x8000AE02, 0x8CBCAE50, 0x8000B604, 0x8004BE02, 0xDF7CBE20, 0xAFFCF000,
+        0x7FFCFC00, 0x80011C00,
+    ]
+    start = protect.find("ranges[CpProtectSlots]={")
+    if start < 0:
+        problems.append(f"{MODULE}: protect() does not carry the a630 range table")
+        return
+    table = protect[start:protect.find("};", start)]
+    found = [int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]{8})u", table)]
+    if found != expected:
+        if len(found) != len(expected):
+            problems.append(f"{MODULE}: the a630 table holds {len(found)} ranges, not {len(expected)}")
+        else:
+            for index, (got, want) in enumerate(zip(found, expected)):
+                if got != want:
+                    problems.append(f"{MODULE}: a630 range {index} encodes 0x{got:08x}, and "
+                                    f"a6xx_gpu.c:738-771 lists 0x{want:08x}")
+                    break
+    # The last entry is the open-ended one: base 0x11c00 with no length.
+    if ((expected[-1] & 0x7FFFFFFF) >> 18) & 0x3FFF or (expected[-1] & 0x3FFFF) != 0x11C00:
+        problems.append(f"{MODULE}: the a630 table's last entry is not the infinite span")
+    # The service runs it once, between the preamble and the start.
+    protect_call = service.find("ring_status=cp.protect(&cp_io);")
+    pre_call = service.rfind("cp.preamble(&cp_io,")
+    run_call = service.find("cp.run(&cp_io,&ring_,&cfg,&start_fence)")
+    if protect_call < 0:
+        problems.append(f"{SERVICE}: the service never runs a6xx_set_cp_protect's ranges")
+    elif pre_call < 0 or run_call < 0 or not (pre_call < protect_call < run_call):
+        problems.append(f"{SERVICE}: the CP protect ranges do not sit between the hw_init preamble "
+                        f"and the CP start")
+    if service.count("cp.protect(") != 1:
+        problems.append(f"{SERVICE}: cp.protect appears {service.count('cp.protect(')} times, not once")
+    # And the host test pins the write list, the slot placement and the refusals.
+    for needle, why in (
+        ("init.protect(&io)==kIOReturnSuccess", "the protect case"),
+        ("CHECK(peer.writes.size()==33)", "the one-word control and thirty-two ranges"),
+        ("CHECK(peer.writes[0]==0x084f && peer.regs[0x084f]==0xbu)", "the CP_PROTECT_CNTL value"),
+        ("CHECK(peer.writes[1+slot]==0x0850+slot && peer.regs[0x0850+slot]==ranges[slot])",
+         "the range table walk"),
+        ("CHECK((ranges[31]&0x3fffu)==0x1c00u && ((ranges[31]>>18)&0x3fffu)==0)",
+         "the open-ended last span"),
+        ("init.protect(&no_write)==kIOReturnBadArgument && peer.writes.empty()",
+         "the missing-write32 refusal"),
+    ):
+        if needle not in test:
+            problems.append(f"{TEST}: the {why} is not pinned")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", default=str(ROOT))
@@ -334,6 +413,7 @@ def main():
     check_secure_mode(module, service, test, problems)
     check_start_budget(header, service, problems)
     check_preamble(module, header, service, test, problems)
+    check_protect(module, header, service, test, problems)
 
     if problems:
         for problem in problems:
@@ -349,7 +429,9 @@ def main():
           "(adreno_gpu.h:188, a6xx_gpu.c:1048-1049), configures the chip the way hw_init() does "
           "before any of that (the trusted range zeroed, twelve blocks on 64-bit addressing, the a630 "
           "arm of every family choice and no GBIF halt, because a6xx_has_gbif() answers false for an "
-          "a630), while the a7xx sequence leaves both registers alone")
+          "a630), and confines the CP to the register ranges the chip has with the CP_PROTECT control "
+          "word and thirty-two a630 entries a6xx_set_cp_protect writes (a6xx_gpu.c:900-945), "
+          "while the a7xx sequence leaves both registers alone")
     return 0
 
 

@@ -194,8 +194,38 @@ int main()
         peer.fail_write=peer.writes.size()+7;
         CHECK(init.preamble(&io,0x100000)==kIOReturnIOError && init.poisoned() && peer.writes.size()==6);
     }
+    /* a6xx_set_cp_protect() (a6xx_gpu.c:900-945): CP_PROTECT_CNTL carries ACCESS_PROT_EN,
+     * ACCESS_FAULT_ON_VIOL_EN and LAST_SPAN_INF_RANGE, then the thirty-two encoded a630 ranges follow in
+     * order, and the open-ended last range is written into slot 31 by hand rather than by the loop. */
+    {
+        reset();NativeAdrenoCpInit init;
+        CHECK(init.protect(&io)==kIOReturnSuccess);
+        CHECK(peer.writes.size()==33);
+        CHECK(peer.writes[0]==0x084f && peer.regs[0x084f]==0xbu);
+        static const uint32_t ranges[32]={
+            0x13fc0000u,0x00140501u,0x0bd0050bu,0x8000050eu,0x80000510u,0x80000534u,
+            0x82080800u,0x802008a0u,0x809008abu,0x02b808deu,0x81340900u,0x89c8098du,
+            0x80040e00u,0x80300e03u,0x830c3c00u,0x7ffc3cc4u,0x873c8630u,0x80008e00u,
+            0x80008e08u,0x807c8e50u,0x876c9624u,0x80049e70u,0x861c9e78u,0x873ca630u,
+            0x8000ae02u,0x8cbcae50u,0x8000b604u,0x8004be02u,0xdf7cbe20u,0xaffcf000u,
+            0x7ffcfc00u,0x80011c00u};
+        for(uint32_t slot=0;slot<32;++slot){
+            CHECK(peer.writes[1+slot]==0x0850+slot && peer.regs[0x0850+slot]==ranges[slot]);
+        }
+        /* The last span's length field is zero and it runs to the end of the space, which is why it must
+         * be the entry in the last slot: 0x80011c00 encodes base 0x11c00 with no length. */
+        CHECK((ranges[31]&0x3fffu)==0x1c00u && ((ranges[31]>>18)&0x3fffu)==0);
+        /* Refusals precede MMIO. */
+        reset();
+        CHECK(init.protect(nullptr)==kIOReturnBadArgument);
+        NativeAdrenoRingIo no_write{&peer,nullptr,read32,barrier,nullptr,nullptr};
+        CHECK(init.protect(&no_write)==kIOReturnBadArgument && peer.writes.empty());
+        peer.fail_write=peer.writes.size()+1;
+        CHECK(init.protect(&io)==kIOReturnIOError && init.poisoned() && peer.writes.empty());
+    }
     std::printf("PASS: 1 exact CP_ME_INIT sequence with SQE base, 8 pre-MMIO refusals, 1 SQE write failure and 1 ring commit failure over a software CP register peer\n");
     std::printf("PASS: A6xx CP init sends one 8-dword CP_ME_INIT with no thread control and no power-up list\n");
     std::printf("PASS: the SECVID_TRUST_CNTL write that leaves secure mode hits 0x0f400 exactly once and refuses without MMIO\n");
     std::printf("PASS: the a630 hw_init preamble zeroes the trusted range, turns on 64-bit addressing for twelve blocks and skips the GBIF halt an a630 does not have\n");
+    std::printf("PASS: a6xx_set_cp_protect's control word and all thirty-two a630 ranges land in CP_PROTECT in order, with the open-ended span in the last slot\n");
 }

@@ -3994,3 +3994,41 @@ Two of the checker's own rules were too weak to catch those mutations and had to
 message printed a four-digit spelling for a five-digit offset, and the GMEM rule accepted any text containing
 `gmem_end` and `0x00100000u`, including a hard-coded `UINT64_C(0x001fffff)`. The rule now matches the
 computation itself.
+
+## The CP can write any register, and by default it may
+
+`hw_init()`'s last act is `a6xx_set_cp_protect(gpu)` (`a6xx_gpu.c:1366`). Without it the command processor is
+unrestricted: every packet that names a register writes it, so a malformed stream does not fail where it is
+wrong, it corrupts whichever block it named and the failure surfaces later, in an unrelated engine, as a hang.
+With it the same mistake raises `ACCESS_FAULT_ON_VIOL_EN` and arrives at the register that caused it.
+
+The shape is three writes and a table (`a6xx_gpu.c:900-945`):
+
+- `CP_PROTECT_CNTL` (`0x084f`) gets `ACCESS_PROT_EN | ACCESS_FAULT_ON_VIOL_EN | LAST_SPAN_INF_RANGE` = `0xb`.
+  The third bit is the one that matters for the table: it makes the *last* span run to the end of the register
+  space instead of stopping at its length field.
+- The first `count - 1` entries of the family's table go to `CP_PROTECT(0)` onward, and entries that encode to
+  zero are skipped rather than written.
+- The last entry goes to `CP_PROTECT(count - 1)` by hand — slot 31 on an a630, which is `0x086f` — because it
+  is the one `LAST_SPAN_INF_RANGE` leaves open. In the a630 table that entry is `0x80011c00`: base `0x11c00`,
+  length zero, no-write.
+
+An a630 takes the shared table (`a6xx_gpu.c:738-771`, the comment names a615/a616/a618/a619/a630/a640/a680);
+the a650, a660 and a690 families each carry their own, and this port does not run on those. Each entry is
+`A6XX_PROTECT_NORDWR` (bit 31 set: reads refused too) or `A6XX_PROTECT_RDONLY`, with the length in bits 18..31
+and the base register in bits 0..17 (`a6xx_gpu.h:45-55`). `NativeAdrenoCpInit::protect()` writes the control
+word first, then the thirty-two entries in order, and the service calls it between the `hw_init()` preamble
+and `cp.run(`.
+
+`tests/test_cpinit.cpp` pins the 33 writes by index, the `0xb` control word, every range against its slot, the
+encoding of the open-ended last entry, and the two refusals (`nullptr`, a `NativeAdrenoRingIo` without
+`write32`) with an empty write list. `scripts/check-cp-sqe-enable.py` gained `check_protect()`: the four enum
+names, the control word's position ahead of the ranges, the `slot + 1u < CpProtectSlots` bound, the
+skip-zero rule, the last-slot placement, the service call's position between preamble and start, the header
+declaration and six test pins. Ten mutations in `work/tmp/cp_sqe_enable_negatives.py` cover it, for forty-one
+in all.
+
+The checker's own first version of the open-ended assertion was wrong in the way these things usually are: it
+decoded the length from bits 18..31 without masking the NORDWR bit first, so the entry's own bit 31 read as
+part of the length and the rule rejected a table that was right. `((expected[-1] & 0x7fffffff) >> 18) & 0x3fff`
+is the fix, and the mutation that mistypes a range still lands.

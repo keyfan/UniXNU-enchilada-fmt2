@@ -55,6 +55,13 @@ enum : uint32_t {
     RbRbbmInterfaceHangIntCntl = 0x001f,
     RbRbbmVbifClientQosCntl = 0x0010,
     VbifGateOffWrreqEn = 0x302a,
+    /* a6xx_set_cp_protect() (a6xx_gpu.c:900-945): the control word at 0x084f turns the ranges on, makes a
+     * violation a fault instead of a silent write, and lets the last span run to the end of the register
+     * space; the thirty-two encoded ranges follow it at 0x0850. */
+    CpProtectCntl = 0x084f,
+    CpProtect0 = 0x0850,
+    CpProtectSlots = 32,
+    CpProtectWord = 0xbu,
     CpThreadControlOpcode = 0x17,
     CpMeInitOpcode = 0x48,
     CpConcurrentBinDisable = 1u << 27,
@@ -96,7 +103,7 @@ IOReturn NativeAdrenoCpInit::preamble(const NativeAdrenoRingIo *io,uint32_t gmem
      * from a cache that was never filled. The rest are the chip's own defaults. What is deliberately
      * NOT here: the GBIF halt pair, because a6xx_has_gbif() answers false for an a630
      * (a6xx_gpu.h:1-8) and this chip has no GBIF; and hardware clockgating, UBWC and the CP protect
-     * ranges, which belong with the blocks they configure. */
+     * ranges, which belong with the blocks they configure and are written by protect(). */
     if(!io || !io->write32 || !gmem_bytes)return kIOReturnBadArgument;
     static const uint32_t addr_mode[]={
         CpAddrModeCntl,VscAddrModeCntl,GrasAddrModeCntl,RbAddrModeCntl,PcAddrModeCntl,
@@ -146,6 +153,66 @@ IOReturn NativeAdrenoCpInit::preamble(const NativeAdrenoRingIo *io,uint32_t gmem
     if(io->write32(io->cookie,RbRbbmPerfctrCntl,0x1u))return poison();
     if(io->write32(io->cookie,RbRbbmInterfaceHangIntCntl,(1u<<30)|0x1fffffu))return poison();
     if(io->write32(io->cookie,UcheClientPf,1u))return poison();
+    return kIOReturnSuccess;
+}
+IOReturn NativeAdrenoCpInit::protect(const NativeAdrenoRingIo *io)
+{
+    /* a6xx_set_cp_protect() (a6xx_gpu.c:900-945) is the one write group in hw_init() that decides what
+     * happens when the command stream is wrong. Without it the CP may write any register in the space:
+     * a malformed packet then corrupts the block it names and the failure surfaces somewhere else, as a
+     * hang in an unrelated engine. With it a violation raises ACCESS_FAULT_ON_VIOL_EN instead, so the
+     * same bug arrives at the register it named.
+     *
+     * The table is the a630's -- a615/a616/a618/a619/a630/a640/a680 share it (a6xx_gpu.c:738-771); the
+     * a650, a660 and a690 families each have their own and this port does not run on them. Encoding is
+     * A6XX_PROTECT_NORDWR (bit 31 set: no read, no write) or A6XX_PROTECT_RDONLY (read allowed):
+     * length in bits 18..31, base register in bits 0..17.
+     *
+     * The loop stops one entry short and the last range goes to slot 31 by hand, because
+     * LAST_SPAN_INF_RANGE means that final span is not bounded by its length field but runs to the end
+     * of the register space (a6xx_gpu.c:938-941). Entries that encode to zero are skipped rather than
+     * written: a zero word protects nothing and the skip keeps the table readable against Linux's. */
+    if(!io || !io->write32)return kIOReturnBadArgument;
+    static const uint32_t ranges[CpProtectSlots]={
+        0x13fc0000u, /* 0x00000 len 0x04ff read-only */
+        0x00140501u, /* 0x00501 len 0x0005 read-only */
+        0x0bd0050bu, /* 0x0050b len 0x02f4 read-only */
+        0x8000050eu, /* 0x0050e */
+        0x80000510u, /* 0x00510 */
+        0x80000534u, /* 0x00534 */
+        0x82080800u, /* 0x00800 len 0x0082 */
+        0x802008a0u, /* 0x008a0 len 0x0008 */
+        0x809008abu, /* 0x008ab len 0x0024 */
+        0x02b808deu, /* 0x008de len 0x00ae read-only */
+        0x81340900u, /* 0x00900 len 0x004d */
+        0x89c8098du, /* 0x0098d len 0x0272 */
+        0x80040e00u, /* 0x00e00 len 0x0001 */
+        0x80300e03u, /* 0x00e03 len 0x000c */
+        0x830c3c00u, /* 0x03c00 len 0x00c3 */
+        0x7ffc3cc4u, /* 0x03cc4 len 0x1fff read-only */
+        0x873c8630u, /* 0x08630 len 0x01cf */
+        0x80008e00u, /* 0x08e00 */
+        0x80008e08u, /* 0x08e08 */
+        0x807c8e50u, /* 0x08e50 len 0x001f */
+        0x876c9624u, /* 0x09624 len 0x01db */
+        0x80049e70u, /* 0x09e70 len 0x0001 */
+        0x861c9e78u, /* 0x09e78 len 0x0187 */
+        0x873ca630u, /* 0x0a630 len 0x01cf */
+        0x8000ae02u, /* 0x0ae02 */
+        0x8cbcae50u, /* 0x0ae50 len 0x032f */
+        0x8000b604u, /* 0x0b604 */
+        0x8004be02u, /* 0x0be02 len 0x0001 */
+        0xdf7cbe20u, /* 0x0be20 len 0x17df */
+        0xaffcf000u, /* 0x0f000 len 0x0bff */
+        0x7ffcfc00u, /* 0x0fc00 len 0x1fff read-only */
+        0x80011c00u, /* 0x11c00 -- the infinite span, written to the last slot */
+    };
+    if(io->write32(io->cookie,CpProtectCntl,CpProtectWord))return poison();
+    for(uint32_t slot=0;slot+1u<CpProtectSlots;++slot){
+        if(!ranges[slot])continue;
+        if(io->write32(io->cookie,CpProtect0+slot,ranges[slot]))return poison();
+    }
+    if(io->write32(io->cookie,CpProtect0+(CpProtectSlots-1u),ranges[CpProtectSlots-1u]))return poison();
     return kIOReturnSuccess;
 }
 IOReturn NativeAdrenoCpInit::run(const NativeAdrenoRingIo *io,NativeAdrenoRing *ring,

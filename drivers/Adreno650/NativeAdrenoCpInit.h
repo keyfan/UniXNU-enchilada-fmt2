@@ -58,6 +58,12 @@ public:
      * a6xx_has_gbif() answers false for an a630. gmem_bytes is the chip's GMEM size (1 MiB on an
      * a630); the window Linux programs is [0x100000, 0x100000 + gmem_bytes - 1]. */
     IOReturn preamble(const NativeAdrenoRingIo *,uint32_t gmem_bytes);
+    /* a6xx_set_cp_protect() (a6xx_gpu.c:900-945): enables the chip's register ranges in CP_PROTECT_CNTL
+     * with ACCESS_FAULT_ON_VIOL_EN, then writes the a630 table into the thirty-two CP_PROTECT slots,
+     * skipping the entries that encode to zero and putting the last range -- the one
+     * LAST_SPAN_INF_RANGE leaves open-ended -- in slot 31. Without it a malformed command stream can
+     * write any register in the space and the damage surfaces in an unrelated block. */
+    IOReturn protect(const NativeAdrenoRingIo *);
     bool completed() const {return done_;}
     /* A GPU restart puts the CP back at reset, so CP_ME_INIT must be sent again: a6xx_recover() runs
      * a6xx_hw_init() and a6xx_cp_init() exactly as the first bring-up did. done_ was one-shot, which
