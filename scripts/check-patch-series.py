@@ -21,9 +21,11 @@ So this check reads the list and the files it names:
      device series is empty;
   4. no patch file name is claimed by two layers: the arch series already
      carries the owner-boot patches, so a device series that repeats them
-     would make the second `git apply` fail with "patch does not apply".
+     would make the second `git apply` fail with "patch does not apply";
+  5. the device directory holds no patch file the device series does not name:
+     a patch nobody applies reads as coverage but changes nothing.
 
-Exit status is 0 only when all three hold; each failure names the file a reader
+Exit status is 0 only when all five hold; each failure names the file a reader
 needs to open.
 """
 
@@ -136,9 +138,22 @@ def check(problems: list[str]) -> tuple[list[tuple[str, Path]], int]:
     return resolved, total
 
 
+def check_orphans(resolved: list[tuple[str, Path]], problems: list[str]) -> None:
+    """A patch file nobody applies is worse than a missing one: it looks like coverage."""
+    device = next((series for layer, series in resolved if layer == "device"), None)
+    if device is None:
+        return
+    named = {basename for _, entry in series_entries(device) for basename in [Path(entry).name]}
+    for path in sorted(device.parent.glob("*.patch")):
+        if path.name not in named:
+            problems.append(f"patches/xnu/{path.name} is not named by the device series; a patch nobody applies "
+                            "reads as coverage but changes nothing")
+
+
 def main() -> int:
     problems: list[str] = []
     resolved, total = check(problems)
+    check_orphans(resolved, problems)
     if problems:
         for problem in problems:
             print(f"FAIL: {problem}")
@@ -146,7 +161,8 @@ def main() -> int:
         return 1
     counts = ", ".join(f"{layer} {len(series_entries(series))}" for layer, series in resolved)
     print(f"ok: board.toml applies the four kernel patch layers in order ({counts}), {total} patch(es) in all, "
-          "and every entry in every series names a file beside it")
+          "every entry in every series names a file beside it, and the device directory holds no patch the "
+          "series does not name")
     return 0
 
 

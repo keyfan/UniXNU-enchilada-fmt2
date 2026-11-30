@@ -3046,6 +3046,18 @@ order to the pinned XNU `d8b80295118e` in a scratch tree, fetching only the 73 f
 `ok: all 67 patch(es) apply in order to xnu d8b80295118e (73 file(s) fetched)`.  That tool needs
 the network and a `git` on PATH, so it stays a developer tool rather than a workflow step.
 
+The first link, on 2026-11-30, then failed with a symbol the OS layer declares and does not
+define: `Undefined symbols for architecture arm64: "_native_owner_cache_mounted_device",
+referenced from: _native_owner_mac_allow in mac_vfs.o`.  The definition (`volatile dev_t
+native_owner_cache_mounted_device = NODEV;`, plus the `native_owner_system_bind_stage/status`
+ladder and `native_owner_system_bind()` itself) lives in the newer copies of the two owner
+patches that the device layer used to carry - the copies removed above, 140 insertions larger
+than the framework's.  The generic owner feature belongs to the framework's arch series, so the
+newer copies were moved into `UniXNU-fmt2/patches/xnu/` in place of the older ones, and the two
+unused files were deleted from this repository.  `scripts/check-patch-series.py` now also refuses
+a patch file in the device directory that the device series does not name: a patch nobody
+applies reads as coverage but changes nothing.
+
 ## The composition
 
 Every module has a host test and `test_sdm845gpuattach.c` runs the production steps over one fake

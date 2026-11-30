@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import urllib.request
 from pathlib import Path
@@ -98,10 +99,26 @@ def created(text: str) -> set[str]:
 
 
 def fetch(revision: str, path: str, dest: Path) -> None:
-    url = RAW.format(rev=revision, path=path)
-    with OPENER.open(url, timeout=120) as response:
+    cache = WORK / "tmp" / "xnu-cache" / revision / path
+    if cache.exists():
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(response.read())
+        dest.write_bytes(cache.read_bytes())
+        return
+    url = RAW.format(rev=revision, path=path)
+    last = None
+    for attempt in range(4):
+        try:
+            with OPENER.open(url, timeout=180) as response:
+                data = response.read()
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_bytes(data)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            return
+        except OSError as error:  # the proxy drops connections under load
+            last = error
+            time.sleep(2 + attempt * 3)
+    raise OSError(f"cannot fetch {path}: {last}")
 
 
 def main() -> int:
