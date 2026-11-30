@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: fifty-seven checks in the table, `all-checks True` over
-the fifty-nine rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: fifty-eight checks in the table, `all-checks True` over
+the sixty rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -4644,3 +4644,87 @@ by reading: the first negative anchored a service block that had already grown a
 second expected the checker's message with a comma the checker does not emit. A mutation suite is
 only as good as its anchors, and an anchor that silently matches nothing is a case that has stopped
 testing anything — the suite asserts every anchor appears exactly once for that reason.
+
+## The timestamp is read inside the request it needs
+
+`NativeAdrenoTimer::read()` read the always-on counter and nothing else.  Linux reads it
+differently, and the difference is the whole point:
+
+```c
+static u64 a6xx_gmu_get_timestamp(struct msm_gpu *gpu)
+{
+	u64 value;
+
+	mutex_lock(&a6xx_gpu->gmu.lock);
+
+	/* Force the GPU power on so we can read this register */
+	a6xx_gmu_set_oob(&a6xx_gpu->gmu, GMU_OOB_PERFCOUNTER_SET);
+	value = gpu_read64(gpu, REG_A6XX_CP_ALWAYS_ON_COUNTER);
+	a6xx_gmu_clear_oob(&a6xx_gpu->gmu, GMU_OOB_PERFCOUNTER_SET);
+
+	mutex_unlock(&a6xx_gpu->gmu.lock);
+	return value;
+}
+```
+
+The counter sits behind a domain that can be collapsed.  A read taken outside the request
+returns whatever the last powered instant left in the register, and the caller has no way to
+tell that from a measurement.  The request is what makes the number mean something.
+
+The bits are the family's, like every other out-of-band bit in this port.  `a6xx_gmu_oob_bits[]`
+gives `GMU_OOB_PERFCOUNTER_SET` `set 17, ack 25, clear 25` for a legacy GMU and
+`set_new 28, ack_new 30, clear_new 29` for the rest; an a630 is legacy, so it uses the first
+three.  None of the six numbers existed anywhere in this repository before this round, which is
+why the bracket could not be written by copying a neighbour.
+
+**The board's half.**  `Sdm845GmuReadTimestamp()` takes the request through the same `set_oob()`
+helper `gfx_rail_on()` and `sptprac_enable()` use — write `HOST2GMU_INTR_SET`, poll
+`GMU2HOST_INTR_INFO` for the answer, and write the clear whatever came back — then reads the
+counter's two dwords at GMU dwords `0x5088`/`0x5089` high, low, high, and keeps the pair only
+when the two high words agree.  A rollover costs a retry, not a value.  `TIMESTAMP_RETRIES` is
+eight, the same count the driver's `TimerRetries` uses, because the two read the same register
+and should give up at the same point.
+
+The board's dword and the driver's byte offset name the same register — `0x14220 / 4 == 0x5088` —
+and both files now say so, because that identity is the only thing that keeps the two halves from
+drifting apart silently.
+
+**The driver's half.**  `NativeAdrenoTimer` gained a GMU handle (`NativeAdrenoTimeGmuIo`: read,
+write, wait, and the family flag) and `attachGmu()`.  The bracket is conditional:
+
+```c
+const bool bracket = source_ == NativeAdrenoTimeGmu && gmu_.write32 != nullptr;
+```
+
+The CP counter is not behind a switchable domain, so asking the GMU about it would be a request
+that changes nothing; and a timer attached without a GMU handle keeps working exactly as before.
+
+An unanswered request is a refusal, not a warning.  The first draft read the counter anyway and
+returned the value with a timeout alongside it, on the reasoning that the request may have been
+taken even if the answer was not seen.  That is wrong for the reason the bracket exists: the
+counter is behind the domain the request was supposed to wake, so a read taken after an
+unanswered request is precisely the number with no measurement behind it.  The code now writes
+the clear and returns `kIOReturnTimeout` without touching the counter.
+
+**What the tests pin.**  The board's unit test runs the value, the rollover, a counter that never
+settles, a GMU that never answers, the newer family's bits, both refusals and an I/O failure; the
+driver's `test_timer.cpp` pins the request and clear bits for both families, the ack poll count
+(`waits == 100`), that the CP source sends nothing, that a silent GMU leaves `peer.reads == 0`,
+and that a handle without `write32` is refused.
+
+**A lesson about the stub.**  The driver test failed the first time with
+`unbound.attach(nullptr,NativeAdrenoTimeCp)==kIOReturnBadArgument` — and the driver was right.
+`work/tmp/stub/IOKit/IOTypes.h` numbered the return codes differently from
+`drivers/Adreno650/tests/XnuMemoryFixture.h` (`kIOReturnBadArgument` was 2 in the fixture and 1
+in the stub), so a value produced by a translation unit built against the stub could never
+compare equal to the fixture's constant.  The stub now carries the fixture's numbers, with a
+comment saying why the two must agree.  A host stub is a copy of an ABI, and a copy that drifts
+silently turns every assertion that crosses it into a coin flip.
+
+`scripts/check-gmu-timestamp.py` pins all of it: the two counter dwords, the six bits, the
+`set_oob` call, the read after the request, the high/low/high order, the rollover comparison, the
+`(high << 32) | low` assembly, the bounded retry, the clear through `HOST2GMU_INTR_SET` after the
+read, the poisoned refusal before the request, the driver's bracket predicate, the four code
+positions in order, the timeout that returns before the counter, and twenty test pins.
+`work/tmp/gmu_timestamp_negatives.py` runs twenty-six mutations against it, all caught.
+

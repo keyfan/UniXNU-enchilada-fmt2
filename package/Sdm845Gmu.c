@@ -60,6 +60,11 @@ enum {
     GMU_DCVS_BW_SETTING = 0x23fe,
     GMU_DCVS_RETURN = 0x23ff,
     GMU_SPTPRAC_PWR_CLK_STATUS = 0x50d0,
+    /* The GMU's own always-on counter, the pair a6xx_gmu_get_timestamp's GMU path reads. The driver's GMU source
+     * names the same two words as byte offsets 0x14220/0x14224 (NativeAdrenoTimer's derivation), and 0x14220 / 4
+     * == 0x5088, so both ends of this port count the same register. */
+    GMU_ALWAYS_ON_COUNTER_L = 0x5088,
+    GMU_ALWAYS_ON_COUNTER_H = 0x5089,
 };
 /* a6xx_gmu_oob_bits (a6xx_gmu.c:259-293) and the legacy branch of a6xx_gmu_set_oob (:307): the GFX rail request answers on
  * 16/24 for a legacy GMU and 30/31 for a newer one; the boot slumber request is 22/30 either way. */
@@ -76,6 +81,18 @@ enum {
 #define OOB_GPU_SET_CLEAR_LEGACY 24
 #define OOB_GPU_SET_CLEAR_NEW 31
 #define OOB_BOOT_SLUMBER_CLEAR 30
+/* GMU_OOB_PERFCOUNTER_SET: 17/25 with a 25 clear on a legacy GMU, 28/30 with a 29 clear on a newer one
+ * (a6xx_gmu_oob_bits, a6xx_gmu.c:270). Its only user in the driver is the timestamp read, whose comment is
+ * "Force the GPU power on so we can read this register" -- the request is what makes the counter meaningful. */
+#define OOB_PERFCOUNTER_REQUEST_LEGACY 17
+#define OOB_PERFCOUNTER_ACK_LEGACY 25
+#define OOB_PERFCOUNTER_CLEAR_LEGACY 25
+#define OOB_PERFCOUNTER_REQUEST 28
+#define OOB_PERFCOUNTER_ACK 30
+#define OOB_PERFCOUNTER_CLEAR 29
+/* The counter's two dwords can be split by a rollover, so the high word is read twice and the pair is taken
+ * only when the two agree. Eight attempts is the driver's own TimerRetries, so both ends give up together. */
+#define TIMESTAMP_RETRIES 8u
 #define DCVS_PERF_SETTING_MODE (3u << 28)   /* a6xx_gmu_set_freq: ((3 & 0xf) << 28) | perf_index */
 #define DCVS_BW_INVALID 0xffu               /* no bandwidth index: let the firmware pick */
 #define SPTPRAC_POWER_ON 0x00778000u   /* a6xx_sptprac_enable's GX_SPTPRAC_POWER_CONTROL value */
@@ -614,6 +631,49 @@ Sdm845GmuStatus Sdm845GmuReleaseGpu(Sdm845GmuDevice *d, Sdm845GmuResult *r)
         (core_write(d, GMU_HOST2GMU_INTR_SET, 1u << OOB_BOOT_SLUMBER_CLEAR, r) || io.barrier(io.cookie)))
         return Sdm845GmuIoError;
     return Sdm845GmuSuccess;
+}
+
+Sdm845GmuStatus Sdm845GmuReadTimestamp(Sdm845GmuDevice *d, Sdm845GmuTimestampResult *r)
+{
+    if (!r) return Sdm845GmuArgument;
+    *r = (Sdm845GmuTimestampResult){0};
+    if (!d) return Sdm845GmuArgument;
+    /* No startup requirement: Linux reads this counter through whichever of the two paths the chip's funcs
+     * table names, and the gmuwrapper path only needs the GMU the device record already holds. Refusing here
+     * when the cold start has not run would be a rule this port invented. */
+    if (d->poisoned || d->hfi.poisoned) return Sdm845GmuPoisoned;
+    const Sdm845GmuIo io = d->io;
+    const unsigned request = d->legacy ? OOB_PERFCOUNTER_REQUEST_LEGACY : OOB_PERFCOUNTER_REQUEST;
+    const unsigned ack = d->legacy ? OOB_PERFCOUNTER_ACK_LEGACY : OOB_PERFCOUNTER_ACK;
+    const unsigned clear = d->legacy ? OOB_PERFCOUNTER_CLEAR_LEGACY : OOB_PERFCOUNTER_CLEAR;
+    /* a6xx_gmu_set_oob writes the request, waits for the answer and always clears the answer back, so the
+     * bracket is one helper call and one explicit clear of the request bit itself. */
+    Sdm845GmuResult oob = {0};
+    r->request_status = (uint32_t)set_oob(d, request, ack, &r->oob_info, &r->oob_polls, &oob);
+    if (r->request_status != (uint32_t)Sdm845GmuSuccess) return (Sdm845GmuStatus)r->request_status;
+    /* The read is inside the bracket: a6xx_gmu_get_timestamp holds the request across the gpu_read64 and only
+     * then clears it. */
+    Sdm845GmuStatus status = Sdm845GmuTimeout;
+    for (uint32_t attempt = 0; attempt < TIMESTAMP_RETRIES; ++attempt) {
+        uint32_t high_first = 0, low = 0, high_second = 0;
+        ++r->retries;
+        if (core_read(d, GMU_ALWAYS_ON_COUNTER_H, &high_first, &oob) ||
+            core_read(d, GMU_ALWAYS_ON_COUNTER_L, &low, &oob) ||
+            core_read(d, GMU_ALWAYS_ON_COUNTER_H, &high_second, &oob)) {
+            status = Sdm845GmuIoError;
+            break;
+        }
+        r->high = high_second;
+        r->low = low;
+        if (high_first != high_second) continue;   /* the counter carried between the two high reads */
+        r->ticks = ((uint64_t)high_second << 32) | (uint64_t)low;
+        status = Sdm845GmuSuccess;
+        break;
+    }
+    /* The clear goes out on the request register, like every other clear in this file, and it goes out even when
+     * the read failed: leaving the GMU out of band would cost more than the read it was asked for. */
+    if (core_write(d, GMU_HOST2GMU_INTR_SET, 1u << clear, &oob) || io.barrier(io.cookie)) return Sdm845GmuIoError;
+    return status;
 }
 
 AdrenoHfiStartupStatus Sdm845GmuBuildStartup(const uint8_t *gfx, size_t gfx_bytes, const uint8_t *mx, size_t mx_bytes,

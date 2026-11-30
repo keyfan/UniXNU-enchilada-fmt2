@@ -97,6 +97,7 @@ CHECKS = [
     ("gmu-abi-shim", "check-gmu-abi-shim.py", [], ("pre",), False),
     ("gmu-clock-order", "check-gmu-clock-order.py", [], ("pre",), True),
     ("gmu-power-on", "check-gmu-power-on.py", [], ("pre",), False),
+    ("gmu-timestamp", "check-gmu-timestamp.py", [], ("pre",), False),
     ("gpu-context-join", "check-gpu-context-join.py", [], ("pre",), True),
     ("irq-mask-generation", "check-irq-mask-generation.py", [], ("pre",), False),
     ("ring-no-update", "check-ring-no-update.py", [], ("pre",), False),

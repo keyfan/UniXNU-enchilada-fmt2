@@ -81,6 +81,15 @@ enum {
 #define OOB_GPU_SET_CLEAR_NEW 31u
 #define OOB_BOOT_SLUMBER_CLEAR 30u
 #define DCVS_BW_INVALID 0xffu
+/* GMU_OOB_PERFCOUNTER_SET: 17/25 with a 25 clear on a legacy GMU, 28/30 with a 29 clear on a newer one. */
+#define OOB_PERFCOUNTER_REQUEST_LEGACY 17u
+#define OOB_PERFCOUNTER_ACK_LEGACY 25u
+#define OOB_PERFCOUNTER_CLEAR_LEGACY 25u
+#define OOB_PERFCOUNTER_REQUEST 28u
+#define OOB_PERFCOUNTER_ACK 30u
+#define OOB_PERFCOUNTER_CLEAR 29u
+#define GMU_ALWAYS_ON_COUNTER_L 0x5088u
+#define GMU_ALWAYS_ON_COUNTER_H 0x5089u
 
 #define ICACHE_IOVA 0x4000u
 #define DUMMY_IOVA 0x60000000u
@@ -107,6 +116,14 @@ typedef struct {
      * writes that carried each bit instead of reading the word back. */
     unsigned dcvs_request_seen;
     unsigned dcvs_clear_seen;
+    /* The always-on counter the timestamp read brackets, and how many of its high-word reads still answer with the
+     * previous value: one torn read proves the retry, zero proves the steady path. */
+    uint32_t counter_low, counter_high;
+    unsigned counter_torn_reads, counter_high_reads;
+    unsigned counter_never_settles;
+    unsigned counter_read_fails;           /* the counter reads fail after the request went out */
+    unsigned perfcounter_request_seen, perfcounter_clear_seen;
+    unsigned perfcounter_never_ack;
 } Fake;
 
 static Fake fake;
@@ -125,6 +142,18 @@ static int fake_read(void *cookie, unsigned window, size_t offset, uint32_t *val
     case Sdm845GmuCore:
         word = f->core[dword];
         if (dword == GMU_RSCC_CONTROL_ACK) word = f->core[GMU_RSCC_CONTROL_REQ];
+        /* The always-on counter is a live register, not storage: it answers what the test seeded, and the first
+         * counter_torn_reads high-word reads answer with the previous value so the reader has to try again. */
+        if (dword == GMU_ALWAYS_ON_COUNTER_L) word = f->counter_low;
+        if (f->counter_read_fails && (dword == GMU_ALWAYS_ON_COUNTER_L || dword == GMU_ALWAYS_ON_COUNTER_H)) return 1;
+        if (dword == GMU_ALWAYS_ON_COUNTER_H) {
+            ++f->counter_high_reads;
+            if (f->counter_never_settles)
+                /* Every pair disagrees, so the reader exhausts its attempts. */
+                word = f->counter_high + ((f->counter_high_reads >> 1) & 1u);
+            else
+                word = f->counter_high_reads <= f->counter_torn_reads ? f->counter_high + 1u : f->counter_high;
+        }
         break;
     case Sdm845GmuRscc:
         word = f->rscc[dword];
@@ -204,6 +233,19 @@ static int fake_write(void *cookie, unsigned window, size_t offset, uint32_t val
         if (value & (1u << OOB_DCVS_SET_ACK_LEGACY)) ++f->dcvs_clear_seen;
         if ((value & (1u << OOB_DCVS_SET_REQUEST_LEGACY)) && !f->oob_never_ack)
             f->core[GMU_GMU2HOST_INTR_INFO] |= 1u << OOB_DCVS_SET_ACK_LEGACY;
+        /* GMU_OOB_PERFCOUNTER_SET: the legacy GMU answers 17 on 25, the newer one 28 on 30. The clear bit is
+         * counted, not answered -- a6xx_gmu_clear_oob writes it through this same register and expects nothing
+         * back, which is why the two families' clear bits are distinct from their ack bits only on the newer one. */
+        if ((value & (1u << OOB_PERFCOUNTER_REQUEST_LEGACY)) && !f->perfcounter_never_ack) {
+            ++f->perfcounter_request_seen;
+            f->core[GMU_GMU2HOST_INTR_INFO] |= 1u << OOB_PERFCOUNTER_ACK_LEGACY;
+        }
+        if ((value & (1u << OOB_PERFCOUNTER_REQUEST)) && !f->perfcounter_never_ack) {
+            ++f->perfcounter_request_seen;
+            f->core[GMU_GMU2HOST_INTR_INFO] |= 1u << OOB_PERFCOUNTER_ACK;
+        }
+        if (value & (1u << OOB_PERFCOUNTER_CLEAR_LEGACY)) ++f->perfcounter_clear_seen;
+        if (value & (1u << OOB_PERFCOUNTER_CLEAR)) ++f->perfcounter_clear_seen;
     } else if (dword == GMU_GX_SPTPRAC_POWER_CONTROL) {
         f->core[dword] = value;
         /* a6xx_sptprac_enable's 0x778000 brings up GMU_UP_POWER_STATE and the SPTPRAC domain; the GX headswitch is not part
@@ -956,6 +998,97 @@ static void expect_release_gpu(void)
     assert(Sdm845GmuReleaseGpu(&device, &released) == Sdm845GmuIoError);
 }
 
+static void expect_read_timestamp(void)
+{
+    /* Legacy: the bracket is 17/25 and the counter is read inside it, so both the request and its clear are seen
+     * and the value is the pair the counter answered. */
+    reset_fake();
+    Sdm845GmuDevice device = new_device();
+    Sdm845GmuConfig config = legacy_config();
+    AdrenoHfiStartupConfig startup = new_startup();
+    Sdm845GmuStartupResult started;
+    assert(Sdm845GmuColdStart(&device, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    assert(device.legacy == 1);
+    fake.counter_low = 0x89abcdefu;
+    fake.counter_high = 0x00000007u;
+    Sdm845GmuTimestampResult stamp;
+    assert(Sdm845GmuReadTimestamp(&device, &stamp) == Sdm845GmuSuccess);
+    assert(stamp.ticks == UINT64_C(0x0000000789abcdef));
+    assert(stamp.low == 0x89abcdefu && stamp.high == 0x00000007u);
+    assert(stamp.retries == 1u);
+    assert(stamp.request_status == Sdm845GmuSuccess);
+    assert(fake.perfcounter_request_seen == 1u && fake.perfcounter_clear_seen == 1u);
+    /* The clear is written through HOST2GMU_INTR_SET -- the request register -- not the ack one. */
+    assert(fake.core[GMU_HOST2GMU_INTR_SET] == (1u << OOB_PERFCOUNTER_CLEAR_LEGACY));
+
+    /* A rollover between the two high-word reads costs one retry and no wrong value. */
+    reset_fake();
+    Sdm845GmuDevice torn = new_device();
+    assert(Sdm845GmuColdStart(&torn, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    fake.counter_low = 0xfffffff0u;
+    fake.counter_high = 0x00000008u;
+    fake.counter_torn_reads = 1u;
+    assert(Sdm845GmuReadTimestamp(&torn, &stamp) == Sdm845GmuSuccess);
+    assert(stamp.retries == 2u);
+    assert(stamp.ticks == UINT64_C(0x00000008fffffff0));
+    /* Two high-word reads per attempt that settles, so two attempts is four. */
+    assert(fake.counter_high_reads == 4u);
+
+    /* A counter that never settles is a timeout, and the clear still goes out. */
+    reset_fake();
+    Sdm845GmuDevice unsettled = new_device();
+    assert(Sdm845GmuColdStart(&unsettled, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    fake.counter_low = 1u;
+    fake.counter_high = 2u;
+    fake.counter_never_settles = 1u;
+    const unsigned cleared_before = fake.perfcounter_clear_seen;
+    assert(Sdm845GmuReadTimestamp(&unsettled, &stamp) == Sdm845GmuTimeout);
+    assert(stamp.retries == 8u);
+    assert(stamp.ticks == 0);
+    assert(fake.perfcounter_clear_seen == cleared_before + 1u);
+
+    /* A GMU that never answers the request is a timeout before any counter read, and it is still cleared. */
+    reset_fake();
+    Sdm845GmuDevice silent = new_device();
+    assert(Sdm845GmuColdStart(&silent, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    fake.perfcounter_never_ack = 1u;
+    assert(Sdm845GmuReadTimestamp(&silent, &stamp) == Sdm845GmuTimeout);
+    assert(stamp.retries == 0u && stamp.ticks == 0);
+    assert(fake.counter_high_reads == 0u);
+    assert(stamp.oob_polls == 100u);
+
+    /* Newer GMU: 28/30 with a 29 clear, and the same counter. */
+    reset_fake();
+    Sdm845GmuDevice modern = new_device();
+    Sdm845GmuConfig modern_config = new_config(0x20010005u);
+    assert(Sdm845GmuColdStart(&modern, &modern_config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    assert(modern.legacy == 0);
+    fake.counter_low = 0x00000002u;
+    fake.counter_high = 0x00000001u;
+    assert(Sdm845GmuReadTimestamp(&modern, &stamp) == Sdm845GmuSuccess);
+    assert(stamp.ticks == UINT64_C(0x0000000100000002));
+    assert(fake.core[GMU_HOST2GMU_INTR_SET] == (1u << OOB_PERFCOUNTER_CLEAR));
+
+    /* Refusals write nothing and touch no counter. */
+    reset_fake();
+    const unsigned none = fake.writes;
+    assert(Sdm845GmuReadTimestamp(0, &stamp) == Sdm845GmuArgument);
+    assert(Sdm845GmuReadTimestamp(&device, 0) == Sdm845GmuArgument);
+    assert(fake.writes == none && fake.counter_high_reads == 0u);
+    /* A poisoned device is refused before the request, because the firmware is no longer trusted to answer it. */
+    device.poisoned = 1;
+    assert(Sdm845GmuReadTimestamp(&device, &stamp) == Sdm845GmuPoisoned);
+    assert(fake.writes == none);
+    /* A read that fails after the request is an I/O error, and the clear still goes out. */
+    reset_fake();
+    Sdm845GmuDevice failing = new_device();
+    assert(Sdm845GmuColdStart(&failing, &config, &startup, &startup_limits, &started) == Sdm845GmuSuccess);
+    fake.counter_read_fails = 1u;
+    const unsigned fail_clear = fake.perfcounter_clear_seen;
+    assert(Sdm845GmuReadTimestamp(&failing, &stamp) == Sdm845GmuIoError);
+    assert(fake.perfcounter_clear_seen == fail_clear + 1u);
+}
+
 int main(void)
 {
     expect_success();
@@ -977,8 +1110,10 @@ int main(void)
     expect_power_gx(0); expect_power_gx(1); expect_power_gx(2);
     expect_power_gx_legacy();
     expect_release_gpu();
+    expect_read_timestamp();
     puts("sdm845-gmu: load-and-start phases 1-8, the a630 bulk copy of the real image, the startup sequence "
          "each GMU family has (INIT/FW_VERSION/4/3/TEST with two-word rows here, the 4/3/14/10 pair on a newer "
-         "one), and the frequency and GX votes passed, in both frequency paths");
+         "one), the frequency and GX votes passed, in both frequency paths, and the timestamp read bracketed by "
+         "the perfcounter request it needs");
     return 0;
 }
