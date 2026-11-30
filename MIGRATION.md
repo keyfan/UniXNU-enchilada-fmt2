@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: fifty-four checks in the table, `all-checks True` over
-the fifty-six rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: fifty-five checks in the table, `all-checks True` over
+the fifty-seven rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -3696,3 +3696,30 @@ needles. Five more mutations in `work/tmp/shim_negatives.py` cover each rule in 
 suite again also caught a stale anchor left by the SMMU include added in the previous round, which is the
 same drift class this checker exists to find in the tree.
 
+## The CP start enables the SQE before it asks for a packet
+
+`NativeAdrenoCpInit::run()` wrote `CP_SQE_INSTR_BASE` and then submitted `CP_ME_INIT` through the ring.
+Linux's `a6xx_hw_init()` writes one more register between those two steps: `gpu_write(gpu, REG_A6XX_CP_SQE_CNTL, 1);`
+at `a6xx_gpu.c:1417`, under the comment `/* Enable the SQE_to start the CP engine */`, and only then calls
+`a6xx_cp_init()` at `:1419`. The SQE is the unit that fetches the packet. With it held disabled the submission
+sits in the ring, `ring->submit()` still returns a fence, `ring->wait()` times out, and the log shows a stopped CP
+without a line naming the cause. Nothing in `drivers/Adreno650` named the register except the a7xx table
+(`NativeAdrenoA740HwInit.h:36`), while `NativeAdrenoCpInit.h` already documented that the caller "wrote
+CP_SQE_INSTR_BASE before CP_SQE_CNTL, as a6xx hw_init does" - the sequence the header described was not the one
+the code performed.
+
+The module now holds `CpSqeCntl = 0x0808` and `CpSqeEnable = 1u`, and writes the register on the a6xx branch only,
+after the base and before the first packet:
+
+```
+if(a6xx && io->write32(io->cookie,CpSqeCntl,CpSqeEnable))return poison();
+```
+
+The a7xx path leaves the register to its own `hw_init`; the value 3 seen at `a6xx_gpu.c:1513` is the halt written by
+the hang path, not part of a start. `tests/test_cpinit.cpp` pins both directions: the a6xx case requires the base's
+two dwords, then `0x0808` with value 1, then the packet; the a7xx case asserts that `0x0808` is never written.
+
+`scripts/check-cp-sqe-enable.py` pins the three constants, the exact write statement, the order
+`base < cntl < submit` inside `run()`, the two test pins and the header sentence. Eight mutations in
+`work/tmp/cp_sqe_enable_negatives.py` cover the constants, the missing write, a write moved after the packet, a
+dropped `a6xx &&` guard and each test pin.

@@ -16,7 +16,9 @@ struct NativeAdrenoCpInitConfig {
  * driver. The caller must have completed GMU boot, powered GX/core clocks,
  * released the CP reset, loaded and hash-verified the SQE microcode into the
  * real IOVA given here, and hold exclusive MMIO. This programs
- * CP_SQE_INSTR_BASE, then submits the pinned a7xx_cp_init sequence directly
+ * CP_SQE_INSTR_BASE, then — on an A6xx core, where the SQE is what fetches the
+ * packet — starts the SQE with CP_SQE_CNTL = 1 as a6xx_hw_init does, and then
+ * submits the pinned a7xx_cp_init sequence directly
  * through the ring: CP_THREAD_CONTROL with concurrent binning disabled and
  * CP_ME_INIT with the Linux mask, hardware-context count, operation mode and
  * power-up register list. Completion is the ring timestamp fence, so a hung

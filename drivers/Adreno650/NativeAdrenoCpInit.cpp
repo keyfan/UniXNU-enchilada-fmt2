@@ -4,7 +4,9 @@
 #include <IOKit/IOLib.h>
 
 /* Pinned definitions: CP_SQE_INSTR_BASE is the 64-bit register at dword offset
- * 0x0830 for A6XX..A7XX (a6xx.xml). CP_THREAD_CONTROL is opcode 0x17 with
+ * 0x0830 for A6XX..A7XX (a6xx.xml), and CP_SQE_CNTL is the dword at 0x0808
+ * whose value 1 starts the SQE (a6xx_gpu.c:1417 writes it before a6xx_cp_init;
+ * the halt value 3 belongs to the hang path at :1513). CP_THREAD_CONTROL is opcode 0x17 with
  * CONCURRENT_BIN_DISABLE at bit 27, and CP_ME_INIT is opcode 0x48 with seven
  * payload words (adreno_pm4.xml). The payload values are a7xx_cp_init in
  * a6xx_gpu.c: mask BIT(0)|BIT(1)|BIT(3)|BIT(6)|BIT(8), three hardware
@@ -12,6 +14,8 @@
  * power-up register list address and BIT(31) to read it. */
 enum : uint32_t {
     CpSqeInstrBase = 0x0830,
+    CpSqeCntl = 0x0808,
+    CpSqeEnable = 1u,
     CpThreadControlOpcode = 0x17,
     CpMeInitOpcode = 0x48,
     CpConcurrentBinDisable = 1u << 27,
@@ -49,6 +53,11 @@ IOReturn NativeAdrenoCpInit::run(const NativeAdrenoRingIo *io,NativeAdrenoRing *
     } else if(io->write32(io->cookie,CpSqeInstrBase,(uint32_t)config->sqe_iova) ||
         io->write32(io->cookie,CpSqeInstrBase+1,(uint32_t)(config->sqe_iova>>32)))
         return poison();
+    /* a6xx_hw_init() enables the SQE after it programs the instruction base and before a6xx_cp_init()
+     * submits CP_ME_INIT through the ring (a6xx_gpu.c:1417): the SQE is what fetches that packet, so
+     * without this write the ring timestamp never advances and the start looks like a hung CP. The
+     * a7xx sequence leaves the register to its own hw_init. */
+    if(a6xx && io->write32(io->cookie,CpSqeCntl,CpSqeEnable))return poison();
     uint32_t words[CpInitWords]={0};
     if(a6xx) {
         /* a6xx_cp_init(): one CP_ME_INIT of eight words, no CP_THREAD_CONTROL and no register list. Word 1 is Linux's mask

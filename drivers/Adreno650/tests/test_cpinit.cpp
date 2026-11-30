@@ -54,6 +54,8 @@ int main()
         CHECK(ringmem[4]==3 && ringmem[5]==0x20000000 && ringmem[6]==2);
         CHECK(ringmem[7]==0x300000 && ringmem[8]==0 && ringmem[9]==(1u<<31));
         CHECK(peer.regs[0x0807]==17); /* ten init words plus the seven-word fence */
+        /* The a7xx sequence leaves CP_SQE_CNTL to its own hw_init; only an a6xx start enables the SQE. */
+        for(uint32_t reg:peer.writes)CHECK(reg!=0x0808);
         CHECK(init.run(&io,&ring,&config,&fence)==kIOReturnNotReady);
         fencemem[1]=1;
         CHECK(ring.wait(1,&clock_,1000,nullptr)==NativeAdrenoRingFenceComplete);
@@ -100,9 +102,10 @@ int main()
         NativeAdrenoCpInitConfig config{0x200000,0,0,6};
         uint32_t fence=0;
         CHECK(init.run(&io,&ring,&config,&fence)==kIOReturnSuccess && fence==1 && init.completed());
-        /* The ring's attach() programmed seven registers first; run() then writes CP_SQE_INSTR_BASE (0x0830/0x0831) before
-         * the packet, as a6xx hw_init does. */
-        CHECK(peer.writes.size()>=9 && peer.writes[7]==0x0830 && peer.writes[8]==0x0831);
+        /* The ring's attach() programmed seven registers first; run() then writes CP_SQE_INSTR_BASE (0x0830/0x0831),
+         * enables the SQE (CP_SQE_CNTL 0x0808 = 1) and only then submits the packet, as a6xx hw_init does. */
+        CHECK(peer.writes.size()>=10 && peer.writes[7]==0x0830 && peer.writes[8]==0x0831);
+        CHECK(peer.writes[9]==0x0808 && peer.regs[0x0808]==1);
         /* CP_ME_INIT (0x48) with eight dwords is 0x70480008; the words are Linux's 0x2f, 3, 0x20000000, then zeros. */
         /* Type7 header for opcode 0x48 with eight dwords: count 8, opcode in bits 22:16, and the odd-opcode bit 23
          * set because 0x48 is even, so 0x70c80008. */

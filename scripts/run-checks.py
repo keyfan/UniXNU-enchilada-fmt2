@@ -54,6 +54,7 @@ CHECKS = [
     ("clock-cells", "check-clock-cells.py", [], ("pre",), True),
     ("iommu-cells", "check-iommu-cells.py", [], ("pre",), True),
     ("gmu-smmu", "check-gmu-smmu.py", [], ("pre",), False),
+    ("cp-sqe-enable", "check-cp-sqe-enable.py", [], ("pre",), False),
     ("interrupt-cells", "check-interrupts.py", [], ("pre",), True),
     ("regulators", "check-regulators.py", [], ("pre",), True),
     ("display-rsc", "check-display-rsc.py", [], ("pre",), True),
