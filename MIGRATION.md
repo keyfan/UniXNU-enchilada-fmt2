@@ -261,8 +261,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: forty checks in the table, `all-checks True` over
-the forty-two rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: forty-one checks in the table, `all-checks True` over
+the forty-three rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -1228,6 +1228,47 @@ The LUN table stays missing on purpose: all 24 overlay entries were searched and
 none carries `qcom,lun` or a `ufs-device` node, so the storage layout lives in
 the vendor kernel, not in anything this board can read. When a payload needs a
 root filesystem it will have to be told the layout by other means.
+
+## The UFS controller's gates
+
+The UFS node names nine clocks on the controller and two on the PHY, and until
+this round nothing in the port voted any of them. That is the same failure the
+GPU clock had: a register write to a gated branch does not fault on this part,
+it is dropped, and the first symptom is a controller that never answers rather
+than a bus error.
+
+`package/Sdm845UfsPower.c` enables what the GCC can report on, from the offsets
+Linux's `drivers/clk/qcom/gcc-sdm845.c` uses for this SoC:
+
+| gate | register | why it is here |
+| --- | --- | --- |
+| UFS PHY GDSCR | `0x77004` | the PHY's power domain; `PWR_ON` is bit 31, `SW_COLLAPSE` bit 0 |
+| `gcc_ufs_phy_ahb_clk` | `0x77010` | the controller's AHB slave |
+| `gcc_ufs_phy_axi_clk` | `0x7700c` | the controller's AXI master |
+| `gcc_aggre_ufs_phy_axi_clk` | `0x82024` | the NoC-side AXI path |
+| `gcc_ufs_phy_unipro_core_clk` | `0x77054` | UniPro core |
+| `gcc_ufs_phy_ice_core_clk` | `0x77058` | inline crypto engine |
+| `gcc_ufs_mem_clkref_clk` | `0x8c000` | PHY memory reference |
+| `gcc_ufs_phy_phy_aux_clk` | `0x7708c` | PHY auxiliary clock |
+
+Every one of them is `BRANCH_HALT`: enable bit 0, halt (clock-off) bit 31 of the
+same register, and the module polls that bit with a 200 × 10 µs budget. The
+order is the PHY domain first, then the branches — a branch inside a collapsed
+domain never reports on — and a GDSC that does not report on is a
+`StateMismatch`, not a warning.
+
+Three more gates are documented and deliberately not voted: the TX symbol-0
+(`0x77014`), RX symbol-0 (`0x77018`) and RX symbol-1 (`0x770a8`) clocks are
+`BRANCH_HALT_SKIP` in the driver, because there is no halt bit to wait on, and
+the QMP PHY starts the lane that needs them. Claiming that hand-off from this
+module would be a claim it cannot verify.
+
+`scripts/check-ufs-power.py` holds the offsets, the order, the halt poll and the
+three unvoted gates; `work/tmp/ufs_power_negatives.py` has ten mutations for it
+(a gate moved onto the TX symbol register, the power-on bit changed, the budget
+halved, the halt-skip reason deleted, a symbol gate voted, two branches swapped,
+an enable write with no read before it, a branch that stops waiting, a collapsed
+domain accepted, a pinned write count) and each one is caught.
 
 ## The UFS command path
 

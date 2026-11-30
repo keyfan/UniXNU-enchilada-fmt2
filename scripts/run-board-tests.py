@@ -70,6 +70,9 @@ TESTS = {
     # The UFS controller as a memory window: registers, a four-slot UTRL ring and the
     # command descriptors, all behind one fake.
     'test_sdm845ufs': COMMON + ['package/Sdm845Ufs.c', 'package/test_sdm845ufs.c'],
+    # The GCC side of UFS: the PHY domain and the seven halt-reporting branches,
+    # modelled as a register file whose clock-off bits only clear on a write.
+    'test_sdm845ufspower': COMMON + ['package/Sdm845UfsPower.c', 'package/test_sdm845ufspower.c'],
     'test_sdm845gmusmmu': COMMON + ['package/Sdm845GmuSmmu.c', 'package/test_sdm845gmusmmu.c'],
     # One cold boot, both compositions: the GPU path and the display path share one GPLL0
     # register, so this is the only test that can see an order-dependent clobber.

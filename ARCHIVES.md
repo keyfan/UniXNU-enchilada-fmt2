@@ -129,14 +129,14 @@ when the component is selected, and refuses a `-force_load` token that lost its
 `package/Sdm845DsiLink.c`, `package/Sdm845DsiPanel.c`,
 `package/Sdm845PanelPower.c`, `package/Sdm845Rsc.c`,
 `package/Sdm845Rpmpd.c`, `package/Sdm845CmdDb.c`,
-`package/Sdm845CornerVote.c`, `package/Sdm845Ufs.c`, `package/Sdm845Gmu.c`,
+`package/Sdm845CornerVote.c`, `package/Sdm845Ufs.c`, `package/Sdm845UfsPower.c`, `package/Sdm845Gmu.c`,
 `package/Sdm845GmuSmmu.c`, `package/Sdm845GmuBoardConfig.c`,
 `package/Sdm845GmuPlatform.c`, `package/Sdm845GpuWindows.c`,
 `package/Sdm845GpuBringUp.c`, `package/Sdm845GpuProbe.c`,
-`package/Sdm845GpuAttach.c`, `package/Sdm845Ufs.c` and `package/Sdm845DisplayBringUp.c` are board code, not components: they need an archive
+`package/Sdm845GpuAttach.c` and `package/Sdm845DisplayBringUp.c` are board code, not components: they need an archive
 entry of their own, `build-enchilada-gmu.py`, which compiles exactly those
-twenty handwritten sources plus the generated `Sdm845GmuFirmware.c` and
-`Sdm845SqeFirmware.c` — twenty-two objects in all — into
+twenty-one handwritten sources plus the generated `Sdm845GmuFirmware.c` and
+`Sdm845SqeFirmware.c` — twenty-three objects in all — into
 `build/enchilada-gmu/libEnchiladaGmu.a`. The firmware object is generated from
 `firmware/a630_gmu.bin` at the start of every build, because the cold start copies
 the image and a payload has no file system to read it from; the blob is committed

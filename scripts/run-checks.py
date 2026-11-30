@@ -64,6 +64,7 @@ CHECKS = [
     ("publishing", "check-publishing.py", [], ("pre",), True),
     ("ufs", "check-ufs.py", [], ("pre",), True),
     ("ufs-host", "check-ufs-host.py", [], ("pre",), True),
+    ("ufs-power", "check-ufs-power.py", [], ("pre",), False),
     ("porting", "check-porting.py", [], ("pre",), True),
     ("board-memory", "check-board-memory.py", [], ("pre",), False),
     ("archives-linked", "check-archives-linked.py", [], ("pre",), False),
