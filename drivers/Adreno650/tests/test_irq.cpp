@@ -68,6 +68,16 @@ int main()
         CHECK(peer.regs[0x0038]==0x03d0e242u);
         CHECK(irq.detach()==kIOReturnSuccess);
     }
+    /* A mask with nothing behind it is written as zero, not as the family's set:
+     * an enabled bit nobody clears keeps the GPU's level-triggered line asserted. */
+    {
+        reset();NativeAdrenoIrq irq;CHECK(irq.attach(&io)==kIOReturnSuccess);
+        uint32_t programmed=0xffffffffu;
+        CHECK(irq.programMask(&programmed,true,false)==kIOReturnSuccess);
+        CHECK(programmed==0u && irq.enabled()==0u);
+        CHECK(peer.regs[0x0038]==0u);
+        CHECK(irq.detach()==kIOReturnSuccess);
+    }
     /* A board that programmed the A6xx set and read something else poisons the decoder. */
     {
         reset();NativeAdrenoIrq irq;CHECK(irq.attach(&io)==kIOReturnSuccess);
@@ -140,5 +150,5 @@ int main()
         CHECK(fifth.detach()==kIOReturnNotReady);
         CHECK(irq.detach()==kIOReturnNotReady && second.detach()==kIOReturnNotReady);
     }
-    std::printf("PASS: 1 exact A7XX mask programming, 10 decoded interrupt/status cases, 5 poison-on-unacknowledged cases over a software register peer\n");
+    std::printf("PASS: 1 exact A7XX mask programming, 1 unserviced mask that programs zero, 10 decoded interrupt/status cases, 5 poison-on-unacknowledged cases over a software register peer\n");
 }

@@ -44,6 +44,13 @@ public:
     /* The same with the A6xx enable set instead (maskA6xx()): programMask() is
      * the A7XX default, and a board on an A6xx core programs this one. */
     IOReturn programMask(uint32_t *programmed,bool a6xx);
+    /* The same, but says whether anything is going to read and clear the line.
+     * An enabled mask with no interrupt source behind it is worse than no mask at
+     * all: RBBM_INT_0_MASK bits stay asserted until something writes
+     * RBBM_INT_CLEAR_CMD, and this driver installs no interrupt source yet, so
+     * the GPU's level-triggered line would stay high from the first IB onward.
+     * unserviced=true programs the mask as zero (and reports zero) instead. */
+    IOReturn programMask(uint32_t *programmed,bool a6xx,bool serviced);
     /* Reads, acknowledges, then decodes. Acknowledgement precedes decoding so
      * an error reported here cannot be hidden by a later clear failure. */
     IOReturn handle(NativeAdrenoIrqResult *);

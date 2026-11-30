@@ -93,13 +93,17 @@ IOReturn NativeAdrenoIrq::detach()
 }
 IOReturn NativeAdrenoIrq::programMask(uint32_t *programmed)
 {
-    return programMask(programmed,false);
+    return programMask(programmed,false,true);
 }
 IOReturn NativeAdrenoIrq::programMask(uint32_t *programmed,bool a6xx)
 {
+    return programMask(programmed,a6xx,true);
+}
+IOReturn NativeAdrenoIrq::programMask(uint32_t *programmed,bool a6xx,bool serviced)
+{
     if(!attached_ || poisoned_)return kIOReturnNotReady;
     if(programmed)*programmed=0;
-    const uint32_t enable=a6xx?kEnableA6xx:kEnable;
+    const uint32_t enable=serviced?(a6xx?kEnableA6xx:kEnable):0u;
     uint32_t readback=0;
     if(io_.write32(io_.cookie,IrqRbbmMask,enable))return poison();
     if(io_.read32(io_.cookie,IrqRbbmMask,&readback))return poison();

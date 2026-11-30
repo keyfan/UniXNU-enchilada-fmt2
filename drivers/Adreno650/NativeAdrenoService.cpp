@@ -672,8 +672,11 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                         ring_status=irq_.attach(&cp_io);
                                                         /* An a630 gets the a6xx enable set: the a7xx default
                                                          * leaves CP_IB1/CP_IB2 masked, which is how a hang
-                                                         * shows up as "the fence never came". */
-                                                        if(!ring_status)ring_status=irq_.programMask(nullptr,generation==6);
+                                                         * shows up as "the fence never came".  But nothing
+                                                         * reads and clears this line yet, and a mask nobody
+                                                         * clears stays asserted from the first IB onward, so
+                                                         * the unserviced form programs zero. */
+                                                        if(!ring_status)ring_status=irq_.programMask(nullptr,generation==6,false);
                                                     }
                                                     if(ring_status)
                                                         IOLog("NativeAdreno: CP start stopped at 0x%x\n",ring_status);
@@ -687,7 +690,7 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                                 &ring_,32,40)==kIOReturnSuccess)
                                                             core_ready_=true;
                                                         ready_=true;
-                                                        IOLog("NativeAdreno: CP started, fence=%u, interrupts enabled=%08x\n",
+                                                        IOLog("NativeAdreno: CP started, fence=%u, interrupt mask=%08x (no source installed; polling)\n",
                                                             start_fence,irq_.enabled());
                                                     }
                                                 }

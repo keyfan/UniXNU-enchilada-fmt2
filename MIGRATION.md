@@ -2652,10 +2652,30 @@ Both call sites now pass `generation==6` from `ShengGmuCoreGeneration(...)`, and
 CP-started log line prints `irq_.enabled()` instead of the a7xx constant — it used
 to say "interrupts masked" while printing an enable register.  `scripts/check-irq-mask-generation.py`
 parses both masks, pins `kEnableA6xx == 0x03D0E242`, and checks every bit in both
-directions, the generation-aware overload's declaration, both call sites, the log
-text and the absence of a bare `programMask(nullptr)`; sixteen mutations under
+directions, both overloads' declarations, both call sites, the log text and the
+absence of a bare `programMask(nullptr)`; twenty mutations under
 `work/tmp/irq_mask_negatives.py` fail it, including one per IB bit and one per
 a7xx-only bit.
+
+#### An enabled mask with nothing behind it is worse than no mask
+
+Choosing the right set was only half of it.  `programMask` writes `RBBM_INT_0_MASK`
+and reads it back; nothing in this driver has ever called `NativeAdrenoIrq::handle`,
+which is the only code that reads `RBBM_INT_0_STATUS` and writes `RBBM_INT_CLEAR_CMD`,
+and no IOKit interrupt source is installed anywhere under `drivers/Adreno650`.  The
+GPU's line (`interrupts = <0x0 300 0x4>` in the SoC dtsi) is level-triggered, so the
+first `CP_IB1` would leave the line high with nobody to clear it — the machine would
+see a permanent interrupt storm at exactly the moment the CP first completed a buffer,
+and the log would say the CPU had enabled interrupts successfully.
+
+`programMask(programmed, a6xx, serviced)` now says whether anything is going to
+service the line.  With `serviced == false` it programs zero and reports zero; both
+call sites pass `false` and say why in a comment, and the CP-started line prints
+`interrupt mask=%08x (no source installed; polling)`.  The port polls its fences
+through `NativeAdrenoRing::wait`, so a zero mask costs nothing today; when an
+interrupt source is installed, the call site flips to `true` and the checker's last
+rule — which fails if `registerInterrupt` or `getInterruptHandler` ever appears —
+stops the policy from outliving its reason.
 
 ### The Linux pipeline is green
 

@@ -126,12 +126,20 @@ def check_sets():
         fail('NativeAdrenoIrq.h does not declare the generation-aware programMask overload')
     if 'a7xx' not in read('NativeAdrenoIrq.h').lower():
         fail('NativeAdrenoIrq.h no longer explains that programMask() defaults to the a7xx set')
+    if 'programMask(uint32_t *programmed,bool a6xx,bool serviced)' not in mask_comments(read('NativeAdrenoIrq.h')):
+        fail('NativeAdrenoIrq.h does not declare the serviced-aware programMask overload')
+    impl_match = re.search(r'IOReturn NativeAdrenoIrq::programMask\(uint32_t \*programmed,bool a6xx,bool serviced\)\s*\{(.*?)\n\}', masked, re.S)
+    impl = impl_match.group(1) if impl_match else ''
+    if 'serviced?(a6xx?kEnableA6xx:kEnable):0u' not in impl:
+        fail('the serviced-aware programMask does not program zero when nothing services the line')
 
 
 def check_call_sites():
     service = read('NativeAdrenoService.cpp')
-    if 'programMask(nullptr,generation==6)' not in service:
-        fail('NativeAdrenoService.cpp does not program the mask with generation==6')
+    if 'programMask(nullptr,generation==6,false)' not in service:
+        fail('NativeAdrenoService.cpp does not program an unserviced mask with generation==6')
+    if 'interrupt mask=' not in service:
+        fail('NativeAdrenoService.cpp does not report the interrupt mask it left programmed')
     if 'ShengGmuCoreGeneration(SHENG_GMU_VOTES_CHIP_ID)' not in service:
         fail('NativeAdrenoService.cpp does not derive the generation from the chip id')
     if 'irq_.enabled()' not in service:
@@ -140,8 +148,8 @@ def check_call_sites():
         fail('NativeAdrenoService.cpp still calls the enable set "masked"')
 
     gpu = read('NativeAdrenoGpu.cpp')
-    if 'programMask(nullptr,generation==6)' not in gpu:
-        fail('NativeAdrenoGpu.cpp does not program the mask with generation==6')
+    if 'programMask(nullptr,generation==6,false)' not in gpu:
+        fail('NativeAdrenoGpu.cpp does not program an unserviced mask with generation==6')
     if 'ShengGmuCoreGeneration(config->chip_id)' not in gpu:
         fail('NativeAdrenoGpu.cpp does not derive the generation from the chip id')
 
@@ -149,6 +157,12 @@ def check_call_sites():
         text = mask_comments(read(name))
         for match in re.finditer(r'programMask\(\s*nullptr\s*\)', text):
             fail(f'{name}: programMask(nullptr) without a generation at offset {match.start()}')
+        for match in re.finditer(r'programMask\([^;]*generation==6\)', text):
+            fail(f'{name}: programMask takes the default serviced=true at offset {match.start()}')
+    # No interrupt source exists in the driver yet, so no line may be enabled.
+    for path in sorted((ROOT / 'drivers' / 'Adreno650').glob('*.cpp')):
+        if 'registerInterrupt' in read(path.name) or 'getInterruptHandler' in read(path.name):
+            fail(f'{path.name}: an interrupt source appeared; the unserviced mask policy must be revisited')
 
 
 def main():
@@ -157,9 +171,9 @@ def main():
     if failures:
         print(f'check-irq-mask-generation: {len(failures)} failure(s)')
         return 1
-    print(f'ok: the a630 gets the a6xx interrupt set (0x{A6XX_MASK:08x}: CP_IB1/CP_IB2 on, CP_SW/GPC/'
-          f'CP_RB_DONE_TS/TSB_WRITE/FUSE off) while the a7xx default keeps its own, and both call sites '
-          f'pass the chip generation instead of taking the default')
+    print(f'ok: the a630 selects the a6xx interrupt set (0x{A6XX_MASK:08x}) but programs it as zero '
+          f'because nothing installs an interrupt source yet, so no level line is left asserted; both '
+          f'call sites pass the chip generation and serviced=false')
     return 0
 
 
