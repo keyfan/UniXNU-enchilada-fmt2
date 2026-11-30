@@ -444,6 +444,201 @@ def check_ubwc(module, header, service, test, problems):
             problems.append(f"{TEST}: the {why} is not pinned")
 
 
+HWCG_A630 = [
+    (0x00b0, 0x22222222, 'RBBM_CLOCK_CNTL_SP0'),
+    (0x00b1, 0x22222222, 'RBBM_CLOCK_CNTL_SP1'),
+    (0x00b2, 0x22222222, 'RBBM_CLOCK_CNTL_SP2'),
+    (0x00b3, 0x22222222, 'RBBM_CLOCK_CNTL_SP3'),
+    (0x00b4, 0x02022220, 'RBBM_CLOCK_CNTL2_SP0'),
+    (0x00b5, 0x02022220, 'RBBM_CLOCK_CNTL2_SP1'),
+    (0x00b6, 0x02022220, 'RBBM_CLOCK_CNTL2_SP2'),
+    (0x00b7, 0x02022220, 'RBBM_CLOCK_CNTL2_SP3'),
+    (0x00b8, 0x00000080, 'RBBM_CLOCK_DELAY_SP0'),
+    (0x00b9, 0x00000080, 'RBBM_CLOCK_DELAY_SP1'),
+    (0x00ba, 0x00000080, 'RBBM_CLOCK_DELAY_SP2'),
+    (0x00bb, 0x00000080, 'RBBM_CLOCK_DELAY_SP3'),
+    (0x00bc, 0x0000f3cf, 'RBBM_CLOCK_HYST_SP0'),
+    (0x00bd, 0x0000f3cf, 'RBBM_CLOCK_HYST_SP1'),
+    (0x00be, 0x0000f3cf, 'RBBM_CLOCK_HYST_SP2'),
+    (0x00bf, 0x0000f3cf, 'RBBM_CLOCK_HYST_SP3'),
+    (0x00c0, 0x02222222, 'RBBM_CLOCK_CNTL_TP0'),
+    (0x00c1, 0x02222222, 'RBBM_CLOCK_CNTL_TP1'),
+    (0x00c2, 0x02222222, 'RBBM_CLOCK_CNTL_TP2'),
+    (0x00c3, 0x02222222, 'RBBM_CLOCK_CNTL_TP3'),
+    (0x00c4, 0x22222222, 'RBBM_CLOCK_CNTL2_TP0'),
+    (0x00c5, 0x22222222, 'RBBM_CLOCK_CNTL2_TP1'),
+    (0x00c6, 0x22222222, 'RBBM_CLOCK_CNTL2_TP2'),
+    (0x00c7, 0x22222222, 'RBBM_CLOCK_CNTL2_TP3'),
+    (0x00c8, 0x22222222, 'RBBM_CLOCK_CNTL3_TP0'),
+    (0x00c9, 0x22222222, 'RBBM_CLOCK_CNTL3_TP1'),
+    (0x00ca, 0x22222222, 'RBBM_CLOCK_CNTL3_TP2'),
+    (0x00cb, 0x22222222, 'RBBM_CLOCK_CNTL3_TP3'),
+    (0x00cc, 0x00022222, 'RBBM_CLOCK_CNTL4_TP0'),
+    (0x00cd, 0x00022222, 'RBBM_CLOCK_CNTL4_TP1'),
+    (0x00ce, 0x00022222, 'RBBM_CLOCK_CNTL4_TP2'),
+    (0x00cf, 0x00022222, 'RBBM_CLOCK_CNTL4_TP3'),
+    (0x00e0, 0x77777777, 'RBBM_CLOCK_HYST_TP0'),
+    (0x00e1, 0x77777777, 'RBBM_CLOCK_HYST_TP1'),
+    (0x00e2, 0x77777777, 'RBBM_CLOCK_HYST_TP2'),
+    (0x00e3, 0x77777777, 'RBBM_CLOCK_HYST_TP3'),
+    (0x00e4, 0x77777777, 'RBBM_CLOCK_HYST2_TP0'),
+    (0x00e5, 0x77777777, 'RBBM_CLOCK_HYST2_TP1'),
+    (0x00e6, 0x77777777, 'RBBM_CLOCK_HYST2_TP2'),
+    (0x00e7, 0x77777777, 'RBBM_CLOCK_HYST2_TP3'),
+    (0x00e8, 0x77777777, 'RBBM_CLOCK_HYST3_TP0'),
+    (0x00e9, 0x77777777, 'RBBM_CLOCK_HYST3_TP1'),
+    (0x00ea, 0x77777777, 'RBBM_CLOCK_HYST3_TP2'),
+    (0x00eb, 0x77777777, 'RBBM_CLOCK_HYST3_TP3'),
+    (0x00ec, 0x00077777, 'RBBM_CLOCK_HYST4_TP0'),
+    (0x00ed, 0x00077777, 'RBBM_CLOCK_HYST4_TP1'),
+    (0x00ee, 0x00077777, 'RBBM_CLOCK_HYST4_TP2'),
+    (0x00ef, 0x00077777, 'RBBM_CLOCK_HYST4_TP3'),
+    (0x00d0, 0x11111111, 'RBBM_CLOCK_DELAY_TP0'),
+    (0x00d1, 0x11111111, 'RBBM_CLOCK_DELAY_TP1'),
+    (0x00d2, 0x11111111, 'RBBM_CLOCK_DELAY_TP2'),
+    (0x00d3, 0x11111111, 'RBBM_CLOCK_DELAY_TP3'),
+    (0x00d4, 0x11111111, 'RBBM_CLOCK_DELAY2_TP0'),
+    (0x00d5, 0x11111111, 'RBBM_CLOCK_DELAY2_TP1'),
+    (0x00d6, 0x11111111, 'RBBM_CLOCK_DELAY2_TP2'),
+    (0x00d7, 0x11111111, 'RBBM_CLOCK_DELAY2_TP3'),
+    (0x00d8, 0x11111111, 'RBBM_CLOCK_DELAY3_TP0'),
+    (0x00d9, 0x11111111, 'RBBM_CLOCK_DELAY3_TP1'),
+    (0x00da, 0x11111111, 'RBBM_CLOCK_DELAY3_TP2'),
+    (0x00db, 0x11111111, 'RBBM_CLOCK_DELAY3_TP3'),
+    (0x00dc, 0x00011111, 'RBBM_CLOCK_DELAY4_TP0'),
+    (0x00dd, 0x00011111, 'RBBM_CLOCK_DELAY4_TP1'),
+    (0x00de, 0x00011111, 'RBBM_CLOCK_DELAY4_TP2'),
+    (0x00df, 0x00011111, 'RBBM_CLOCK_DELAY4_TP3'),
+    (0x010b, 0x22222222, 'RBBM_CLOCK_CNTL_UCHE'),
+    (0x010c, 0x22222222, 'RBBM_CLOCK_CNTL2_UCHE'),
+    (0x010d, 0x22222222, 'RBBM_CLOCK_CNTL3_UCHE'),
+    (0x010e, 0x00222222, 'RBBM_CLOCK_CNTL4_UCHE'),
+    (0x0110, 0x00000004, 'RBBM_CLOCK_HYST_UCHE'),
+    (0x010f, 0x00000002, 'RBBM_CLOCK_DELAY_UCHE'),
+    (0x00f0, 0x22222222, 'RBBM_CLOCK_CNTL_RB0'),
+    (0x00f1, 0x22222222, 'RBBM_CLOCK_CNTL_RB1'),
+    (0x00f2, 0x22222222, 'RBBM_CLOCK_CNTL_RB2'),
+    (0x00f3, 0x22222222, 'RBBM_CLOCK_CNTL_RB3'),
+    (0x00f4, 0x00002222, 'RBBM_CLOCK_CNTL2_RB0'),
+    (0x00f5, 0x00002222, 'RBBM_CLOCK_CNTL2_RB1'),
+    (0x00f6, 0x00002222, 'RBBM_CLOCK_CNTL2_RB2'),
+    (0x00f7, 0x00002222, 'RBBM_CLOCK_CNTL2_RB3'),
+    (0x00f8, 0x00002220, 'RBBM_CLOCK_CNTL_CCU0'),
+    (0x00f9, 0x00002220, 'RBBM_CLOCK_CNTL_CCU1'),
+    (0x00fa, 0x00002220, 'RBBM_CLOCK_CNTL_CCU2'),
+    (0x00fb, 0x00002220, 'RBBM_CLOCK_CNTL_CCU3'),
+    (0x0100, 0x00040f00, 'RBBM_CLOCK_HYST_RB_CCU0'),
+    (0x0101, 0x00040f00, 'RBBM_CLOCK_HYST_RB_CCU1'),
+    (0x0102, 0x00040f00, 'RBBM_CLOCK_HYST_RB_CCU2'),
+    (0x0103, 0x00040f00, 'RBBM_CLOCK_HYST_RB_CCU3'),
+    (0x0104, 0x05022022, 'RBBM_CLOCK_CNTL_RAC'),
+    (0x0105, 0x00005555, 'RBBM_CLOCK_CNTL2_RAC'),
+    (0x0106, 0x00000011, 'RBBM_CLOCK_DELAY_RAC'),
+    (0x0107, 0x00445044, 'RBBM_CLOCK_HYST_RAC'),
+    (0x0108, 0x04222222, 'RBBM_CLOCK_CNTL_TSE_RAS_RBBM'),
+    (0x0114, 0x00222222, 'RBBM_CLOCK_MODE_GPC'),
+    (0x0111, 0x00002222, 'RBBM_CLOCK_MODE_VFD'),
+    (0x010a, 0x00000000, 'RBBM_CLOCK_HYST_TSE_RAS_RBBM'),
+    (0x0116, 0x04104004, 'RBBM_CLOCK_HYST_GPC'),
+    (0x0113, 0x00000000, 'RBBM_CLOCK_HYST_VFD'),
+    (0x011c, 0x00000000, 'RBBM_CLOCK_DELAY_HLSQ'),
+    (0x0109, 0x00004000, 'RBBM_CLOCK_DELAY_TSE_RAS_RBBM'),
+    (0x0115, 0x00000200, 'RBBM_CLOCK_DELAY_GPC'),
+    (0x0112, 0x00002222, 'RBBM_CLOCK_DELAY_VFD'),
+    (0x0117, 0x00000002, 'RBBM_CLOCK_DELAY_HLSQ_2'),
+    (0x011b, 0x00002222, 'RBBM_CLOCK_MODE_HLSQ'),
+    (0x0118, 0x00000222, 'RBBM_CLOCK_CNTL_GMU_GX'),
+    (0x0119, 0x00000111, 'RBBM_CLOCK_DELAY_GMU_GX'),
+    (0x011a, 0x00000555, 'RBBM_CLOCK_HYST_GMU_GX'),
+]
+
+
+def check_hwcg(module, header, service, test, problems):
+    """a6xx_set_hwcg(): the a630's 105 registers, between a SP-clock drop and raise, RBBM_CLOCK_CNTL last."""
+    hwcg = body(module, "NativeAdrenoCpInit::hwcg")
+    if hwcg is None:
+        problems.append(MODULE + ": no NativeAdrenoCpInit::hwcg body")
+        return
+    if "IOReturn hwcg(const NativeAdrenoRingIo *,const NativeAdrenoCpInitGmu *);" not in header:
+        problems.append(HEADER + ": hwcg is not declared with both windows")
+    if "struct NativeAdrenoCpInitGmu {" not in header:
+        problems.append(HEADER + ": the GMU window adapter is not declared")
+
+    for name, value in (
+        ("RbRbbmClockCntl = 0xae,", "the clock-control register"),
+        ("GpuGmuGxSptpracClockControlBytes = 0x80 * 4u,", "the SP-clock register's byte offset"),
+        ("ClockCntlOnA630 = 0x8aa8aa02,", "the a630's clock-control word"),
+        ("SptpracClockMask = 1u,", "the SP-clock bit"),
+        ("HwcgRows = 105,", "the a630 table's length"),
+    ):
+        if name not in module:
+            problems.append(MODULE + ": the enum does not define " + name.split(" =")[0] + " (" + value + ")")
+
+    match = re.search(r"hwcg_a630\[HwcgRows\]\s*=\s*\{(.*?)\n\};", module, re.S)
+    if not match:
+        problems.append(MODULE + ": the hwcg_a630 table is missing")
+    else:
+        found = re.findall(r"\{0x([0-9a-f]{4}),0x([0-9a-f]{8})u\}", match.group(1))
+        if len(found) != len(HWCG_A630):
+            problems.append(MODULE + ": the table has %d rows, an a630's has %d"
+                            % (len(found), len(HWCG_A630)))
+        else:
+            for index, ((got_off, got_val), (want_off, want_val, name)) in enumerate(
+                    zip(found, HWCG_A630)):
+                if int(got_off, 16) != want_off or int(got_val, 16) != want_val:
+                    problems.append(
+                        MODULE + ": row %d is 0x%s,0x%s, a630_hwcg has 0x%04x,0x%08x (%s)"
+                        % (index, got_off, got_val, want_off, want_val, name))
+                    break
+
+    order = [
+        ("io->read32(io->cookie,RbRbbmClockCntl,&cntl)", "the clock-control read"),
+        ("if(cntl==ClockCntlOnA630)return kIOReturnSuccess;", "the already-on early return"),
+        ("sptprac&~SptpracClockMask", "the SP-clock drop"),
+        ("for(uint32_t row=0;row<HwcgRows;++row)", "the table walk"),
+        ("sptprac|SptpracClockMask", "the SP-clock raise"),
+        ("io->write32(io->cookie,RbRbbmClockCntl,ClockCntlOnA630)", "the final clock-control write"),
+    ]
+    positions = []
+    for needle, why in order:
+        at = hwcg.find(needle)
+        if at < 0:
+            problems.append(MODULE + ": hwcg has no " + why + " (" + needle + ")")
+        positions.append(at)
+    if all(at >= 0 for at in positions) and positions != sorted(positions):
+        problems.append(MODULE + ": hwcg runs its steps out of order "
+                        "(read, early return, drop, walk, raise, final write)")
+    if "row<105" in hwcg:
+        problems.append(MODULE + ": hwcg walks the table by a literal instead of HwcgRows")
+    if "!gmu->write32" not in hwcg:
+        problems.append(MODULE + ": hwcg does not refuse a missing GMU window")
+
+    if service.count("cp.hwcg(") != 1:
+        problems.append(SERVICE + ": the clock-gating step runs %d times, not once"
+                        % service.count("cp.hwcg("))
+    else:
+        at = service.find("cp.hwcg(")
+        protect_at = service.find("cp.protect(")
+        run_at = service.find("cp.run(")
+        if not (0 <= at < protect_at < run_at):
+            problems.append(SERVICE + ": hwcg does not run between the preamble and the CP ranges")
+        window = service[max(0, at - 1800):at]
+        if "ShengGmuCore" not in window:
+            problems.append(SERVICE + ": the SP-clock window is not the GMU core window")
+
+    for needle, why in (
+        ("NativeAdrenoCpInitGmu gmu_io{&gmu,gmu_read32,gmu_write32};", "the GMU peer"),
+        ("CHECK(init.hwcg(&io,&gmu_io)==kIOReturnSuccess)", "the success path"),
+        ("CHECK(peer.writes.size()==106)", "the 105 rows plus the clock-control write"),
+        ("CHECK(gmu.writes.size()==2)", "the drop and the raise"),
+        ("CHECK(peer.writes[105]==0xae && peer.regs[0xae]==0x8aa8aa02u)", "the final word"),
+        ("peer.regs[0xae]=0x8aa8aa02u;", "the already-on case"),
+        ("CHECK(init.hwcg(&io,nullptr)==kIOReturnBadArgument)", "the missing-window refusal"),
+    ):
+        if needle not in test:
+            problems.append(TEST + ": the " + why + " is not pinned")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", default=str(ROOT))
@@ -475,6 +670,7 @@ def main():
     check_preamble(module, header, service, test, problems)
     check_protect(module, header, service, test, problems)
     check_ubwc(module, header, service, test, problems)
+    check_hwcg(module, header, service, test, problems)
 
     if problems:
         for problem in problems:
@@ -494,7 +690,10 @@ def main():
           "word and thirty-two a630 entries a6xx_set_cp_protect writes (a6xx_gpu.c:900-945), "
           "while the a7xx sequence leaves both registers alone, and takes an a630's UBWC parameters "
           "rather than the a650 family's (hbb_lo = 2, so RB, TPL1 and SP receive 0x4 and UCHE receives "
-          "0x400000; a6xx_gpu.c:947-1021)")
+          "0x400000; a6xx_gpu.c:947-1021), and gates the blocks' clocks the way an a630 does "
+          "-- the chip's 105 registers written between a SP-clock drop and raise on "
+          "the GMU core window, with RBBM_CLOCK_CNTL = 0x8aa8aa02 last and nothing "
+          "written when the gates are already on (a6xx_gpu.c:698-735)")
     return 0
 
 

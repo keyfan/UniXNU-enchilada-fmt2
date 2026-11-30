@@ -719,6 +719,25 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                      * the chip actually has and turns a violation into a fault, so a
                                                      * malformed packet is reported where it happened instead of
                                                      * corrupting an unrelated block. */
+                                                    /* a6xx_set_hwcg() runs in hw_init() at :1250, between the
+                                                     * address-mode writes and the VBIF/GBIF choice -- before the CP
+                                                     * ranges and the UBWC parameters, because it is about the blocks'
+                                                     * clocks rather than about the command stream. Its SP-clock
+                                                     * register (GPU_GMU_GX_SPTPRAC_CLOCK_CONTROL, GMU dword 0x80) is
+                                                     * in the GMU core window, not the GPU one, so this step needs a
+                                                     * second window; the cold start already bound it, and a missing
+                                                     * binding is refused rather than skipped, because skipping the
+                                                     * drop programs 105 registers with the SP clock still running. */
+                                                    NativeAdrenoCpInitGmu cp_gmu{};
+                                                    cp_gmu.cookie=gmu_io_bound_?static_cast<void *>(&gmu_io_):nullptr;
+                                                    cp_gmu.read32=[](void *c,size_t at,uint32_t *v){
+                                                        const ShengGmuIo *io=static_cast<const ShengGmuIo *>(c);
+                                                        return io&&io->read32?io->read32(io->cookie,ShengGmuCore,at,v):1;};
+                                                    cp_gmu.write32=[](void *c,size_t at,uint32_t v){
+                                                        const ShengGmuIo *io=static_cast<const ShengGmuIo *>(c);
+                                                        return io&&io->write32?io->write32(io->cookie,ShengGmuCore,at,v):1;};
+                                                    if(!ring_status)
+                                                        ring_status=cp.hwcg(&cp_io,&cp_gmu);
                                                     if(!ring_status)
                                                         ring_status=cp.protect(&cp_io);
                                                     /* a6xx_set_ubwc_config() (a6xx_gpu.c:1333) is the

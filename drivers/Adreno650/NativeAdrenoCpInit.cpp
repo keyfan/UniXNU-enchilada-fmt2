@@ -71,6 +71,14 @@ enum : uint32_t {
     UbwcHbbLoA630 = 2u,
     UbwcHbbLoShift = 1u,
     UbwcUcheHbbLoShift = 21u,
+    /* a6xx_set_hwcg() (a6xx_gpu.c:698-735): the clock-gating table. RBBM_CLOCK_CNTL names the enabled state
+     * and is written last; the SP clock register lives in the GMU core window, so its offset is a byte offset
+     * into that window (dword 0x80) rather than a GPU register index. */
+    RbRbbmClockCntl = 0xae,
+    GpuGmuGxSptpracClockControlBytes = 0x80 * 4u,
+    ClockCntlOnA630 = 0x8aa8aa02,
+    SptpracClockMask = 1u,
+    HwcgRows = 105,
     CpThreadControlOpcode = 0x17,
     CpMeInitOpcode = 0x48,
     CpConcurrentBinDisable = 1u << 27,
@@ -240,6 +248,143 @@ IOReturn NativeAdrenoCpInit::ubwc(const NativeAdrenoRingIo *io)
     if(io->write32(io->cookie,Tpl1NcModeCntl,nc_mode))return poison();
     if(io->write32(io->cookie,SpNcModeCntl,nc_mode))return poison();
     if(io->write32(io->cookie,UcheModeCntl,UbwcHbbLoA630<<UbwcUcheHbbLoShift))return poison();
+    return kIOReturnSuccess;
+}
+/* a630_hwcg[] (a6xx_catalog.c): 105 registers, and NOT the generic a6xx_hwcg[] -- that table carries four
+ * GPU_GMU_AO_GMU_CGC_* writes an a630 does not have and a different RBBM_CLOCK_CNTL_RAC. Offsets are the
+ * chip's; the values are the ones the catalog pins for this core. */
+static const struct {uint32_t offset,value;} hwcg_a630[HwcgRows]= {
+    {0x00b0,0x22222222u}, /* RBBM_CLOCK_CNTL_SP0 */
+    {0x00b1,0x22222222u}, /* RBBM_CLOCK_CNTL_SP1 */
+    {0x00b2,0x22222222u}, /* RBBM_CLOCK_CNTL_SP2 */
+    {0x00b3,0x22222222u}, /* RBBM_CLOCK_CNTL_SP3 */
+    {0x00b4,0x02022220u}, /* RBBM_CLOCK_CNTL2_SP0 */
+    {0x00b5,0x02022220u}, /* RBBM_CLOCK_CNTL2_SP1 */
+    {0x00b6,0x02022220u}, /* RBBM_CLOCK_CNTL2_SP2 */
+    {0x00b7,0x02022220u}, /* RBBM_CLOCK_CNTL2_SP3 */
+    {0x00b8,0x00000080u}, /* RBBM_CLOCK_DELAY_SP0 */
+    {0x00b9,0x00000080u}, /* RBBM_CLOCK_DELAY_SP1 */
+    {0x00ba,0x00000080u}, /* RBBM_CLOCK_DELAY_SP2 */
+    {0x00bb,0x00000080u}, /* RBBM_CLOCK_DELAY_SP3 */
+    {0x00bc,0x0000f3cfu}, /* RBBM_CLOCK_HYST_SP0 */
+    {0x00bd,0x0000f3cfu}, /* RBBM_CLOCK_HYST_SP1 */
+    {0x00be,0x0000f3cfu}, /* RBBM_CLOCK_HYST_SP2 */
+    {0x00bf,0x0000f3cfu}, /* RBBM_CLOCK_HYST_SP3 */
+    {0x00c0,0x02222222u}, /* RBBM_CLOCK_CNTL_TP0 */
+    {0x00c1,0x02222222u}, /* RBBM_CLOCK_CNTL_TP1 */
+    {0x00c2,0x02222222u}, /* RBBM_CLOCK_CNTL_TP2 */
+    {0x00c3,0x02222222u}, /* RBBM_CLOCK_CNTL_TP3 */
+    {0x00c4,0x22222222u}, /* RBBM_CLOCK_CNTL2_TP0 */
+    {0x00c5,0x22222222u}, /* RBBM_CLOCK_CNTL2_TP1 */
+    {0x00c6,0x22222222u}, /* RBBM_CLOCK_CNTL2_TP2 */
+    {0x00c7,0x22222222u}, /* RBBM_CLOCK_CNTL2_TP3 */
+    {0x00c8,0x22222222u}, /* RBBM_CLOCK_CNTL3_TP0 */
+    {0x00c9,0x22222222u}, /* RBBM_CLOCK_CNTL3_TP1 */
+    {0x00ca,0x22222222u}, /* RBBM_CLOCK_CNTL3_TP2 */
+    {0x00cb,0x22222222u}, /* RBBM_CLOCK_CNTL3_TP3 */
+    {0x00cc,0x00022222u}, /* RBBM_CLOCK_CNTL4_TP0 */
+    {0x00cd,0x00022222u}, /* RBBM_CLOCK_CNTL4_TP1 */
+    {0x00ce,0x00022222u}, /* RBBM_CLOCK_CNTL4_TP2 */
+    {0x00cf,0x00022222u}, /* RBBM_CLOCK_CNTL4_TP3 */
+    {0x00e0,0x77777777u}, /* RBBM_CLOCK_HYST_TP0 */
+    {0x00e1,0x77777777u}, /* RBBM_CLOCK_HYST_TP1 */
+    {0x00e2,0x77777777u}, /* RBBM_CLOCK_HYST_TP2 */
+    {0x00e3,0x77777777u}, /* RBBM_CLOCK_HYST_TP3 */
+    {0x00e4,0x77777777u}, /* RBBM_CLOCK_HYST2_TP0 */
+    {0x00e5,0x77777777u}, /* RBBM_CLOCK_HYST2_TP1 */
+    {0x00e6,0x77777777u}, /* RBBM_CLOCK_HYST2_TP2 */
+    {0x00e7,0x77777777u}, /* RBBM_CLOCK_HYST2_TP3 */
+    {0x00e8,0x77777777u}, /* RBBM_CLOCK_HYST3_TP0 */
+    {0x00e9,0x77777777u}, /* RBBM_CLOCK_HYST3_TP1 */
+    {0x00ea,0x77777777u}, /* RBBM_CLOCK_HYST3_TP2 */
+    {0x00eb,0x77777777u}, /* RBBM_CLOCK_HYST3_TP3 */
+    {0x00ec,0x00077777u}, /* RBBM_CLOCK_HYST4_TP0 */
+    {0x00ed,0x00077777u}, /* RBBM_CLOCK_HYST4_TP1 */
+    {0x00ee,0x00077777u}, /* RBBM_CLOCK_HYST4_TP2 */
+    {0x00ef,0x00077777u}, /* RBBM_CLOCK_HYST4_TP3 */
+    {0x00d0,0x11111111u}, /* RBBM_CLOCK_DELAY_TP0 */
+    {0x00d1,0x11111111u}, /* RBBM_CLOCK_DELAY_TP1 */
+    {0x00d2,0x11111111u}, /* RBBM_CLOCK_DELAY_TP2 */
+    {0x00d3,0x11111111u}, /* RBBM_CLOCK_DELAY_TP3 */
+    {0x00d4,0x11111111u}, /* RBBM_CLOCK_DELAY2_TP0 */
+    {0x00d5,0x11111111u}, /* RBBM_CLOCK_DELAY2_TP1 */
+    {0x00d6,0x11111111u}, /* RBBM_CLOCK_DELAY2_TP2 */
+    {0x00d7,0x11111111u}, /* RBBM_CLOCK_DELAY2_TP3 */
+    {0x00d8,0x11111111u}, /* RBBM_CLOCK_DELAY3_TP0 */
+    {0x00d9,0x11111111u}, /* RBBM_CLOCK_DELAY3_TP1 */
+    {0x00da,0x11111111u}, /* RBBM_CLOCK_DELAY3_TP2 */
+    {0x00db,0x11111111u}, /* RBBM_CLOCK_DELAY3_TP3 */
+    {0x00dc,0x00011111u}, /* RBBM_CLOCK_DELAY4_TP0 */
+    {0x00dd,0x00011111u}, /* RBBM_CLOCK_DELAY4_TP1 */
+    {0x00de,0x00011111u}, /* RBBM_CLOCK_DELAY4_TP2 */
+    {0x00df,0x00011111u}, /* RBBM_CLOCK_DELAY4_TP3 */
+    {0x010b,0x22222222u}, /* RBBM_CLOCK_CNTL_UCHE */
+    {0x010c,0x22222222u}, /* RBBM_CLOCK_CNTL2_UCHE */
+    {0x010d,0x22222222u}, /* RBBM_CLOCK_CNTL3_UCHE */
+    {0x010e,0x00222222u}, /* RBBM_CLOCK_CNTL4_UCHE */
+    {0x0110,0x00000004u}, /* RBBM_CLOCK_HYST_UCHE */
+    {0x010f,0x00000002u}, /* RBBM_CLOCK_DELAY_UCHE */
+    {0x00f0,0x22222222u}, /* RBBM_CLOCK_CNTL_RB0 */
+    {0x00f1,0x22222222u}, /* RBBM_CLOCK_CNTL_RB1 */
+    {0x00f2,0x22222222u}, /* RBBM_CLOCK_CNTL_RB2 */
+    {0x00f3,0x22222222u}, /* RBBM_CLOCK_CNTL_RB3 */
+    {0x00f4,0x00002222u}, /* RBBM_CLOCK_CNTL2_RB0 */
+    {0x00f5,0x00002222u}, /* RBBM_CLOCK_CNTL2_RB1 */
+    {0x00f6,0x00002222u}, /* RBBM_CLOCK_CNTL2_RB2 */
+    {0x00f7,0x00002222u}, /* RBBM_CLOCK_CNTL2_RB3 */
+    {0x00f8,0x00002220u}, /* RBBM_CLOCK_CNTL_CCU0 */
+    {0x00f9,0x00002220u}, /* RBBM_CLOCK_CNTL_CCU1 */
+    {0x00fa,0x00002220u}, /* RBBM_CLOCK_CNTL_CCU2 */
+    {0x00fb,0x00002220u}, /* RBBM_CLOCK_CNTL_CCU3 */
+    {0x0100,0x00040f00u}, /* RBBM_CLOCK_HYST_RB_CCU0 */
+    {0x0101,0x00040f00u}, /* RBBM_CLOCK_HYST_RB_CCU1 */
+    {0x0102,0x00040f00u}, /* RBBM_CLOCK_HYST_RB_CCU2 */
+    {0x0103,0x00040f00u}, /* RBBM_CLOCK_HYST_RB_CCU3 */
+    {0x0104,0x05022022u}, /* RBBM_CLOCK_CNTL_RAC */
+    {0x0105,0x00005555u}, /* RBBM_CLOCK_CNTL2_RAC */
+    {0x0106,0x00000011u}, /* RBBM_CLOCK_DELAY_RAC */
+    {0x0107,0x00445044u}, /* RBBM_CLOCK_HYST_RAC */
+    {0x0108,0x04222222u}, /* RBBM_CLOCK_CNTL_TSE_RAS_RBBM */
+    {0x0114,0x00222222u}, /* RBBM_CLOCK_MODE_GPC */
+    {0x0111,0x00002222u}, /* RBBM_CLOCK_MODE_VFD */
+    {0x010a,0x00000000u}, /* RBBM_CLOCK_HYST_TSE_RAS_RBBM */
+    {0x0116,0x04104004u}, /* RBBM_CLOCK_HYST_GPC */
+    {0x0113,0x00000000u}, /* RBBM_CLOCK_HYST_VFD */
+    {0x011c,0x00000000u}, /* RBBM_CLOCK_DELAY_HLSQ */
+    {0x0109,0x00004000u}, /* RBBM_CLOCK_DELAY_TSE_RAS_RBBM */
+    {0x0115,0x00000200u}, /* RBBM_CLOCK_DELAY_GPC */
+    {0x0112,0x00002222u}, /* RBBM_CLOCK_DELAY_VFD */
+    {0x0117,0x00000002u}, /* RBBM_CLOCK_DELAY_HLSQ_2 */
+    {0x011b,0x00002222u}, /* RBBM_CLOCK_MODE_HLSQ */
+    {0x0118,0x00000222u}, /* RBBM_CLOCK_CNTL_GMU_GX */
+    {0x0119,0x00000111u}, /* RBBM_CLOCK_DELAY_GMU_GX */
+    {0x011a,0x00000555u}, /* RBBM_CLOCK_HYST_GMU_GX */
+};
+IOReturn NativeAdrenoCpInit::hwcg(const NativeAdrenoRingIo *io,const NativeAdrenoCpInitGmu *gmu)
+{
+    /* a6xx_set_hwcg(gpu, true) (a6xx_gpu.c:698-735), called from hw_init() at :1250 -- right after the twelve
+     * address-mode writes and before the VBIF/GBIF QoS choice. Three things in it are easy to get wrong:
+     *
+     *   - the table is the family's, and an a630's is the 105 rows above;
+     *   - the SP clock is dropped before the table and raised after it, through a GMU-window register rather
+     *     than a GPU one, so the sequence needs both windows;
+     *   - RBBM_CLOCK_CNTL is written last: it is the register that says the gates are on.
+     *
+     * The read-and-compare at the top is Linux's, and it is not an optimisation -- a second call after a warm
+     * reset finds the gates already enabled and must leave the 105 registers alone. Only the enable direction
+     * exists here, because that is the only direction hw_init() takes; the disable path belongs to recovery,
+     * which this port does not have yet. */
+    if(!io || !io->read32 || !io->write32 || !gmu || !gmu->read32 || !gmu->write32)return kIOReturnBadArgument;
+    uint32_t cntl=0,sptprac=0;
+    if(io->read32(io->cookie,RbRbbmClockCntl,&cntl))return poison();
+    if(cntl==ClockCntlOnA630)return kIOReturnSuccess;
+    if(gmu->read32(gmu->cookie,GpuGmuGxSptpracClockControlBytes,&sptprac))return poison();
+    if(gmu->write32(gmu->cookie,GpuGmuGxSptpracClockControlBytes,sptprac&~SptpracClockMask))return poison();
+    for(uint32_t row=0;row<HwcgRows;++row)
+        if(io->write32(io->cookie,hwcg_a630[row].offset,hwcg_a630[row].value))return poison();
+    if(gmu->read32(gmu->cookie,GpuGmuGxSptpracClockControlBytes,&sptprac))return poison();
+    if(gmu->write32(gmu->cookie,GpuGmuGxSptpracClockControlBytes,sptprac|SptpracClockMask))return poison();
+    if(io->write32(io->cookie,RbRbbmClockCntl,ClockCntlOnA630))return poison();
     return kIOReturnSuccess;
 }
 IOReturn NativeAdrenoCpInit::run(const NativeAdrenoRingIo *io,NativeAdrenoRing *ring,

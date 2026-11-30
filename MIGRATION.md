@@ -4033,6 +4033,54 @@ decoded the length from bits 18..31 without masking the NORDWR bit first, so the
 part of the length and the rule rejected a table that was right. `((expected[-1] & 0x7fffffff) >> 18) & 0x3fff`
 is the fix, and the mutation that mistypes a range still lands.
 
+## The blocks' clocks are gated by a table, and the table is the family's
+
+`hw_init()` calls `a6xx_set_hwcg(gpu, true)` at `a6xx_gpu.c:1250`, between the twelve `*_ADDR_MODE_CNTL` writes
+and the VBIF/GBIF QoS choice -- so before the CP ranges and before the UBWC parameters. Its shape is small and
+its content is not: the a630's half of it is 105 register writes.
+
+The shape, quoted from `a6xx_set_hwcg()` (`:698-735`):
+
+```c
+if ((!state && !val) || (state && (val == clock_cntl_on)))
+    return;
+...
+gmu_rmw(gmu, REG_A6XX_GPU_GMU_GX_SPTPRAC_CLOCK_CONTROL, 1, 0);   /* Disable SP clock */
+for (i = 0; i < info->hwcg_count; i++)
+    gpu_write(gpu, info->hwcg[i].offset, state ? info->hwcg[i].value : 0);
+gmu_rmw(gmu, REG_A6XX_GPU_GMU_GX_SPTPRAC_CLOCK_CONTROL, 0, 1);
+gpu_write(gpu, REG_A6XX_RBBM_CLOCK_CNTL, state ? clock_cntl_on : 0);
+```
+
+Four things about it are worth writing down, because three of them are silent when wrong.
+
+**The early return is not an optimisation.** The first read is of `RBBM_CLOCK_CNTL`, and a call that finds it
+already equal to the family's word writes nothing at all -- not the table, not the SP-clock drop. This port has
+no recovery path yet, so the only direction it takes is enable; but a warm reset that leaves the gates on must
+not be reprogrammed, because the table's values are not idempotent in the presence of a running block.
+
+**The SP clock is a GMU register.** `GPU_GMU_GX_SPTPRAC_CLOCK_CONTROL` is `0x00000080` in the GMU's own
+register file (`a6xx_gmu.xml.h`), not in the GPU's -- so the sequence needs two windows, and the driver's
+`NativeAdrenoCpInitGmu` adapter exists for exactly that. `hwcg()` refuses a missing GMU window rather than
+skipping the drop: skipping it programs 105 registers with the SP clock still running.
+
+**The word is the family's.** `clock_cntl_on` is `0x8aa8aa02` for an a630, `0xaaa8aa82` for an a610, and
+`0x8aa8aa82` for everything else. The port writes the a630's.
+
+**The table is the family's, and it is not the generic one.** `a630_hwcg[]` in `a6xx_catalog.c` carries 105
+entries where the generic `a6xx_hwcg[]` carries more, and the two disagree in a value that looks like a typo and
+is not: `RBBM_CLOCK_CNTL_RAC` is `0x05022022` for an a630 and `0x25222022` generically. The generic table also
+carries four `GPU_GMU_AO_GMU_CGC_*` writes that an a630 must not receive. Copying the generic table -- the
+obvious thing to do, since it is the one in `a6xx_gpu.c` above the per-family ones -- would gate four registers
+the a630 does not have.
+
+The host case pins 106 writes (105 rows plus the clock-control word), the two GMU accesses in order with the SP
+bit observed clear and then set, the already-on path (no writes in either peer), and five refusals. The checker
+compares all 105 rows by offset and value against the extracted table, requires the read, the early return, the
+drop, the walk, the raise and the final write in that order, and requires the walk's bound to be `HwcgRows`
+rather than a literal that can drift from it. Fifty-eight mutations under `work/tmp/cp_sqe_enable_negatives.py`
+fail it.
+
 ## A texture is decoded from a bank, and the bank is a guess unless it is written
 
 `a6xx_set_ubwc_config(gpu)` (`a6xx_gpu.c:947-1021`) is the last thing `hw_init()` does with the

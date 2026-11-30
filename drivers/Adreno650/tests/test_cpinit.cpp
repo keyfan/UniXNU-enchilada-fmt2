@@ -26,12 +26,29 @@ static int publish(void *c,const volatile uint32_t *w,size_t bytes)
 {CHECK(c==&peer && w && bytes==32768);++peer.publish;return peer.publish==peer.fail_publish;}
 static int acquire(void *c,volatile uint32_t *w,size_t bytes)
 {CHECK(c==&peer && w && bytes==4096);++peer.acquire;return 0;}
+/* The GMU core window, addressed by BYTE offset: GPU_GMU_GX_SPTPRAC_CLOCK_CONTROL is dword 0x80, and the
+ * adapter NativeAdrenoCpInitGmu takes a byte offset because the GMU window is not the GPU window. */
+struct GmuPeer {
+    uint32_t regs[0x1000]{};
+    std::vector<size_t> writes;
+    unsigned fail_write=0;
+};
+static GmuPeer gmu;
+static int gmu_write32(void *c,size_t at,uint32_t v)
+{
+    CHECK(c==&gmu && at<sizeof(gmu.regs));
+    if(gmu.writes.size()+1==gmu.fail_write)return 1;
+    gmu.regs[at/4]=v;gmu.writes.push_back(at);return 0;
+}
+static int gmu_read32(void *c,size_t at,uint32_t *v)
+{CHECK(c==&gmu && v && at<sizeof(gmu.regs));*v=gmu.regs[at/4];return 0;}
 static NativeAdrenoRingIo io{&peer,write32,read32,barrier,nullptr,nullptr};
 static NativeAdrenoRingCache cache{&peer,publish,acquire};
 static NativeAdrenoRingClock clock_{&peer,nullptr,nullptr};
 static void reset(void)
 {
     peer=Peer{};
+    gmu=GmuPeer{};
     std::memset(ringmem,0xee,sizeof(ringmem));std::memset(fencemem,0,sizeof(fencemem));
 }
 int main()
@@ -242,10 +259,155 @@ int main()
         peer.fail_write=peer.writes.size()+2;
         CHECK(init.ubwc(&io)==kIOReturnIOError && init.poisoned() && peer.writes.size()==1);
     }
+    /* a6xx_set_hwcg(gpu, true) (a6xx_gpu.c:698-735) for an a630: 105 registers, the SP clock dropped and raised
+     * around them through the GMU core window, and RBBM_CLOCK_CNTL = 0x8aa8aa02 last. The table is the a630's,
+     * not the generic a6xx_hwcg[]: the generic one carries four GPU_GMU_AO_GMU_CGC_* writes this core does not
+     * have and a different RBBM_CLOCK_CNTL_RAC. */
+    {
+        reset();NativeAdrenoCpInit init;
+        NativeAdrenoCpInitGmu gmu_io{&gmu,gmu_read32,gmu_write32};
+        CHECK(init.hwcg(&io,&gmu_io)==kIOReturnSuccess);
+        CHECK(peer.writes.size()==106);          /* 105 table rows + RBBM_CLOCK_CNTL */
+        CHECK(gmu.writes.size()==2);             /* drop, then raise */
+        CHECK(gmu.writes[0]==0x200 && (gmu.regs[0x80]&1u)==0);
+        CHECK(gmu.writes[1]==0x200 && (gmu.regs[0x80]&1u)==1);
+        static const struct {uint32_t offset,value;} table[105]= {
+            {0x00b0,0x22222222u},
+            {0x00b1,0x22222222u},
+            {0x00b2,0x22222222u},
+            {0x00b3,0x22222222u},
+            {0x00b4,0x02022220u},
+            {0x00b5,0x02022220u},
+            {0x00b6,0x02022220u},
+            {0x00b7,0x02022220u},
+            {0x00b8,0x00000080u},
+            {0x00b9,0x00000080u},
+            {0x00ba,0x00000080u},
+            {0x00bb,0x00000080u},
+            {0x00bc,0x0000f3cfu},
+            {0x00bd,0x0000f3cfu},
+            {0x00be,0x0000f3cfu},
+            {0x00bf,0x0000f3cfu},
+            {0x00c0,0x02222222u},
+            {0x00c1,0x02222222u},
+            {0x00c2,0x02222222u},
+            {0x00c3,0x02222222u},
+            {0x00c4,0x22222222u},
+            {0x00c5,0x22222222u},
+            {0x00c6,0x22222222u},
+            {0x00c7,0x22222222u},
+            {0x00c8,0x22222222u},
+            {0x00c9,0x22222222u},
+            {0x00ca,0x22222222u},
+            {0x00cb,0x22222222u},
+            {0x00cc,0x00022222u},
+            {0x00cd,0x00022222u},
+            {0x00ce,0x00022222u},
+            {0x00cf,0x00022222u},
+            {0x00e0,0x77777777u},
+            {0x00e1,0x77777777u},
+            {0x00e2,0x77777777u},
+            {0x00e3,0x77777777u},
+            {0x00e4,0x77777777u},
+            {0x00e5,0x77777777u},
+            {0x00e6,0x77777777u},
+            {0x00e7,0x77777777u},
+            {0x00e8,0x77777777u},
+            {0x00e9,0x77777777u},
+            {0x00ea,0x77777777u},
+            {0x00eb,0x77777777u},
+            {0x00ec,0x00077777u},
+            {0x00ed,0x00077777u},
+            {0x00ee,0x00077777u},
+            {0x00ef,0x00077777u},
+            {0x00d0,0x11111111u},
+            {0x00d1,0x11111111u},
+            {0x00d2,0x11111111u},
+            {0x00d3,0x11111111u},
+            {0x00d4,0x11111111u},
+            {0x00d5,0x11111111u},
+            {0x00d6,0x11111111u},
+            {0x00d7,0x11111111u},
+            {0x00d8,0x11111111u},
+            {0x00d9,0x11111111u},
+            {0x00da,0x11111111u},
+            {0x00db,0x11111111u},
+            {0x00dc,0x00011111u},
+            {0x00dd,0x00011111u},
+            {0x00de,0x00011111u},
+            {0x00df,0x00011111u},
+            {0x010b,0x22222222u},
+            {0x010c,0x22222222u},
+            {0x010d,0x22222222u},
+            {0x010e,0x00222222u},
+            {0x0110,0x00000004u},
+            {0x010f,0x00000002u},
+            {0x00f0,0x22222222u},
+            {0x00f1,0x22222222u},
+            {0x00f2,0x22222222u},
+            {0x00f3,0x22222222u},
+            {0x00f4,0x00002222u},
+            {0x00f5,0x00002222u},
+            {0x00f6,0x00002222u},
+            {0x00f7,0x00002222u},
+            {0x00f8,0x00002220u},
+            {0x00f9,0x00002220u},
+            {0x00fa,0x00002220u},
+            {0x00fb,0x00002220u},
+            {0x0100,0x00040f00u},
+            {0x0101,0x00040f00u},
+            {0x0102,0x00040f00u},
+            {0x0103,0x00040f00u},
+            {0x0104,0x05022022u},
+            {0x0105,0x00005555u},
+            {0x0106,0x00000011u},
+            {0x0107,0x00445044u},
+            {0x0108,0x04222222u},
+            {0x0114,0x00222222u},
+            {0x0111,0x00002222u},
+            {0x010a,0x00000000u},
+            {0x0116,0x04104004u},
+            {0x0113,0x00000000u},
+            {0x011c,0x00000000u},
+            {0x0109,0x00004000u},
+            {0x0115,0x00000200u},
+            {0x0112,0x00002222u},
+            {0x0117,0x00000002u},
+            {0x011b,0x00002222u},
+            {0x0118,0x00000222u},
+            {0x0119,0x00000111u},
+            {0x011a,0x00000555u},
+        };
+        for(uint32_t row=0;row<105;++row){
+            CHECK(peer.writes[row]==table[row].offset);
+            CHECK(peer.regs[table[row].offset]==table[row].value);
+        }
+        CHECK(peer.writes[105]==0xae && peer.regs[0xae]==0x8aa8aa02u);
+        /* A second call finds the gates already on and writes nothing at all -- Linux returns at :720. */
+        reset();
+        peer.regs[0xae]=0x8aa8aa02u;
+        CHECK(init.hwcg(&io,&gmu_io)==kIOReturnSuccess);
+        CHECK(peer.writes.empty() && gmu.writes.empty());
+        /* Refusals precede MMIO, including a missing GMU window: skipping the drop would program 105 registers
+         * with the SP clock still running. */
+        reset();
+        CHECK(init.hwcg(nullptr,&gmu_io)==kIOReturnBadArgument);
+        NativeAdrenoRingIo no_read{&peer,write32,nullptr,barrier,nullptr,nullptr};
+        CHECK(init.hwcg(&no_read,&gmu_io)==kIOReturnBadArgument);
+        CHECK(init.hwcg(&io,nullptr)==kIOReturnBadArgument);
+        NativeAdrenoCpInitGmu no_gmu{&gmu,nullptr,nullptr};
+        CHECK(init.hwcg(&io,&no_gmu)==kIOReturnBadArgument);
+        CHECK(peer.writes.empty() && gmu.writes.empty());
+        /* The GMU window failing after the drop stops the sequence before a single table write. */
+        peer.fail_write=0;gmu.fail_write=2;
+        CHECK(init.hwcg(&io,&gmu_io)==kIOReturnIOError && init.poisoned());
+        CHECK(peer.writes.empty() && gmu.writes.size()==1);
+    }
     std::printf("PASS: 1 exact CP_ME_INIT sequence with SQE base, 8 pre-MMIO refusals, 1 SQE write failure and 1 ring commit failure over a software CP register peer\n");
     std::printf("PASS: A6xx CP init sends one 8-dword CP_ME_INIT with no thread control and no power-up list\n");
     std::printf("PASS: the SECVID_TRUST_CNTL write that leaves secure mode hits 0x0f400 exactly once and refuses without MMIO\n");
     std::printf("PASS: the a630 hw_init preamble zeroes the trusted range, turns on 64-bit addressing for twelve blocks and skips the GBIF halt an a630 does not have\n");
     std::printf("PASS: a6xx_set_cp_protect's control word and all thirty-two a630 ranges land in CP_PROTECT in order, with the open-ended span in the last slot\n");
     std::printf("PASS: a6xx_set_ubwc_config leaves an a630 at hbb_lo 2, so RB, TPL1 and SP take 0x4 and UCHE takes 0x400000\n");
+    std::printf("PASS: a6xx_set_hwcg programs the a630's 105 clock-gating registers between a SP-clock drop and raise on the GMU window and leaves them alone when the gates are already on\n");
 }

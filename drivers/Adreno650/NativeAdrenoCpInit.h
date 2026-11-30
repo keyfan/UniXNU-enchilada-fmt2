@@ -32,6 +32,14 @@ enum : uint32_t {NativeAdrenoCpStartTimeoutUs = 1000000u};
  * power-up register list. Completion is the ring timestamp fence, so a hung
  * CP is reported as a timeout instead of a fabricated success. A second call
  * cannot re-initialize the same object. */
+/* The GMU core window, as the clock-gating sequence needs it: two reads and two writes at byte offsets into
+ * that window (GMU core 0x0506a000). Separate from NativeAdrenoRingIo because it is a different window of a
+ * different block, and this port runs exactly one family, whose SP-clock register lives there. */
+struct NativeAdrenoCpInitGmu {
+    void *cookie;
+    int (*read32)(void *,size_t,uint32_t *);
+    int (*write32)(void *,size_t,uint32_t);
+};
 class NativeAdrenoCpInit final {
     bool done_=false,poisoned_=false;
     IOReturn poison();
@@ -72,6 +80,12 @@ public:
      * wrong bank, which shows up as a tiled image, not as a fault. a618 is the one family that returns
      * before writing anything; an a630 is not it. */
     IOReturn ubwc(const NativeAdrenoRingIo *);
+
+    /* a6xx_set_hwcg() (a6xx_gpu.c:698-735): the a630's 105-entry clock-gating table, written between a
+     * SP-clock drop and raise on the GMU core window, with RBBM_CLOCK_CNTL = 0x8aa8aa02 last. A call that
+     * finds RBBM_CLOCK_CNTL already at that value writes nothing, as Linux does. */
+    IOReturn hwcg(const NativeAdrenoRingIo *,const NativeAdrenoCpInitGmu *);
+
     bool completed() const {return done_;}
     /* A GPU restart puts the CP back at reset, so CP_ME_INIT must be sent again: a6xx_recover() runs
      * a6xx_hw_init() and a6xx_cp_init() exactly as the first bring-up did. done_ was one-shot, which
