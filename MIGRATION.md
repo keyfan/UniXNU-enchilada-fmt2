@@ -3129,7 +3129,11 @@ With that path fixed the kernel job on `acdba64` compiled and linked the whole k
 Mach-O, after the 67 patches, the storage headers, both corecrypto archives,
 ArmDTPlatform, ArmCpu, the mockfs fixture, RamBlock, Adreno650 and the board archive.
 The only failing step was the upload that looked under `device/out` and found nothing,
-which is how the missing artifact path became visible in the first place.
+which is how the missing artifact path became visible in the first place.  The dispatch
+after that fix is the first run this repository has had where both jobs are green:
+`resolve` runs all sixteen steps (defconfig, the selected configuration, `fetch` writing
+`unixnu.lock`, the assembled tree, the porting record, the lock upload) and `kernel`
+uploads `kernel-macho` — 6,370,477 bytes compressed — beside `unixnu-lock`.
 
 ### The kernel series has to apply to the XNU it pins
 
