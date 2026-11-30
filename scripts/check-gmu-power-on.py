@@ -329,7 +329,16 @@ def check_handback(problems):
         if f'#define {name} {value}' not in text:
             problems.append(f'Sdm845Gmu.c does not define {name} as {value}')
     service = SERVICE.read_text(encoding='utf-8')
-    call = 'Sdm845GmuReleaseGpu(&gmu_device_,&released)'
+    shim = (ROOT / 'drivers' / 'Adreno650' / 'ShengGmuPower.h').read_text(encoding='utf-8')
+    call = 'ShengGmuReleaseGpu(&gmu_device_)'
+    if 'Sdm845GmuReleaseGpu(' in service:
+        problems.append('NativeAdrenoService.cpp calls the board entry point directly; its device is a '
+                        'ShengGmuDevice, so the shim is the only thing that can translate it')
+    board_calls = re.findall(r'Sdm845Gmu(?!Smmu)\w*\(\s*&gmu_device_', service)
+    if board_calls:
+        problems.append(f'NativeAdrenoService.cpp calls {len(board_calls)} board entry point(s) with the '
+                        'driver\'s own ShengGmuDevice; every one of them needs the ShengGmuBoardDevice '
+                        'translation, which only the shim performs')
     if call not in service:
         problems.append('NativeAdrenoService.cpp never hands the GPU back after the CP starts')
     elif service.count(call) != 1:
@@ -338,6 +347,17 @@ def check_handback(problems):
     elif not service.find('cp.run(') < service.find(call) < service.find('execbuf_=new NativeAdrenoSubmit;'):
         problems.append('NativeAdrenoService.cpp hands the GPU back outside the CP-start success branch; '
                         'a6xx_hw_init clears the out-of-band request only after a6xx_cp_init')
+    wrapper = body(shim, 'static inline ShengGmuStatus ShengGmuReleaseGpu(')
+    if not wrapper:
+        problems.append('ShengGmuPower.h has no ShengGmuReleaseGpu wrapper')
+    else:
+        for needle, why in (
+                ('Sdm845GmuDevice board;', 'the board device it hands the board function'),
+                ('board = ShengGmuBoardDevice(device);', 'the device translation'),
+                ('Sdm845GmuReleaseGpu(&board, &result)', 'the board call on the translated device'),
+                ('ShengGmuCopyDevice(device, &board);', 'the copy-back that keeps the GMU state')):
+            if needle not in wrapper:
+                problems.append(f'ShengGmuPower.h: ShengGmuReleaseGpu drops {why}')
     case = body(GMU_TEST.read_text(encoding='utf-8'), 'static void expect_release_gpu(')
     if not case:
         problems.append('package/test_sdm845gmu.c has no release case')

@@ -65,4 +65,22 @@ static inline ShengGmuStatus ShengGmuSetFreq(ShengGmuDevice *device, unsigned pe
     return status;
 }
 
+/* The hand-back at the end of a6xx_hw_init(): a6xx_gmu_clear_oob(GMU_OOB_GPU_SET) and, on a legacy GMU, the
+ * same for GMU_OOB_BOOT_SLUMBER (a6xx_gpu.c:1460-1465). The board owns the clear offsets and the register
+ * write; the driver owns the device record, so the same translation the other board entry points use is what
+ * keeps a poisoned GMU (or a consumed startup attempt) from being forgotten across the call. */
+static inline ShengGmuStatus ShengGmuReleaseGpu(ShengGmuDevice *device)
+{
+    Sdm845GmuDevice board;
+    Sdm845GmuResult result;
+    ShengGmuStatus status;
+
+    if (!device) return ShengGmuArgument;
+    board = ShengGmuBoardDevice(device);
+    result = SHENG_GMU_ZERO(Sdm845GmuResult);
+    status = Sdm845GmuReleaseGpu(&board, &result);
+    ShengGmuCopyDevice(device, &board);
+    return status;
+}
+
 #endif

@@ -734,9 +734,8 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                                          * Both are level requests in HOST2GMU_INTR_SET, so they stay
                                                          * set until the clear is written and the GMU would never resume
                                                          * its own power management. */
-                                                        Sdm845GmuResult released{};
-                                                        const Sdm845GmuStatus handback=Sdm845GmuReleaseGpu(&gmu_device_,&released);
-                                                        if(handback!=Sdm845GmuSuccess)
+                                                        const ShengGmuStatus handback=ShengGmuReleaseGpu(&gmu_device_);
+                                                        if(handback!=ShengGmuSuccess)
                                                             IOLog("NativeAdreno: GMU did not take the GPU back (%d)\n",
                                                                 int(handback));
                                                         execbuf_=new NativeAdrenoSubmit;

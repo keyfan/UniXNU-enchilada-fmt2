@@ -3790,4 +3790,30 @@ before the execbuf is created, and logs `NativeAdreno: GMU did not take the GPU 
 call's place between `cp.run(` and `execbuf_=new NativeAdrenoSubmit;`, and the test pins. Five more
 mutations in `work/tmp/power_negatives.py` cover a clear that uses the newer bit on a legacy GMU, a
 boot-slumber request that is never retired, a service that never hands back, a duplicate hand-back, and
-a release case that stops pinning the two-write count.
+a release case that stops pinning the two-write count; two more cover the shim boundary below, for
+twenty-nine in all.
+
+
+### The hand-back goes through the shim, not around it
+
+The first version of that call passed the driver's own record straight to the board function:
+
+    const Sdm845GmuStatus handback=Sdm845GmuReleaseGpu(&gmu_device_,&released);
+
+`gmu_device_` is a `ShengGmuDevice`, and `Sdm845GmuReleaseGpu()` takes a `Sdm845GmuDevice *`. The Linux kernel job
+refused it in about a second:
+
+    NativeAdrenoService.cpp:738:88: error: no matching function for call to 'Sdm845GmuReleaseGpu'
+      note: candidate function not viable: no known conversion from 'ShengGmuDevice *' to
+            'Sdm845GmuDevice *' for 1st argument
+
+The shim exists for exactly this crossing, and every other board entry point the driver reaches
+(`ShengGmuPowerGx`, `ShengGmuSetFreq`, `ShengGmuColdStart`, `ShengGmuLoadAndStartHfi`) already went through it. The
+hand-back now does too: `ShengGmuReleaseGpu()` in `drivers/Adreno650/ShengGmuPower.h` builds the board record with
+`ShengGmuBoardDevice`, calls `Sdm845GmuReleaseGpu(&board, &result)` and copies the state back with
+`ShengGmuCopyDevice` -- the queue records, `poisoned`, `boot_attempted` and the startup record, so a failed hand-back
+cannot pretend the GMU is fresh.
+
+`check-gmu-power-on.py` pins the wrapper (the board device, the translation, the board call and the copy-back) and
+refuses any `Sdm845Gmu*` entry point called with `&gmu_device_` in the service. That is the rule the kernel job was
+enforcing the hard way, and it now fails locally in under a second.
