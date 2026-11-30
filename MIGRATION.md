@@ -263,8 +263,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: forty-two checks in the table, `all-checks True` over
-the forty-four rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: forty-three checks in the table, `all-checks True` over
+the forty-five rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -2929,6 +2929,26 @@ The same run exposed a smaller mistake: the job's log steps looked in `device/ou
 while `unixnu` writes to the *framework* checkout's `out/<os>/<config>/logs`, so the failure
 report said "No files were found".  The steps now read
 `../UniXNU-fmt2/out/*/*/logs/*.log` and upload `UniXNU-fmt2/out/**/logs/*.log`.
+
+### The patch list has to name every layer
+
+`board.toml`'s `[kernel] patch_series` is an ordinary array, so it replaces the arch profile's
+list instead of extending it (`docs/porting/soc-support.md`).  This board carried
+`["soc:", "os:", "device:"]` — the 56 arm64 patches were simply absent, and the first real
+kernel compile said so twice without ever naming a patch: `osfmk/arm/pmap/pmap.h:476:7:
+error: duplicate member 'reserved10'` (the arch series renames one of the two fields) and
+`bsd/net/necp_client.c:71:10: fatal error: 'CodeSignature/Entitlements.h' file not found`
+(the arch series rewrites that include to `CoreEntitlements`).  The old comment explaining
+that the arch series was "deliberately absent" was measured against xnu-8796, a different
+revision; this profile pins xnu-10063.141.1, the revision the series was written for.
+
+`scripts/check-patch-series.py` reads the list and the files it names: the four layers must
+appear in build order (arch, soc, os, device), every reference must resolve to a series file,
+every entry in a series must resolve to a patch in this checkout (including `component:` and
+layer-prefixed entries, mirroring `scripts/unixnu/patches.py`), and the arch series may not
+shrink below forty patches.  The clean tree reports `arch 56, soc 0, os 3, device 10 — 69
+patch(es) in all`; eight mutations (dropped layer, layer out of order, misspelled path, missing
+patch file, twenty-patch arch series, duplicate OS layer, unknown prefix, empty list) all fail.
 
 ## The composition
 

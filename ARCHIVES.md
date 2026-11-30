@@ -281,3 +281,9 @@ The ring's own `CP_RB_CNTL` had a quieter version of the same problem. `program(
 The kernel job also taught the defconfig a rule it had been breaking since the migration: CONFIG_XNU_NATIVE_RAM_BLOCK=y cannot be satisfied here, because uild-xnu-4k-baseline.sh:222 requires the qualified original storage/AES prelink closure and this board has neither half of it. The switch is off, the guard is quoted in the defconfig, and scripts/check-kernel-closures.py mirrors seven of the script's closure guards with their own error strings, so the next unsupported promise fails locally instead of in a six-hour job.
 
 The kernel job then found the next unsupported promise: CONFIG_XNU_SOURCE_MOCKFS=y requires the real CPU and pthread components, the pthread source recipe is off by design (SWEET supplies pthread inside XNU), and the mockfs fixture is a test file rather than a boot path, so the switch is off and the closure checker now mirrors nine guards instead of seven.
+
+The patch list is part of the archive story as well: `board.toml` repeats the four
+series (arch, soc, os, device) because an ordinary array replaces the profile's own
+list, and `scripts/check-patch-series.py` reads every entry back.  The first kernel
+compile that ran without the arch layer failed in `genassym.c` on a duplicate
+`reserved10` and in `necp_client.c` on a header the layer rewrites.

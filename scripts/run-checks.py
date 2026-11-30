@@ -80,6 +80,7 @@ CHECKS = [
     ("build-toolchain", "check-build-toolchain.py", [], ("pre",), False),
     ("prelink-kernel", "check-prelink-kernel.py", [], ("pre",), False),
     ("kernel-closures", "check-kernel-closures.py", [], ("pre",), False),
+    ("patch-series", "check-patch-series.py", [], ("pre",), False),
     ("gmu-abi-shim", "check-gmu-abi-shim.py", [], ("pre",), False),
     ("gmu-clock-order", "check-gmu-clock-order.py", [], ("pre",), True),
     ("gmu-power-on", "check-gmu-power-on.py", [], ("pre",), False),
