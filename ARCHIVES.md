@@ -213,7 +213,7 @@ archive therefore compiles no kit source at all — an earlier revision did, and
 since both archives are force-loaded that would have defined `AdrenoHfi*` twice. The kit's
 `AdrenoHfi.c` only compiles for little-endian AArch64, so `scripts/check-hfi-wire.py` cross-builds
 it for the kernel's target and holds the host double in `package/test_sdm845gmu_hfi.c` to the same
-168-byte queue header and queue ids.
+120-byte table header, the two queue descriptors and the family's response queue id.
 The split is board code here, component code there, and
 `check-archives-linked.py` enforces it.
 

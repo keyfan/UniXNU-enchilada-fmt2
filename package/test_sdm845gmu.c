@@ -428,7 +428,11 @@ static void expect_success(void)
     assert(fake.core[GMU_HFI_CTRL_INIT] == 1u && fake.core[GMU_HFI_CTRL_STATUS] == 1u);
     /* The transport's initialize-stopped image, then the second attempt refused without a write. */
     assert(device.hfi.shared == (volatile uint32_t *)hfi_memory && device.hfi.iova == HFI_IOVA);
-    assert(hfi_memory[0] == 0 && ((volatile uint32_t *)hfi_memory)[1] == 168 && ((volatile uint32_t *)hfi_memory)[2] == 6);
+    assert(hfi_memory[0] == 0 && ((volatile uint32_t *)hfi_memory)[1] == 120 && ((volatile uint32_t *)hfi_memory)[2] == 6);
+    /* Two queues, and the response one is the id this config's family polls. This case leaves `legacy` clear, so the
+     * response queue is 0xa01; the a630 case below (legacy_config) requires 0xa04. */
+    assert(((volatile uint32_t *)hfi_memory)[4] == 2 && ((volatile uint32_t *)hfi_memory)[5] == 2);
+    assert(((volatile uint32_t *)hfi_memory)[6 + 12 + 2] == 0xa01 && device.hfi.legacy == 0);
     const unsigned writes = fake.writes;
     assert(Sdm845GmuLoadAndStartHfi(&device, &config, &result) == Sdm845GmuBusy);
     assert(fake.writes == writes);
@@ -488,6 +492,10 @@ static void expect_legacy_image(void)
     assert(fake.core[CM3_DTCM_START + 0xff8] == 0u && result.firmware_version == 0u);
     assert(result.firmware_init_result == 0xbabefaceu && result.hfi_status == 1);
     assert(fake.legacy_ready == 1 && fake.modern_ready == 0);
+    /* The table this boot published: two queues, and the response one carries the legacy id 4 that the a630's firmware
+     * polls (a6xx_hfi_init's `gmu->legacy ? 4 : 1`). */
+    assert(((volatile uint32_t *)hfi_memory)[1] == 120 && ((volatile uint32_t *)hfi_memory)[4] == 2);
+    assert(((volatile uint32_t *)hfi_memory)[6 + 12 + 2] == 0xa04 && device.hfi.legacy == 1);
     assert(result.firmware_ready_observed && result.hfi_ready_observed);
     /* The two CX FAL interfaces belong to the a650 family (upstream guards them with
      * adreno_is_a650_family); a legacy boot must leave both registers at zero. */

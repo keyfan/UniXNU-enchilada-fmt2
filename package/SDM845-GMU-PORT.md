@@ -53,7 +53,8 @@ the DTCM firmware-version gate, `SYSRESET` pulse, `HFI_CTRL_INIT` and the fault 
    already enabled on this device; a cold board has none of the six.
 4. **Four memory regions** — `icache` (4 KiB at IOVA `0x4000`), `dummy` (4 KiB at `0x60000000`),
    `log`, and `hfi` (16 KiB, 4 KiB aligned). All must be mapped by the GMU's own SMMU context.
-   The HFI table must be the kit's 168-byte / 3-queue form; `AdrenoHfiInitializeStopped` enforces it.
+   The HFI table must be the kit's 120-byte / 2-queue form with the a630's own response queue id
+   (`0xa04`); `AdrenoHfiInitializeStopped` takes the family and enforces both.
 5. **Firmware image** — `a630_gmu.bin`, 32,768 B, sha256
    `b07f90299ff2ae33948fcfd6ed67f53fbd287b5bf85ff2d43db11d4d32c1621f`.
 6. **The I/O table** — a kernel caller has the three device-tree windows, not the callbacks the cold

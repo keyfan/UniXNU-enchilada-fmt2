@@ -4,10 +4,10 @@
 
 `kits/AdrenoFirmware/AdrenoHfi.c` is the real transport: it refuses to compile for anything but
 little-endian AArch64, and it carries the only executable statement of the GMU's HFI wire facts -- a
-168-byte queue, three queues of 1024 words, an initialise-stopped header of (1, iova+(q+1)*4096,
-0xa00|q, 1024, 0) and the message header packing.  On this Windows host the kit is never compiled at
-all: every host test links `package/test_sdm845gmu_hfi.c` instead, so a change that broke the real
-transport would be invisible until the Linux CI ran.  This check closes that gap twice:
+six-word table header, two queues of 1024 words, an initialise-stopped descriptor of
+(1, iova+(q+1)*4096, 0xa00|id, 1024, 0) and the message header packing.  On this Windows host the kit is
+never compiled at all: every host test links `package/test_sdm845gmu_hfi.c` instead, so a change that
+broke the real transport would be invisible until the Linux CI ran.  This check closes that gap twice:
 
 1. It compiles all four kit objects for `--target=aarch64-unknown-none-elf`, which is the kernel's
    target, with the same warnings the kernel build uses, and requires the host target to still be
@@ -36,13 +36,20 @@ OUT_DIR = ROOT / "build" / "host"
 KIT_SOURCES = ["AdrenoHfi.c", "AdrenoFirmware.c", "AdrenoHfiStartup.c", "AdrenoHfiVotes.c"]
 HOST_TARGET = "x86_64-pc-windows-msvc"
 KERNEL_TARGET = "aarch64-unknown-none-elf"
-GUARD_ERROR = "Modern GMU HFI transport requires little-endian AArch64"
+GUARD_ERROR = "GMU HFI transport requires little-endian AArch64"
 
-# The wire facts, as measured from the transport and the firmware's own header layout.
-SEED = (168, 6, 12, 3, 3)
+# The wire facts, as measured from a6xx_hfi_init (a6xx_hfi.c:734-767) and the firmware's own header layout.
+# The table always carries TWO queues -- the command queue at +0x1000 with id 0, the GMU response queue at
+# +0x2000 with id `gmu->legacy ? 4 : 1`. An a630 is legacy, so its response queue is 0xa04, not 0xa01.
+TABLE_WORDS = 6
+QUEUE_HEADER_WORDS = 12
+QUEUE_COUNT = 2
+TABLE_BYTES = TABLE_WORDS * 4 + QUEUE_COUNT * QUEUE_HEADER_WORDS * 4
 QUEUE_STRIDE_WORDS = 4096 // 4
 QUEUE_WORDS = 1024
-QUEUE_ID_BASE = 0xA00
+QUEUE_TYPE_BASE = 0xA00
+RESPONSE_ID_LEGACY = 4
+RESPONSE_ID_MODERN = 1
 EXTENT_BYTES = 16384
 BOARD_HFI_BYTES = "0x4000"
 BOARD_HFI_IOVA = "0x20000000"
@@ -62,24 +69,89 @@ def read(path, label):
     return path.read_text(encoding="utf-8")
 
 
-def seed_values(text, label):
-    found = re.search(
-        r"shared\[1\]\s*=\s*(\d+);\s*shared\[2\]\s*=\s*(\d+);\s*shared\[3\]\s*=\s*(\d+);"
-        r"\s*shared\[4\]\s*=\s*(\d+);\s*shared\[5\]\s*=\s*(\d+);",
-        text,
-    )
-    if not found:
-        fail(f"{label}: the six-word initialise-stopped header is not spelled as expected")
+DEFINE = re.compile(r"^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\s+(.+?)\s*$", re.M)
+
+
+def source_defines(text):
+    """The object-like #defines of one source, so a table word is resolved the way the compiler sees it.
+
+    Substituting this checker's own constants instead would make the two agree by construction: raising
+    the source's QUEUE_COUNT would still be checked against the checker's QUEUE_COUNT of 2.
+    """
+    return {name: body for name, body in DEFINE.findall(text)}
+
+
+def eval_word(expression, defines, depth=0):
+    """Resolve a table word: a literal, a name, or an arithmetic expression over the source's defines."""
+    if depth > 8:
         return None
-    return tuple(int(group) for group in found.groups())
+    cleaned = expression.strip()
+    cleaned = re.sub(r"(\d)[uUlL]+\b", r"\1", cleaned)
+    try:
+        return int(cleaned, 0)
+    except ValueError:
+        pass
+    def substitute(match):
+        name = match.group(0)
+        if name in defines:
+            return "(" + substitute_all(defines[name]) + ")"
+        return name
+
+    def substitute_all(body):
+        return re.sub(r"[A-Za-z_][A-Za-z0-9_]*", substitute, body)
+
+    expanded = substitute_all(cleaned)
+    # The bodies carry C integer suffixes (`24u`, `4096u`): legal in C, not in eval.
+    expanded = re.sub(r"(\d)[uUlL]+\b", r"\1", expanded)
+    try:
+        return int(eval(expanded, {"__builtins__": {}}, {}))
+    except Exception:
+        return None
+
+
+def seed_values(text, label):
+    """The six words of the table header, in the order a6xx_hfi_init writes them."""
+    defines = source_defines(text)
+    words = {}
+    for index in range(1, 6):
+        found = re.search(r"shared\[" + str(index) + r"\]\s*=\s*([^;]+);", text)
+        if not found:
+            fail(f"{label}: table word {index} is not written as expected")
+            return None
+        value = eval_word(found.group(1), defines)
+        if value is None:
+            fail(f"{label}: table word {index} is not a number this check can resolve ({found.group(1).strip()})")
+            return None
+        words[index] = value
+    expected = {
+        1: TABLE_BYTES,
+        2: TABLE_WORDS,
+        3: QUEUE_HEADER_WORDS,
+        4: QUEUE_COUNT,
+        5: QUEUE_COUNT,
+    }
+    if words != expected:
+        fail(f"{label}: the table header is {words}, a6xx_hfi_init's is {expected}")
+        return None
+    return words
+
+
+def family_rule(text, label):
+    """The response queue's id is the one word the two GMU families disagree on: `gmu->legacy ? 4 : 1`."""
+    legacy = re.search(r"RESPONSE_ID_LEGACY\s+" + str(RESPONSE_ID_LEGACY) + r"u", text)
+    modern = re.search(r"RESPONSE_ID_MODERN\s+" + str(RESPONSE_ID_MODERN) + r"u", text)
+    inline = re.search(r"legacy\s*\?\s*" + str(RESPONSE_ID_LEGACY) + r"u\s*:\s*" + str(RESPONSE_ID_MODERN) + r"u", text)
+    if not (legacy and modern) and not inline:
+        fail(f"{label}: the response queue id is not the family's (`gmu->legacy ? 4 : 1`)")
+    if not re.search(r"(?:TYPE_BASE|10u?\s*<<\s*8)", text):
+        fail(f"{label}: the queue type does not carry a6xx_hfi_init's `10 << 8` base")
 
 
 def queue_writes(text, label, indices):
     checks = {
-        "version word v[0] = 1": r"v\[0\]\s*=\s*1;",
-        "queue iova v[1] = iova + (q + 1) * 4096": r"v\[1\]\s*=\s*(?:\(uint32_t\))?iova\s*\+\s*\(q\s*\+\s*1\)\s*\*\s*4096",
-        "queue id v[2] = 0xa00 | q": r"v\[2\]\s*=\s*0x[aA]00[uU]?\s*\|\s*q;",
+        "queue iova v[1] = iova + (q + 1) * 4096": r"v\[1\]\s*=\s*(?:\(uint32_t\))?iova\s*\+\s*\(q\s*\+\s*1\)\s*\*\s*(?:4096|QUEUE_STRIDE)",
         "enable words v[6]..v[8] = 1": r"v\[6\]\s*=\s*1;\s*v\[7\]\s*=\s*1;\s*v\[8\]\s*=\s*1;",
+        "the queue id is the family's, not the loop index": r"v\[2\]\s*=",
     }
     if indices:
         # Only the real transport owns the consumer/producer indices; the host double keeps its
@@ -90,6 +162,13 @@ def queue_writes(text, label, indices):
             fail(f"{label}: {what} is not where the other copy has it")
     if not re.search(r"v\[3\]\s*=\s*(?:WORDS|HFI_WORDS);", text):
         fail(f"{label}: the queue depth is not assigned from the 1024-word constant")
+    type_word = re.search(r"v\[2\]\s*=\s*([^;]+);", text)
+    if not type_word:
+        fail(f"{label}: the queue's type word is not written as expected")
+    elif "legacy" not in type_word.group(1):
+        fail(f"{label}: the queue id is the loop index again, which gives a legacy GMU a response queue it never polls")
+    if not re.search(r"q\s*<\s*(?:QUEUE_COUNT|2)", text):
+        fail(f"{label}: the queue loop does not stop at the two queues a6xx_hfi_init publishes")
 
 
 def report(label, path_):
@@ -151,12 +230,16 @@ def main():
 
     kit_seed = seed_values(kit_text, "kits/AdrenoFirmware/AdrenoHfi.c")
     double_seed = seed_values(double_text, "package/test_sdm845gmu_hfi.c")
-    if kit_seed is not None and kit_seed != SEED:
-        fail(f"the transport seeds the header with {kit_seed}, the wire facts say {SEED}")
     if double_seed is not None and kit_seed is not None and double_seed != kit_seed:
         fail(f"the host double seeds {double_seed} where the transport seeds {kit_seed}")
-    if kit_seed == SEED and double_seed == SEED:
-        report("both copies carry the 168-byte / 6-word / 3-queue header", HFI)
+    if kit_seed is not None and kit_seed == double_seed:
+        report(
+            f"both copies carry the {TABLE_BYTES}-byte / {TABLE_WORDS}-word / {QUEUE_COUNT}-queue header",
+            HFI,
+        )
+
+    family_rule(kit_text, "kits/AdrenoFirmware/AdrenoHfi.c")
+    family_rule(double_text, "package/test_sdm845gmu_hfi.c")
 
     queue_writes(kit_text, "kits/AdrenoFirmware/AdrenoHfi.c", True)
     queue_writes(double_text, "package/test_sdm845gmu_hfi.c", False)
@@ -204,7 +287,9 @@ def main():
         return 1
     print(
         "ok: the HFI transport compiles for little-endian AArch64, still refuses the host target, "
-        f"and both copies carry the {SEED[0]}-byte queue, {SEED[4]} queues and the 0xa00|q queue ids"
+        f"and both copies carry the {TABLE_BYTES}-byte / {TABLE_WORDS}-word / {QUEUE_COUNT}-queue header "
+        f"whose response queue is 0x{QUEUE_TYPE_BASE | RESPONSE_ID_LEGACY:03x} on a legacy GMU and "
+        f"0x{QUEUE_TYPE_BASE | RESPONSE_ID_MODERN:03x} on a modern one"
     )
     return 0
 

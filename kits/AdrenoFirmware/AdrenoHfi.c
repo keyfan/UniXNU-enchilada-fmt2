@@ -2,9 +2,22 @@
 /* HFI wire facts from the source pinned by the umbrella. No Linux runtime. */
 #include "AdrenoHfi.h"
 #if !defined(__aarch64__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-#error Modern GMU HFI transport requires little-endian AArch64
+#error GMU HFI transport requires little-endian AArch64
 #endif
 #define WORDS 1024u
+/* a6xx_hfi_init (a6xx_hfi.c:734-767): the table header is six words, every queue header twelve, and the
+ * table carries TWO queues -- command at +0x1000 with id 0, GMU response at +0x2000 with id 4 on a legacy
+ * (a630) GMU and 1 on anything newer. The id lands in the header's `type` word as `10 << 8 | id`. */
+#define QUEUE_COUNT 2u
+#define QUEUE_STRIDE 4096u
+#define TABLE_HEADER_BYTES 24u
+#define QUEUE_HEADER_BYTES 48u
+#define TABLE_BYTES (TABLE_HEADER_BYTES+QUEUE_HEADER_BYTES*QUEUE_COUNT)
+#define RESPONSE_ID_LEGACY 4u
+#define RESPONSE_ID_MODERN 1u
+#define TYPE_BASE (10u << 8)
+static uint32_t queue_type(unsigned legacy,unsigned q)
+{return TYPE_BASE | (q ? (legacy ? RESPONSE_ID_LEGACY : RESPONSE_ID_MODERN) : 0u);}
 static void acquire(void){__asm__ volatile("dmb oshld":::"memory");}
 static void publish(void){__asm__ volatile("dsb oshst":::"memory");}
 static void complete(void){__asm__ volatile("dmb osh":::"memory");}
@@ -17,30 +30,32 @@ static AdrenoHfiStatus valid(AdrenoHfi *h,unsigned q,volatile uint32_t **header,
         ((uintptr_t)h->shared&4095))return AdrenoHfiInvalid;
     if(h->poisoned)return AdrenoHfiPoisoned;
     volatile uint32_t *m=h->shared;acquire();
-    if(m[0]!=0 || m[1]!=168 || m[2]!=6 || m[3]!=12 || m[4]!=3 || m[5]!=3)
+    if(m[0]!=0 || m[1]!=TABLE_BYTES || m[2]!=6 || m[3]!=12 ||
+        m[4]!=QUEUE_COUNT || m[5]!=QUEUE_COUNT)
         return poison(h,AdrenoHfiCorrupt);
     volatile uint32_t *v=m+6+12*q;
-    if(v[0]!=1 || v[1]!=h->iova+(q+1)*4096 || v[2]!=(0xa00|q) ||
+    if(v[0]!=1 || v[1]!=h->iova+(q+1)*QUEUE_STRIDE || v[2]!=queue_type(h->legacy,q) ||
         v[3]!=WORDS || v[4]!=0)return poison(h,AdrenoHfiCorrupt);
     *read=v[10];*write=v[11];acquire();
     if(*read>=WORDS || *write>=WORDS || (*read&3) || (*write&3))return poison(h,AdrenoHfiCorrupt);
     *header=v;*data=m+(q+1)*WORDS;return AdrenoHfiSuccess;
 }
 AdrenoHfiStatus AdrenoHfiInitializeStopped(AdrenoHfi *h,volatile uint32_t *shared,
-    size_t bytes,uint64_t iova,void *cookie,int (*notify)(void *))
+    size_t bytes,uint64_t iova,unsigned legacy,void *cookie,int (*notify)(void *))
 {
     if(!h || !shared || !notify || bytes!=16384 || ((uintptr_t)shared&4095) ||
         (uintptr_t)shared>UINTPTR_MAX-16383 || !iova || (iova&4095) || iova>UINT32_MAX-16383)
         return AdrenoHfiInvalid;
     for(unsigned i=0;i<4096;++i)shared[i]=0;
-    shared[1]=168;shared[2]=6;shared[3]=12;shared[4]=3;shared[5]=3;
-    for(unsigned q=0;q<3;++q) {
+    shared[1]=TABLE_BYTES;shared[2]=6;shared[3]=12;
+    shared[4]=QUEUE_COUNT;shared[5]=QUEUE_COUNT;
+    for(unsigned q=0;q<QUEUE_COUNT;++q) {
         volatile uint32_t *v=shared+6+12*q;
-        v[0]=1;v[1]=(uint32_t)iova+(q+1)*4096;v[2]=0xa00|q;v[3]=WORDS;
+        v[0]=1;v[1]=(uint32_t)iova+(q+1)*QUEUE_STRIDE;v[2]=queue_type(legacy,q);v[3]=WORDS;
         v[6]=1;v[7]=1;v[8]=1;
     }
     publish();
-    *h=(AdrenoHfi){shared,(uint32_t)iova,0,0,0,cookie,notify,0,0,0,0};
+    *h=(AdrenoHfi){shared,(uint32_t)iova,0,0,0,legacy?1u:0u,cookie,notify,0,0,0,0};
     return AdrenoHfiSuccess;
 }
 AdrenoHfiStatus AdrenoHfiSend(AdrenoHfi *h,unsigned id,const uint32_t *payload,

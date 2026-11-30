@@ -37,17 +37,31 @@ static void reset(void)
 {
     notified=notify_fail=auto_reply=waits=reply_at=0;
     memset(&h,0,sizeof(h));memset(shared,0xa5,sizeof(shared));
-    CHECK(AdrenoHfiInitializeStopped(&h,shared,sizeof(shared),0x60000000,&h,notify)==AdrenoHfiSuccess);
-    CHECK(shared[1]==168 && shared[2]==6 && shared[3]==12 && shared[4]==3 && shared[5]==3);
-    for(unsigned q=0;q<3;++q) {
+    CHECK(AdrenoHfiInitializeStopped(&h,shared,sizeof(shared),0x60000000,1,&h,notify)==AdrenoHfiSuccess);
+    CHECK(shared[1]==120 && shared[2]==6 && shared[3]==12 && shared[4]==2 && shared[5]==2);
+    for(unsigned q=0;q<2;++q) {
         uint32_t *v=shared+6+12*q;
-        CHECK(v[0]==1 && v[1]==0x60000000+(q+1)*4096 && v[2]==(0xa00|q) && v[3]==1024);
+        CHECK(v[0]==1 && v[1]==0x60000000+(q+1)*4096 && v[2]==(0xa00|(q?4:0)) && v[3]==1024);
         CHECK(v[4]==0 && v[5]==0 && v[6]==1 && v[7]==1 && v[8]==1 && v[9]==0 && !v[10] && !v[11]);
     }
 #ifdef SOURCE_ORACLE
     memset(reference,0,sizeof(reference));source_initialize(reference,h.iova);
     CHECK(!memcmp(shared,reference,sizeof(shared)));
 #endif
+}
+/* The two families differ in exactly one word: the response queue's id, which a6xx_hfi_init writes as
+ * `gmu->legacy ? 4 : 1`. An a630 is legacy, so the queue its firmware polls is 0xa04 and not 0xa01. */
+static void families(void)
+{
+    uint32_t wire;
+    memset(&h,0,sizeof(h));memset(shared,0xa5,sizeof(shared));
+    CHECK(AdrenoHfiInitializeStopped(&h,shared,sizeof(shared),0x60000000,0,&h,notify)==AdrenoHfiSuccess);
+    CHECK(shared[4]==2 && shared[5]==2 && shared[18+2]==0xa01 && h.legacy==0);
+    reset();
+    CHECK(shared[18+2]==0xa04 && h.legacy==1);
+    /* A table written for one family is refused by the other, which is the whole point of the flag. */
+    shared[18+2]=0xa01;
+    CHECK(AdrenoHfiSend(&h,14,input,1,&wire)==AdrenoHfiCorrupt && h.poisoned==1);
 }
 static void untouched_output(void)
 {for(unsigned i=0;i<16;++i)CHECK(output[i]==0x5a5a5a5a);}
@@ -143,13 +157,14 @@ int main(void)
         CHECK(h.sequence==(i+1)%4095);
     }
     reset();memcpy(before,shared,sizeof(shared));
-    CHECK(AdrenoHfiInitializeStopped(&h,shared,16383,0x60000000,&h,notify)==AdrenoHfiInvalid);
-    CHECK(AdrenoHfiInitializeStopped(&h,shared,16384,0xffffd000,&h,notify)==AdrenoHfiInvalid);
-    CHECK(AdrenoHfiInitializeStopped(&h,shared+1,16384,0x60000000,&h,notify)==AdrenoHfiInvalid);
+    CHECK(AdrenoHfiInitializeStopped(&h,shared,16383,0x60000000,1,&h,notify)==AdrenoHfiInvalid);
+    CHECK(AdrenoHfiInitializeStopped(&h,shared,16384,0xffffd000,1,&h,notify)==AdrenoHfiInvalid);
+    CHECK(AdrenoHfiInitializeStopped(&h,shared+1,16384,0x60000000,1,&h,notify)==AdrenoHfiInvalid);
     CHECK(!memcmp(before,shared,sizeof(shared)));
     CHECK(AdrenoHfiSend(&h,256,NULL,0,&header)==AdrenoHfiInvalid);
     CHECK(AdrenoHfiSend(&h,14,input,255,&header)==AdrenoHfiInvalid && !notified);
     CHECK(AdrenoHfiExchange(&h,14,NULL,0,0,NULL,output,16,&count,&error)==AdrenoHfiInvalid && !notified);
-    printf("PASS: %u modern HFI wrapped command/response cases, 4100 sequence exchanges, padded-space guard, malformed/stale/error/timeout quarantine\n",cases);
+    families();
+    printf("PASS: %u modern HFI wrapped command/response cases, 4100 sequence exchanges, padded-space guard, malformed/stale/error/timeout quarantine, and the one-word split between the legacy and modern response queue ids\n",cases);
     puts("Software peer only; no actual GMU ACK, firmware startup, MMIO or GPU execution");
 }

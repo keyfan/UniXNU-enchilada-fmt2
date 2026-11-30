@@ -136,7 +136,7 @@ denying the boot record.
 4. **GPU cold start.** Ported in `package/`: `Sdm845Gmu.c` carries the SDM845
    constants, the 19-entry RSCC/PDC setup, the RSC wake-up
    (`GMU_RSCC_CONTROL_REQ = 1<<1` -> ACK bit1 -> `RSCC_SEQ_BUSY_DRV0 == 0`),
-   `GMU_RPMH_CTRL |= 0x00000f11`, the 168-byte / 3-queue HFI table, the
+   `GMU_RPMH_CTRL |= 0x00000f11`, the 120-byte / 2-queue HFI table, the
    4/3/14/10 startup messages and the GPU/GMU OPP tables, and `Sdm845Gpucc.c`
    programs `gmu_clk_src` to 200 MHz (CFG `0x0602` off `GPLL0_OUT_MAIN_DIV`, the
    rate Linux's `a6xx_gmu_resume` picks; the 220 MHz / `hub_clk_src` figures in
@@ -2345,14 +2345,14 @@ object and not a copy.
 ## The HFI transport's real target
 
 `kits/AdrenoFirmware/AdrenoHfi.c` is the only executable statement of the HFI wire facts this port
-has: a 168-byte queue, three queues of 1024 words, the initialise-stopped descriptor
-`(1, iova + (q + 1) * 4096, 0xa00 | q, 1024, 0)` at word `6 + 12q`, four-word-aligned read and write
+has: a 120-byte table header, two queues of 1024 words, the initialise-stopped descriptor
+`(1, iova + (q + 1) * 4096, 0xa00 | id, 1024, 0)` at word `6 + 12q`, four-word-aligned read and write
 indices at `v[10]`/`v[11]`, and the message header `(sequence << 20) | (count << 8) | id` with
 `sequence` taken modulo 4095 and a `0xfafafafa` pad. It also opens with
 
 ```c
 #if !defined(__aarch64__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-#error Modern GMU HFI transport requires little-endian AArch64
+#error GMU HFI transport requires little-endian AArch64
 #endif
 ```
 
@@ -2375,15 +2375,48 @@ every other host test meaningless, which is why the two copies are compared inst
 
 The check prints
 
-    ok    both copies carry the 168-byte / 6-word / 3-queue header (kits\AdrenoFirmware\AdrenoHfi.c)
+    ok    both copies carry the 120-byte / 6-word / 2-queue header (kits\AdrenoFirmware\AdrenoHfi.c)
     ok    all 4 kit objects compile for aarch64-unknown-none-elf (kits\AdrenoFirmware\AdrenoHfi.c)
     ok    the transport still refuses x86_64-pc-windows-msvc (kits\AdrenoFirmware\AdrenoHfi.c)
-    ok: the HFI transport compiles for little-endian AArch64, still refuses the host target, and both copies carry the 168-byte queue, 3 queues and the 0xa00|q queue ids
+    ok: the HFI transport compiles for little-endian AArch64, still refuses the host target, and both copies carry the 120-byte / 6-word / 2-queue header whose response queue is 0xa04 on a legacy GMU and 0xa01 on a modern one
 
-Eight mutations in `work/tmp/hfi_wire_negatives.py` confirm it fails for the right reasons: a 160-byte
-queue seed in the transport or in the double, a dropped `v[6] = 1` enable word, a `0xa01` control queue
-id in the double, a `0x2000` HFI extent in the board header, an `0x8000` extent check in `Sdm845Gmu.c`,
-a `16383` shared-extent limit in the transport, and a transport with the `#error` deleted.
+Ten mutations in `work/tmp/hfi_wire_negatives.py` confirm it fails for the right reasons: a 160-byte
+table seed in the transport, a 168-byte one in the double, a `QUEUE_COUNT` of three in the transport,
+a dropped `v[6] = 1` enable word, a `v[2] = 0xa00 | q` loop index in the double, a legacy response id
+of 1, a `0x2000` HFI extent in the board header, an `0x8000` extent check in `Sdm845Gmu.c`, a `16383`
+shared-extent limit in the transport, and a transport with the `#error` deleted.
+
+The first version of this check resolved a table word by substituting *its own* `QUEUE_COUNT`, so
+raising the transport's `QUEUE_COUNT` to 3 changed `shared[4]` and `shared[5]` in the source while the
+checker went on expecting its own 2 — the mutation passed and the check agreed with itself. It now
+reads the source's `#define`s and expands them, which is the same substitution the compiler performs.
+
+### Two queues, and the response one is the family's
+
+The table this port published was the SM8550 kit's: `shared[1] = 168`, `shared[4] = shared[5] = 3`, and
+a `v[2] = 0xa00 | q` loop over three queues. `a6xx_hfi_init()` (`a6xx_hfi.c:734-767`, and the vendor
+tree's own copy at `a6xx_hfi.c:822-855`, byte-identical in shape) publishes **two**:
+`table->num_queues = table->active_queues = ARRAY_SIZE(gmu->queues)` where `struct a6xx_gmu { struct
+a6xx_hfi_queue queues[2]; }` (`a6xx_gmu.h:91`), so `size = 24 + 2 * 48 = 120` with `qhdr0_offset 6` and
+`qhdr_size 12`. The command queue sits at `SZ_4K` with **id 0**; the response queue at `2 * SZ_4K` with
+**`gmu->legacy ? 4 : 1`**, and `a6xx_gmu.c:1640` marks an a630 legacy. The id lands in the header's
+`type` word as `10 << 8 | id` (`a6xx_hfi_queue_init`, `:707-732`), so this chip's firmware polls
+`0xa04`.
+
+The third queue had no counterpart anywhere: the transport itself only ever reads queues 0 and 1
+(`AdrenoHfiSend` calls `valid(h, 0, …)`, `AdrenoHfiPoll` calls `valid(h, 1, …)`), which is why a
+three-queue table "worked" in the double and would not have worked on silicon. The second queue's id was
+the non-legacy one, so an a630 would have found `0xa01` and `0xa02` where it looks for `0xa04` — a
+handshake that never completes, which is the objective's own failure mode and has no error line.
+
+`AdrenoHfiInitializeStopped` now takes the family (`unsigned legacy`) and builds `queue_type(legacy, q)`
+from `TYPE_BASE (10u << 8)`, `RESPONSE_ID_LEGACY 4u` and `RESPONSE_ID_MODERN 1u`; `valid()` checks
+`m[1] != TABLE_BYTES || m[4] != QUEUE_COUNT || m[5] != QUEUE_COUNT` and the per-queue type against the
+same function, so a table from the wrong family is `Corrupt` and poisons the handle instead of being
+read. `package/Sdm845Gmu.c` and `package/A650Gmu.c` pass `c->legacy ? 1u : 0u`; the double and both
+kit tests carry the same two-queue table, and `test_hfi.c`'s `families()` case proves the split in one
+run: a modern table is `0xa01`, the same table rebuilt legacy is `0xa04`, and a hand-corrupted `0xa01`
+inside a legacy handle makes `AdrenoHfiSend` return `Corrupt`.
 
 ## The a630 legacy load path
 

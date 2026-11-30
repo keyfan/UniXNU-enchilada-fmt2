@@ -13,14 +13,14 @@ typedef enum {
 } AdrenoHfiStatus;
 typedef struct {
     volatile uint32_t *shared;
-    uint32_t iova,sequence,pending_header,poisoned;
+    uint32_t iova,sequence,pending_header,poisoned,legacy;
     void *cookie;
     int (*notify)(void *); /* real HOST2GMU interrupt write, 0=success */
     /* Diagnostics of skipped response packets (a6xx_hfi_wait_for_ack skips firmware error messages and replies to
      * another sequence number): their count and the first one's header, return header and code. */
     uint32_t skipped,skipped_header,skipped_ret,skipped_code;
 } AdrenoHfi;
-/* Modern (nonlegacy) GMU HFI only. Caller owns an exclusive, 16KiB extent
+/* A GMU's HFI table, as a6xx_hfi_init writes it. Caller owns an exclusive, 16KiB extent
  * mapped with four native4K pages, coherent for CPU and GMU, and a valid 32bit
  * GMU IOVA. Coherence, ownership and active mappings are platform obligations,
  * not established by this API. The GMU MUST be stopped and unable to access
@@ -29,9 +29,13 @@ typedef struct {
  * All calls on an instance are serialized by the caller. Shared memory,
  * object and message/output storage must be disjoint and remain owned.
  * Never free/reuse shared storage until an external real stop+TLB drain is
- * proved. Poison/timeout/notify failure do not establish safe release. */
+ * proved. Poison/timeout/notify failure do not establish safe release.
+ * `legacy` selects the a630's table: a6xx_hfi_init (a6xx_hfi.c:734-767) always
+ * publishes TWO queues -- the command queue at +0x1000 with id 0 and the GMU
+ * response queue at +0x2000 with id `gmu->legacy ? 4 : 1` -- so the response
+ * queue a legacy firmware polls is id 4, not 1, and there is no third queue. */
 AdrenoHfiStatus AdrenoHfiInitializeStopped(AdrenoHfi *,volatile uint32_t *,
-    size_t shared_bytes,uint64_t iova,void *cookie,int (*notify)(void *));
+    size_t shared_bytes,uint64_t iova,unsigned legacy,void *cookie,int (*notify)(void *));
 /* payload excludes the wire header. One command may be outstanding. A failed
  * notify after publishing is indeterminate: poisons the session, no retry.
  * NoSpace/Busy refuse before publishing. No firmware readiness is inferred. */

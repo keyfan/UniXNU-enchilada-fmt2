@@ -60,7 +60,7 @@ static int health(void *cookie)
 static void setup(unsigned acd,unsigned ifpc)
 {
     memset(&peer,0,sizeof(peer));peer.time=1000;
-    CHECK(AdrenoHfiInitializeStopped(&hfi,shared,16384,0x61004000,&peer,notify)==AdrenoHfiSuccess);
+    CHECK(AdrenoHfiInitializeStopped(&hfi,shared,16384,0x61004000,0,&peer,notify)==AdrenoHfiSuccess);
     state=(AdrenoHfiStartup){0};config=(AdrenoHfiStartupConfig){0};
     config.gpu_count=4;config.gmu_count=3;
     for(unsigned i=0;i<4;++i)config.gpu[i]=(AdrenoHfiPerformanceLevel){i*100000000ULL,i*3};

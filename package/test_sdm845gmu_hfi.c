@@ -5,8 +5,9 @@
  * barriers are real `dmb oshld`/`dsb oshst`/`dmb osh` instructions. Sdm845Gmu.c calls only AdrenoHfiInitializeStopped
  * before the queues are ready, but Sdm845GmuColdStart's startup sequence, Sdm845GmuSetFreq and Sdm845GmuPowerGx all
  * publish commands and wait for answers. This file supplies those entry points:
- *   - InitializeStopped writes the same initialise-stopped image AdrenoHfi.c writes: one six-word header (0, 168, 6, 12,
- *     3, 3) and three 12-word queue descriptors at word 6 + 12q holding read = write = 0.
+ *   - InitializeStopped writes the same initialise-stopped image AdrenoHfi.c writes: one six-word header (0, 120, 6, 12,
+ *     2, 2) and two 12-word queue descriptors at word 6 + 12q holding read = write = 0 -- the command queue at
+ *     +0x1000 with type 0xa00 and the response queue at +0x2000 with type 0xa04 on a legacy (a630) GMU.
  *   - Send records the command and publishes a wire header; the peer acknowledges it after TestHfiAckPolls empty polls,
  *     or never (TestHfiSilent), or with a firmware error (TestHfiFirmwareError), or refuses it (TestHfiRefuseSend).
  *   - Poll answers the pending command, and Exchange runs the send/poll/wait loop with the same poisoning the real
@@ -72,19 +73,20 @@ void TestHfiReset(void)
 }
 
 AdrenoHfiStatus AdrenoHfiInitializeStopped(AdrenoHfi *h, volatile uint32_t *shared, size_t bytes, uint64_t iova,
-                                           void *cookie, int (*notify)(void *))
+                                           unsigned legacy, void *cookie, int (*notify)(void *))
 {
     if (!h || !shared || !notify || bytes != 16384 || ((uintptr_t)shared & 4095) || !iova || (iova & 4095) ||
         iova > UINT32_MAX - 16383)
         return AdrenoHfiInvalid;
     for (unsigned i = 0; i < 4096; ++i) shared[i] = 0;
-    shared[1] = 168; shared[2] = 6; shared[3] = 12; shared[4] = 3; shared[5] = 3;
-    for (unsigned q = 0; q < 3; ++q) {
+    shared[1] = 120; shared[2] = 6; shared[3] = 12; shared[4] = 2; shared[5] = 2;
+    for (unsigned q = 0; q < 2; ++q) {
         volatile uint32_t *v = shared + 6 + 12 * q;
-        v[0] = 1; v[1] = (uint32_t)iova + (q + 1) * 4096; v[2] = 0xa00u | q; v[3] = HFI_WORDS;
+        v[0] = 1; v[1] = (uint32_t)iova + (q + 1) * 4096;
+        v[2] = (10u << 8) | (q ? (legacy ? 4u : 1u) : 0u); v[3] = HFI_WORDS;
         v[6] = 1; v[7] = 1; v[8] = 1;
     }
-    *h = (AdrenoHfi){shared, (uint32_t)iova, 0, 0, 0, cookie, notify, 0, 0, 0, 0};
+    *h = (AdrenoHfi){shared, (uint32_t)iova, 0, 0, 0, legacy ? 1u : 0u, cookie, notify, 0, 0, 0, 0};
     Peer *peer = peer_of(h, 1);
     if (peer) { peer->pending = 0; peer->empty_polls = 0; peer->words = 0; }
     return AdrenoHfiSuccess;

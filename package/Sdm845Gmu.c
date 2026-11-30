@@ -343,7 +343,8 @@ Sdm845GmuStatus Sdm845GmuLoadAndStartHfi(Sdm845GmuDevice *d, const Sdm845GmuConf
         r->memory_changed = 1;
         for (unsigned m = 0; m < 3; ++m) for (size_t i = 0; i < zero[m]->bytes / 4; ++i) zero[m]->cpu[i] = 0;
     }
-    if (AdrenoHfiInitializeStopped(&d->hfi, c->hfi.cpu, c->hfi.bytes, c->hfi.iova, d, notify) != AdrenoHfiSuccess) {
+    if (AdrenoHfiInitializeStopped(&d->hfi, c->hfi.cpu, c->hfi.bytes, c->hfi.iova, c->legacy ? 1u : 0u, d, notify) !=
+        AdrenoHfiSuccess) {
         status = Sdm845GmuArgument; goto failed;
     }
     if (c->legacy) {
