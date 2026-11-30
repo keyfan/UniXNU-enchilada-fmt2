@@ -55,6 +55,38 @@ int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *c
     size_t gr1 = 1u << r->pgshift;
     size_t bank = cb(r, c->cbndx);
 
+    /* The stream-match slot is chosen before anything is written: a table with no free slot and no
+     * matching entry must refuse without having reprogrammed the context bank first. */
+    /* Stream match: SID -> bank. Slot 0 is not ours: the machine was found with SMR0 already valid for
+     * SID 4, and writing a different SID there is one of the two writes the probe recorded as fatal. Scan
+     * for the slot that already routes this SID, else the first invalid one; never overwrite a valid entry
+     * that routes a different stream. The context bank is not the slot: one bank can be reached by several
+     * streams and the register index is the stream's, not the bank's. */
+    {
+        unsigned slot = 0, used = 0xffffffffu, scanned = 0;
+        for (slot = 0; slot < 8u; ++slot) {
+            uint32_t smr = 0, s2cr = 0;
+            ++scanned;
+            if (rd(io, Sdm845SmmuGr0Smr0 + slot * 4u, &smr) ||
+                rd(io, Sdm845SmmuGr0S2cr0 + slot * 4u, &s2cr))
+                return 0;
+            if ((smr & SDM845_SMMU_SMR_VALID) && (smr & 0xffffu) == (c->sid & 0xffffu)) {
+                used = slot;
+                break;
+            }
+            if (!(smr & SDM845_SMMU_SMR_VALID) && used == 0xffffffffu)
+                used = slot;
+        }
+        r->smr_scanned = scanned;
+        r->smr_index = used;
+        if (used == 0xffffffffu)
+            return 0;
+        if (wr(io, Sdm845SmmuGr0Smr0 + used * 4u, SDM845_SMMU_SMR_VALID | (c->sid & 0xffffu)) ||
+            wr(io, Sdm845SmmuGr0S2cr0 + used * 4u, (c->cbndx & 0xffu)) ||
+            io->barrier(io->cookie))
+            return 0;
+    }
+
     /* The eleven-word order: CBA2R, CBAR, TCR2, TCR, TTBR0, TTBR1, S1_MAIR0, S1_MAIR1, SCTLR. */
     if (wr(io, gr1 + 0x800u + c->cbndx * 4u, 0x00000001u) ||       /* CBA2R: VA64 */
         wr(io, gr1 + 0x000u + c->cbndx * 4u, c->cbar) ||
@@ -65,12 +97,6 @@ int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *c
         wr(io, bank + 0x028u, 0u) || wr(io, bank + 0x02cu, 0u) ||
         wr(io, bank + 0x038u, c->mair0) || wr(io, bank + 0x03cu, c->mair1) ||
         wr(io, bank + 0x000u, c->sctlr) || io->barrier(io->cookie))
-        return 0;
-
-    /* Stream match: SID -> bank. On this board SID 4 is the only value that does not kill the SoC. */
-    if (wr(io, Sdm845SmmuGr0Smr0 + c->cbndx * 4u, SDM845_SMMU_SMR_VALID | (c->sid & 0xffffu)) ||
-        wr(io, Sdm845SmmuGr0S2cr0 + c->cbndx * 4u, (c->cbndx & 0xffu)) ||
-        io->barrier(io->cookie))
         return 0;
 
     /* Invalidate, then wait for the sync to complete (sTLBGSTATUS bit 0 clear). */
@@ -87,8 +113,8 @@ int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *c
     if (rd(io, gr1 + 0x000u + c->cbndx * 4u, &r->cbar_after) ||
         rd(io, bank + 0x000u, &r->sctlr_after) || rd(io, bank + 0x020u, &r->ttbr_after) ||
         rd(io, bank + 0x030u, &r->tcr_after) || rd(io, bank + 0x010u, &r->tcr2_after) ||
-        rd(io, Sdm845SmmuGr0Smr0 + c->cbndx * 4u, &r->smr_after) ||
-        rd(io, Sdm845SmmuGr0S2cr0 + c->cbndx * 4u, &r->s2cr_after))
+        rd(io, Sdm845SmmuGr0Smr0 + r->smr_index * 4u, &r->smr_after) ||
+        rd(io, Sdm845SmmuGr0S2cr0 + r->smr_index * 4u, &r->s2cr_after))
         return 0;
     return r->cbar_after == c->cbar && r->sctlr_after == c->sctlr &&
            r->ttbr_after == (uint32_t)(c->ttbr0 & 0xffffffffu) && r->tcr_after == c->tcr &&

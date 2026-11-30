@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: fifty-three checks in the table, `all-checks True` over
-the fifty-five rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: fifty-four checks in the table, `all-checks True` over
+the fifty-six rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -3505,7 +3505,55 @@ register.
 
 `package/Sdm845GmuSmmu.c` / `.h` program the KGSL SMMU context bank the GMU uses: geometry from
 `ID1 = 0x20008005` (NUMCB 5, pgshift 12, numpage 8, cb_base 0x8000), the eleven-word context order
-(CBA2R, CBAR, TCR2, TCR, TTBR0, TTBR1, S1_MAIR0/1, SCTLR), SMR0/S2CR0 routing for SID 4, a
-`sTLBIALLNSNH` + `sTLBGSYNC` and a read-back of every register, plus `Sdm845GmuSmmuFault` for the
-FSR/FAR/FSYNR0 decode. `package/test_sdm845gmusmmu.c` exercises geometry, the measured defaults, install, the two refusal
-paths and the fault decode against a fake register file.
+(CBA2R, CBAR, TCR2, TCR, TTBR0, TTBR1, S1_MAIR0/1, SCTLR), a chosen stream-match slot for the
+caller's SID (see below), a `sTLBIALLNSNH` + `sTLBGSYNC` and a read-back of every register, plus
+`Sdm845GmuSmmuFault` for the FSR/FAR/FSYNR0 decode. `package/test_sdm845gmusmmu.c` exercises
+geometry, the measured defaults, install, the two refusal paths and the fault decode against a fake
+register file.
+
+## The GMU's stream-match slot is not slot 0
+
+The first version of `Sdm845GmuSmmuInstall` wrote the caller's SID into `SMR0` and the matching
+`S2CR0`, because that is the entry the format-1 probe read back. The probe's own record says the
+machine does **not** arrive with an empty table: `SMR0` reads `0x80000004` - valid, stream 4 - before
+anything in this port runs, and the same record notes that writing a different stream into slot 0
+stopped the phone (R359/R360). The board's production default is stream 5
+(`package/Sdm845GpuAttach.c:306` falls back to `5u`, and the SoC tree says
+`gmu: iommus = <&adreno_smmu 5>`), so the first boot through the real entry would have made exactly
+the write the probe recorded as fatal.
+
+A context bank is not a stream-match slot. `cbndx` indexes the eight context banks (`CBAR`, `TCR`,
+`TTBR0`, `SCTLR` and the rest are all `cb_base + cbndx * 0x1000`), while `SMR0..SMR7` are eight
+independent routing entries, each pairing a 16-bit stream ID with a context bank through its
+`S2CR`. The old code conflated the two by computing `SMR0 + cbndx * 4`.
+
+The install now chooses a slot before it touches anything else, and reports what it chose
+(`smr_index`, `smr_scanned`):
+
+| register file on entry | SID asked for | slot used | slots read |
+| --- | --- | --- | --- |
+| `SMR0 = 0x80000004` | 5 | 1 | 8 |
+| `SMR0 = 0x80000004` | 4 | 0 (unchanged, reused) | 1 |
+| all eight valid, distinct streams | 5 | none - refuse, `smr_index = 0xffffffff` | 8 |
+
+The order inside the function matters as much as the rule: the scan runs **before** the eleven-word
+context-bank write, so a table with neither a match nor a free entry returns without having
+reprogrammed the bank. The first version of the host test caught this - it asserted
+`writes == before` on the full-table case and failed, because the scan had been placed after the
+context writes.
+
+`scripts/check-gmu-smmu.py` holds all of it in one place: the eight GR0/GR1 offsets and six
+context-bank values against the header, the `ID1` decode, the eleven-word order, the scan-before-write
+rule, the match/free/refuse rules, the read-back aimed at the chosen slot, the absence of any
+`Smr0 + c->cbndx * 4u` write, the board default (stream 5) against the SoC tree, and the three cases
+in the host test. Its ok line:
+
+    ok: the GMU SMMU code writes the eleven-word context in order, chooses the stream-match slot
+    instead of assuming slot 0 (reusing a match, taking the first free entry, refusing a full table
+    before any write), and the board default (stream 5) agrees with the tree while the measured
+    SMR0 = 0x80000004 stays recorded
+
+Eight mutations under `work/tmp/gmu_smmu_negatives.py` exit 1: the recorded `SMR0` value changed, a
+slot write aimed at the context bank again, the reuse rule dropped, the first-free rule dropped, the
+full-table refusal dropped, the scan moved after the writes, the read-back aimed at slot 0, and the
+test no longer pinning the refusal.

@@ -71,6 +71,55 @@ int main(void)
     assert(Sdm845GmuSmmuFault(&io, 0, &r) == 1);
     assert(r.fsr == 0x00000402u && r.far == 0x282fd000u && r.fsynr0 == 0x00000021u);
 
+    /* The stream-match slot is chosen, never assumed: slot 0 was found valid for SID 4 on this machine,
+     * and the probe recorded a fatal write there when the SID changed. A different SID must take the next
+     * free slot and leave slot 0 exactly as it was. */
+    {
+        Fake g; memset(&g, 0, sizeof(g));
+        g.r[0x000 / 4] = 0x00000000u; g.r[0x004 / 4] = 0x20008005u;
+        g.r[0x800 / 4] = 0x80000004u; g.r[0xc00 / 4] = 0x00000000u;
+        Sdm845GmuSmmuIo gio = {&g, f_read, f_write, f_barrier, f_wait};
+        Sdm845GmuSmmuResult gr;
+        Sdm845GmuSmmuConfig gc = c; gc.sid = 5;
+        assert(Sdm845GmuSmmuInstall(&gio, &gc, &gr) == 1);
+        /* All eight slots are read: a match further down the table is still better than
+         * taking a free slot, because it leaves the routing the machine already had. */
+        assert(gr.smr_index == 1u && gr.smr_scanned == 8u);
+        assert(g.r[0x800 / 4] == 0x80000004u);
+        assert(g.r[0x804 / 4] == 0x80000005u && g.r[0xc04 / 4] == 0u);
+        assert(gr.smr_after == 0x80000005u && gr.s2cr_after == 0u);
+    }
+    /* The same SID reuses the slot that already routes it instead of growing the table. */
+    {
+        Fake g; memset(&g, 0, sizeof(g));
+        g.r[0x000 / 4] = 0x00000000u; g.r[0x004 / 4] = 0x20008005u;
+        g.r[0x800 / 4] = 0x80000004u; g.r[0xc00 / 4] = 0x00000000u;
+        Sdm845GmuSmmuIo gio = {&g, f_read, f_write, f_barrier, f_wait};
+        Sdm845GmuSmmuResult gr;
+        Sdm845GmuSmmuConfig gc = c; gc.sid = 4;
+        assert(Sdm845GmuSmmuInstall(&gio, &gc, &gr) == 1);
+        assert(gr.smr_index == 0u && gr.smr_scanned == 1u);
+        assert(g.r[0x800 / 4] == 0x80000004u);
+        assert(g.r[0x804 / 4] == 0u);
+    }
+    /* A table with no free slot and no match is refused before any write. */
+    {
+        Fake g; memset(&g, 0, sizeof(g));
+        g.r[0x000 / 4] = 0x00000000u; g.r[0x004 / 4] = 0x20008005u;
+        unsigned s;
+        for (s = 0; s < 8u; ++s) {
+            g.r[(0x800 + s * 4) / 4] = 0x80000000u | (0x10u + s);
+            g.r[(0xc00 + s * 4) / 4] = s % 5u;
+        }
+        Sdm845GmuSmmuIo gio = {&g, f_read, f_write, f_barrier, f_wait};
+        Sdm845GmuSmmuResult gr;
+        Sdm845GmuSmmuConfig gc = c; gc.sid = 5;
+        const unsigned before = g.writes;
+        assert(Sdm845GmuSmmuInstall(&gio, &gc, &gr) == 0);
+        assert(gr.smr_index == 0xffffffffu && gr.smr_scanned == 8u);
+        assert(g.writes == before);
+        assert(g.r[0x800 / 4] == 0x80000010u);
+    }
     puts("sdm845-gmu-smmu: geometry, defaults, install, refusals and fault decode passed");
     return 0;
 }

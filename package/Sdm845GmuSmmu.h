@@ -13,6 +13,14 @@
  *     Any configuration in which the CM3 can actually read its queue table also kills it; only the
  *     "read faults" configuration survives, which is why the fault path below is a first-class API.
  *
+ * Slot 0 is not ours to take. SMR0 was already valid with SID 4 when the board code first read it (R358),
+ * written by whatever ran before: the bootloader or the previous kernel. Install therefore scans the eight
+ * stream-match slots, reuses the one that already routes the SID the caller asked for, and otherwise takes
+ * the first invalid slot; it never overwrites a valid entry that routes a different stream, because the only
+ * measurement anyone has of this register is that the wrong value in it stops the phone. A table with no
+ * free and no matching slot is refused with no writes at all, and `smr_index` says which slot the install
+ * used (0xffffffffu when it refused).
+ *
  * The install order is the one the eleven-word plan in AdrenoSmmuCtxWordV1.c uses: CBA2R, CBAR,
  * TCR2, TCR, TTBR0, TTBR1, S1_MAIR0, S1_MAIR1, SCTLR; then the stream match registers and a TLBI. */
 #ifndef SDM845_GMU_SMMU_H
@@ -60,6 +68,8 @@ typedef struct {
     uint32_t id0, id1, pgshift, numpage, numcb, cb_base, cb_offset;
     uint32_t smr_before, s2cr_before, cbar_before, sctlr_before, ttbr_before;
     uint32_t smr_after, s2cr_after, cbar_after, sctlr_after, ttbr_after, tcr_after, tcr2_after;
+    uint32_t smr_index;       /* the stream-match slot the install used; 0xffffffffu when it refused */
+    unsigned smr_scanned;     /* how many slots it looked at before deciding */
     uint32_t sgfsr, sgfar, fsr, fsynr0, far;
     unsigned tlbi_polls;
 } Sdm845GmuSmmuResult;
@@ -68,7 +78,8 @@ typedef struct {
 int Sdm845GmuSmmuProbe(const Sdm845GmuSmmuIo *io, Sdm845GmuSmmuResult *result);
 
 /* Program context bank `cbndx`, route `sid` to it and synchronise the TLB. Every write is read back
- * into the result; a mismatch returns 0. */
+ * into the result; a mismatch returns 0. The stream-match entry is chosen, not assumed: see the slot rule
+ * above. */
 int Sdm845GmuSmmuInstall(const Sdm845GmuSmmuIo *io, const Sdm845GmuSmmuConfig *config, Sdm845GmuSmmuResult *result);
 
 /* Decode the last fault of a context bank (FSR/FAR/FSYNR0). */
