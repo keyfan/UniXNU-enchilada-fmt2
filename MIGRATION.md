@@ -2704,7 +2704,10 @@ push because the first `scripts/linux/setup-toolchain.py` compiles a patched
 LLVM from source.  That install is cached as a tarball keyed on the setup script's
 hash (`actions/cache/restore` before the install, `actions/cache/save` after it,
 `sudo tar` on both sides because `/opt/unixnu-linux` is root's), so only the first
-dispatch pays the build.  It installs the toolchain, repeats `defconfig`/`fetch`/`tree`
+dispatch pays the build.  The tarball also carries the three `/usr/bin` shims the
+setup copies (`xcrun`, `plutil`, `codesign`), and a cache hit still replays the
+package step from `setup-toolchain.py --print-packages`, because what is cached is
+what the script built, not the runner's libraries.  It installs the toolchain, repeats `defconfig`/`fetch`/`tree`
 in its own workspace, runs `unixnu build kernel` — the step this host refuses —
 and uploads `kernel.macho` and its report as an artifact.  The first dispatch is
 what will tell us whether the kernel side compiles, separately from whether the

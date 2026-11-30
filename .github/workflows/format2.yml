@@ -164,8 +164,10 @@ jobs:
 
       # One-time, as root: apt packages, the patched clang (__builtin_xnu_type_*),
       # cctools-port's ld64, mig, iig, lzfse and the xcrun/plutil/codesign shims.
-      # The first install compiles LLVM, so the directory is cached as a tarball:
-      # only the runner user can write the cache, while /opt/unixnu-linux is root's.
+      # The first install compiles LLVM, so the prefix and the three /usr/bin shims are
+      # cached as a tarball: only the runner user can write the cache, while the prefix
+      # is root's.  A cache hit still installs the apt packages, because the tarball
+      # carries what setup built, not the host's libraries.
       - name: Restore the Linux toolchain
         id: toolchain-restore
         uses: actions/cache/restore@v4
@@ -173,12 +175,24 @@ jobs:
           path: ${{ runner.temp }}/unixnu-toolchain
           key: unixnu-toolchain-${{ runner.os }}-${{ hashFiles('UniXNU-fmt2/scripts/linux/setup-toolchain.py') }}
 
+      - name: Install the host packages
+        if: steps.toolchain-restore.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          python3 UniXNU-fmt2/scripts/linux/setup-toolchain.py --print-packages |
+          while IFS= read -r command; do
+            [ -n "$command" ] || continue
+            echo "+ $command"
+            sudo env DEBIAN_FRONTEND=noninteractive bash -c "$command"
+          done
+
       - name: Install the Linux toolchain
         if: steps.toolchain-restore.outputs.cache-hit != 'true'
         run: |
           sudo python3 UniXNU-fmt2/scripts/linux/setup-toolchain.py
           mkdir -p "${{ runner.temp }}/unixnu-toolchain"
-          sudo tar -C / -czf "${{ runner.temp }}/unixnu-toolchain/opt-unixnu-linux.tgz" opt/unixnu-linux
+          sudo tar -C / -czf "${{ runner.temp }}/unixnu-toolchain/opt-unixnu-linux.tgz" \
+            opt/unixnu-linux usr/bin/xcrun usr/bin/plutil usr/bin/codesign
 
       - name: Save the Linux toolchain
         if: steps.toolchain-restore.outputs.cache-hit != 'true'
