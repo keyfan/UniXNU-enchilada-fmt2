@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: forty-seven checks in the table, `all-checks True` over
-the forty-nine rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: forty-eight checks in the table, `all-checks True` over
+the fifty rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -2932,6 +2932,38 @@ host tests), the six helpers must be listed, the four globals must be named, the
 must stay at `build/adreno740/libAdreno740.a` and no `package/Sdm845*.c` may enter it.
 Eight mutations under `work/tmp/adreno_archive_negatives.py` cover each rule and each
 regression.
+
+### The board archive was compiled as C++
+
+The first run that reached `archive-08-build-enchilada-gmu` with a real tree did not build
+the archive; it failed on the first source file:
+
+```
+Sdm845Gcc.c:94:28: error: suggest braces around initialization of subobject [-Werror,-Wmissing-braces]
+Sdm845Gcc.c:94:29: error: missing field 'after' initializer [-Werror,-Wmissing-field-initializers]
+```
+
+The offending line is `*r = (Sdm845GccResult){0};` — the ordinary C way to zero a result
+structure.  The recipe never chose a language: it takes the XNU build record for
+`IOPlatformExpert.cpp`, which is an Objective-C++ compile, and reuses its arguments
+verbatim, so every board source was compiled as `-xc++ -std=gnu++2b` with
+`--driver-mode=g++` and the C++-only flags.  Compiling plain C as C++ rejects constructs
+the kernel itself accepts, and it would have gone on rejecting them one file at a time.
+`scripts/build-enchilada-gmu.py` now translates the record for C sources: `-xc++` becomes
+`-xc`, `-std=gnu++…` becomes `-std=gnu11`, and `--driver-mode=g++`,
+`-fsized-deallocation`, `-fc++-static-destructors=none` and the other C++-only switches
+are dropped; everything that describes the target or the kernel ABI is kept untouched.
+
+The same section is where the archive's own membership became a check.
+`scripts/check-board-archive.py` compares the recipe's `SOURCES` list with
+`package/Sdm845*.c` (the two generated images excepted, because they are written into the
+build directory by their generators), requires every object to be named after its source,
+requires `board.toml` to keep `build-enchilada-gmu.py` in `[kernel] archives` and the
+defconfig to force-load `{tree}/build/enchilada-gmu/libEnchiladaGmu.a`, and requires the
+C translation to stay in place.  Six mutations under
+`work/tmp/board_archive_negatives.py` cover a dropped source, a phantom source, a renamed
+object, the board list losing the archive, the link losing it, and the C++ language
+returning.
 
 ### The assembled tree did not carry `firmware/`
 

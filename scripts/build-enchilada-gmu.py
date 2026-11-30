@@ -105,6 +105,14 @@ SOURCES = [
 EXTRA = ['-I', str(PACKAGE), '-I', str(OUT), '-I', str(ROOT / 'kits/AdrenoFirmware'),
          '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unknown-warning-option']
 
+# The XNU record is the Objective-C++ compile of IOPlatformExpert.cpp: it names `-xc++`,
+# `--driver-mode=g++` and the C++ language flags.  The board sources are plain C, and
+# compiling them as C++ would reject C constructs the kernel itself accepts (a `{0}`
+# initializer, a `void *` conversion) and mangle nothing useful.  These are the flags that
+# only make sense for C++; the language switches to C11 in the loop below.
+CXX_ONLY = ('--driver-mode=g++', '-fsized-deallocation', '-fc++-static-destructors=none',
+            '-fno-rtti', '-fno-exceptions', '-fno-c++-static-destructors', '-fapple-kext')
+
 
 def run(command, **kwargs):
     return subprocess.check_output([str(v) for v in command], timeout=180, **kwargs)
@@ -125,6 +133,12 @@ def main():
             arg = arguments[i]
             if arg == record['file']:
                 command.append(str(source))
+            elif arg == '-xc++':
+                command.append('-xc')
+            elif arg.startswith('-std=gnu++'):
+                command.append('-std=gnu11')
+            elif arg in CXX_ONLY:
+                pass
             elif arg == '-o':
                 command += ['-o', str(obj)]
                 i += 1
