@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* SDM845 / Adreno 630 GMU cold start -- see Sdm845Gmu.h for the [SDM845] differences from A650Gmu.c. */
+#include <stddef.h>
+
 #include "Sdm845Gmu.h"
 #include "AdrenoFirmware.h"
 #include "AdrenoHfiVotes.h"

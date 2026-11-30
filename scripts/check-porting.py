@@ -44,7 +44,7 @@ REQUIRED = ("id", "status", "components", "paths", "inputs", "configuration", "p
 LIST_KEYS = ("paths", "inputs", "procedure", "findings", "completion", "limits", "next_action",
              "evidence")
 STATUSES = ("implemented", "planned", "partial", "blocked")
-KINDS = ("source", "command", "measurement")
+KINDS = ("source", "host", "device")
 # A reference is treated as a path in this checkout when its first segment names
 # something the repository has at the top level.  Anything else ("unixnu
 # status", a URL) is prose or a command and is left alone.
@@ -159,6 +159,16 @@ def check_shape(data: dict, problems: list[str]) -> int:
                 problems.append(f"{name}: an evidence row has no reference")
             if "result" not in row:
                 problems.append(f"{name}: evidence for {row.get('reference')} has no result")
+            # The framework's porting-record gate (scripts/porting-record.py in
+            # UniXNU-fmt2) accepts exactly three kinds and demands a command and a
+            # 40-hex revision from the two that claim something ran.  Checking only
+            # the vocabulary here would let a row through that the real gate refuses,
+            # which is what a `command` row did the first time this area grew one.
+            if row.get("kind") in ("host", "device"):
+                if not row.get("command"):
+                    problems.append(f"{name}: {row['kind']} evidence for {row.get('reference')} has no command")
+                if not re.fullmatch(r"[0-9a-f]{40}", str(row.get("revision", ""))):
+                    problems.append(f"{name}: {row['kind']} evidence for {row.get('reference')} has no 40-hex revision")
     return len(seen)
 
 
@@ -224,8 +234,8 @@ def check_counts(names_in_table: int, problems: list[str]) -> tuple[int, int]:
             problems.append(f"ARCHIVES.md says {match.group(1)} handwritten sources, the board "
                             f"recipe compiles {len(unique)}")
 
-    match = re.search(r"([a-z-]+) handwritten sources\s+plus the generated([^—]*)—\s*([a-z-]+)\s+objects",
-                      archives)
+    match = re.search(r"([a-z-]+) handwritten sources\s+plus the generated(.*?)\s*([a-z-]+)\s+objects",
+                      archives, re.S)
     if match is None:
         problems.append("ARCHIVES.md no longer quotes an object count")
         generated = 0
@@ -257,6 +267,23 @@ def check_tests(problems: list[str]) -> int:
     return len(tests)
 
 
+def check_null_headers(problems: list[str]) -> None:
+    """A source that says NULL must include the header that defines it.
+
+    Windows headers pull <stddef.h> in through <string.h> and friends; the Linux
+    runner's clang does not, so a missing include is invisible here and fatal
+    there.  This is not style: it failed CI on a commit where every local build
+    passed.
+    """
+    for path in sorted(PACKAGE.glob("*.c")):
+        text = path.read_text(encoding="utf-8")
+        if not re.search(r"\bNULL\b", text):
+            continue
+        if re.search(r"#include\s*<(stddef|stdlib|string|stdio)\.h>", text):
+            continue
+        problems.append(f"{path.name}: uses NULL without including <stddef.h>, which the Linux runner does not pull in for it")
+
+
 def main() -> int:
     problems: list[str] = []
     data = tomllib.loads(RECORD.read_text(encoding="utf-8"))
@@ -265,6 +292,7 @@ def main() -> int:
     in_table = check_table_coverage(recorded, problems)
     sources, objects = check_counts(in_table, problems)
     tests = check_tests(problems)
+    check_null_headers(problems)
 
     if problems:
         for problem in problems:

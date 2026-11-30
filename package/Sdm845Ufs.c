@@ -12,6 +12,8 @@
  * 1024, both described to the controller in double words) and
  * ufshcd_send_command() (a single doorbell bit per slot).
  */
+#include <stddef.h>
+
 #include "Sdm845Ufs.h"
 
 static Sdm845UfsStatus io_read(const Sdm845UfsConfig *config, uint32_t offset, uint32_t *value,

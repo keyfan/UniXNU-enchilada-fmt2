@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* SDM845 DSI0 command transport. See Sdm845DsiPanel.h for the blob format, the shifted window and
  * the decision to leave the controller's cold configuration alone. */
+#include <stddef.h>
+
 #include "Sdm845DsiPanel.h"
 
 static const char *const kStatusNames[Sdm845DsiPanelStatusCount] = {
