@@ -227,13 +227,14 @@ jobs:
         timeout-minutes: 300
         run: python ../UniXNU-fmt2/unixnu build kernel --skip-prelink -D "$PWD"
 
-      # unixnu writes each step's compiler output to out/<os>/<config>/logs; without this
-      # a failed run of the multi-hour job shows only unixnu's summary line.
+      # unixnu writes each step's compiler output to the framework checkout's
+      # out/<os>/<config>/logs; without this a failed run of the multi-hour job shows only
+      # unixnu's summary line. The device checkout has no out/ of its own.
       - name: Show the build logs
         if: failure()
         working-directory: device
         run: |
-          for f in out/*/*/logs/*.log; do
+          for f in ../UniXNU-fmt2/out/*/*/logs/*.log; do
             [ -f "$f" ] || continue
             echo "::group::$f"
             tail -n 160 "$f"
@@ -245,15 +246,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: kernel-logs
-          path: device/out/**/logs/*.log
+          path: UniXNU-fmt2/out/**/logs/*.log
           if-no-files-found: warn
           retention-days: 7
 
       - name: Report what was built
         working-directory: device
         run: |
-          find out -name '*.macho' -o -name 'kernel*.json' | head -20
-          ls -l out/*/*/*/kernel/ || true
+          find ../UniXNU-fmt2/out -name '*.macho' -o -name 'kernel*.json' | head -20
+          ls -l ../UniXNU-fmt2/out/*/*/*/kernel/ || true
 
       - name: Upload the kernel
         uses: actions/upload-artifact@v4

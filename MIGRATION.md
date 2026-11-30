@@ -263,8 +263,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: forty-one checks in the table, `all-checks True` over
-the forty-three rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: forty-two checks in the table, `all-checks True` over
+the forty-four rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -2881,6 +2881,40 @@ failures and once to show zero.
 The lesson is worth the paragraph: the series order is `soc`, `os`, `device`, so an OS patch
 may only rely on stock XNU.  A patch that references a later layer's symbol looks fine in the
 repository where both layers were developed together and fails on the first clean checkout.
+
+### The defconfig cannot promise a closure the build refuses
+
+The second dispatched kernel job got further — toolchain, `defconfig`, `fetch`, `tree`, the
+whole patch series, `prepare-xnu-source.py` — and died in the bootstrap pass:
+
+```
+== kernel: bootstrap pass for compile records and kernel headers
+NativeRamBlock requires the qualified original storage/AES prelink closure
+```
+
+`scripts/build-xnu-4k-baseline.sh:222` refuses `XNU_NATIVE_RAM_BLOCK=1` unless
+`XNU_SOURCE_STORAGE=1` or `XNU_NATIVE_AES=1`, and this board has neither:
+`CONFIG_XNU_NATIVE_AES` is off because the prelink-only `SoftwareAES` adapter crashed the
+format-1 image (`OSMetaClass::postModLoad` read the unmapped
+`IOAESAccelerator::gMetaClass`), and source storage needs the signed root policies the port
+does not carry.  The switch had been migrated as `y` from format 1 and no local check ever
+looked at it, so a six-hour job was the first thing to notice.
+
+`CONFIG_XNU_NATIVE_RAM_BLOCK` is now `n`, with the guard quoted in the comment and the reason
+recorded: the kernel roots from UFS via `rd=ufsroot0` and the payload volume is the boot
+ramdisk, so the RAM transport is not on the path.  When the qualified closure exists, the AES
+switch and this line move together.
+
+`scripts/check-kernel-closures.py` mirrors seven guards of the baseline script, each pinned by
+the script's own error string so a rule cannot outlive the guard it copies: RAM block, native
+AES, virtio block, owner root probe, owner root audit, owner root trust and the Adreno firmware
+probe.  Eight mutations under `work/tmp/kernel_closure_negatives.py` exit 1, including the case
+where the script's message is reworded.
+
+The same run exposed a smaller mistake: the job's log steps looked in `device/out/**/logs`,
+while `unixnu` writes to the *framework* checkout's `out/<os>/<config>/logs`, so the failure
+report said "No files were found".  The steps now read
+`../UniXNU-fmt2/out/*/*/logs/*.log` and upload `UniXNU-fmt2/out/**/logs/*.log`.
 
 ## The composition
 

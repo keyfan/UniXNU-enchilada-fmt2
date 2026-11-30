@@ -23,7 +23,15 @@ CONFIG_XNU_BUILD_ARCHIVES=y
 CONFIG_XNU_SOURCE_CORECRYPTO14=y
 CONFIG_XNU_ARM_DT_PLATFORM=y
 CONFIG_XNU_ARMCPU=y
-CONFIG_XNU_NATIVE_RAM_BLOCK=y
+# NativeRamBlock: build-xnu-4k-baseline.sh:222 refuses a RAM block without the qualified
+# original storage/AES prelink closure ("NativeRamBlock requires the qualified original
+# storage/AES prelink closure") - that means CONFIG_XNU_NATIVE_AES=y or CONFIG_XNU_SOURCE_STORAGE=y,
+# and this board has neither. SoftwareAES is prelink-only and crashed the format-1 image
+# (OSMetaClass::postModLoad read the unmapped IOAESAccelerator::gMetaClass), and source storage
+# needs the signed root policies this port does not carry. The kernel roots from UFS via
+# rd=ufsroot0 and the payload volume is the boot ramdisk, so the RAM transport is not on the
+# path; when the qualified closure exists, this line and the AES switch move together.
+CONFIG_XNU_NATIVE_RAM_BLOCK=n
 CONFIG_XNU_SOURCE_MOCKFS=y
 CONFIG_XNU_NATIVE_CS_HASH_CACHE=y
 CONFIG_XNU_DT_PANIC_REGION=y
