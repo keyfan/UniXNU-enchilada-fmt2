@@ -2845,11 +2845,11 @@ did this read
 — so the boot argument was unreachable: `attach()` always fills `control_`, the
 `control_ ? control_ :` branch always wins, and the bit could never be set.  Keeping
 the bit OFF is the correct default (`fix122` measured a ring that looked full after one
-submission when it was on, because a part with hardware APRIV must let the CP keep
-writing its read-pointer shadow), but a diagnostic switch that cannot be switched is
-not a default, it is dead code.  `drivers/Adreno650/tests/test_ring.cpp` also still
-expected the bit in the default a6xx word — a test that would have failed the first
-time anyone ran the driver's own host tests, which nothing on this host or in CI does.
+submission when it was on, because this part's CP does keep writing its read-pointer
+shadow), but a diagnostic switch that cannot be switched is not a default, it is dead
+code.  `drivers/Adreno650/tests/test_ring.cpp` also still expected the bit in the default
+a6xx word — a test that would have failed the first time anyone ran the driver's own host
+tests, which nothing on this host or in CI does.
 
 `NativeAdrenoRing` gained `bool no_update_` and `setNoUpdate(bool)`, `program()` now
 computes `control_ | ((generation_==6 && (no_update_ || noUpdate)) ? RingNoUpdate : 0)`,
@@ -2857,8 +2857,55 @@ and the host test pins both words: the default one without bit 27 and the overri
 with it.  `scripts/check-ring-no-update.py` holds the whole story — the header's member
 and setter, `attach()` never baking the bit into the cached word, `program()` OR-ing
 the override rather than being shadowed by the cache, the boot-argument read, and the
-two test expectations; eight mutations under `work/tmp/ring_no_update_negatives.py`
+two test expectations; thirteen mutations under `work/tmp/ring_no_update_negatives.py`
 fail it.
+
+### The shadow read was justified by a different chip
+
+The paragraph above used to say the reason the bit must stay off was that "a part with
+hardware APRIV must let the CP keep writing its read-pointer shadow".  That reason is
+wrong twice over, and the second way is the interesting one.
+
+Wrong the first way: this chip is `0x06030001`, and Linux's own table says it has no
+hardware APRIV at all.  `adreno_device.c:372-389` is the a630 entry —
+
+    { 0x06030001, 0x06030002, &a630_info, ... }
+    ADRENO_6XX_GEN1, .revn = 630, .fw = {a630_sqe.fw, a630_gmu.bin}, .gmem = SZ_1M,
+    .quirks = ADRENO_QUIRK_HAS_CACHED_COHERENT,
+
+— and `ADRENO_QUIRK_HAS_HW_APRIV` is not in it.  The a650 entry (`:407-428`) and the a660
+entry (`:429-444`) carry the quirk; this one does not.  `a6xx_gpu_init` turns that into
+`hw_apriv = !!(info->quirks & ADRENO_QUIRK_HAS_HW_APRIV)` (`a6xx_gpu.c:2339-2340`), so
+mainline writes `CP_RB_CNTL | AXXX_CP_RB_CNTL_NO_UPDATE` here (`:1399-1403`), allocates no
+`shadow_bo` (`:1152`, which needs `hw_apriv || has_whereami`), writes no `CP_RB_RPTR_ADDR`,
+and `a6xx_get_rptr` polls the register (`:2167`).  `has_whereami` cannot save it either:
+it needs an SQE whose low twelve bits reach `0x190` (`:1089-1094`) and this board ships
+`0x016EE187`.
+
+Wrong the second way, and the one that matters: the comment above `program()` used to
+resolve that contradiction by asserting that "this board's A650 carries
+ADRENO_QUIRK_HAS_HW_APRIV (a6xx_catalog.c, chip id 0x06050002)".  Chip `0x06050002` is
+not this board.  The code was right — `fix122` measured the CP writing the shadow here,
+with `NO_UPDATE` set, the shadow stayed at zero and the ring looked full after its first
+submission — but the *justification* named another part's table entry, so nothing about
+it could be checked against this one, and it silently contradicted the enum comment two
+hundred lines above it that said the opposite.
+
+The fix is a claim that can be checked: the shadow is read because it was measured on
+this silicon, the chip id is named, and the a650 quirk is named only to say it is absent.
+`readRptr()`'s comment now carries the measurement (`[gpu wptr] writes=6, CP_RB_RPTR
+stuck at 0x68, [swap queue] no-request=131`) and the chip id, and
+`scripts/check-ring-no-update.py` fails if either goes missing, if `0x06050002`,
+`0x06050001` or `a6xx_catalog.c:1061` appear anywhere in the three files, or if
+`ADRENO_QUIRK_HAS_HW_APRIV` appears on a line that does not deny it.  It also fails when
+`test_ring.cpp`'s PASS line goes back to claiming the ring takes `NO_UPDATE`, which the
+default word has not done since the paragraph above was written.
+
+The general lesson, which cost a round to learn: a comment that cites a table entry
+belonging to another chip is not evidence, it is a plausible-looking guess.  When the
+driver's behaviour is right for a reason the upstream source does not predict, the honest
+record is the measurement — with its numbers — and an explicit note that upstream would
+do something else.
 
 ### The Linux pipeline is green
 

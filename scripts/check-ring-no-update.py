@@ -1,20 +1,29 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Hold the ring's CP_RB_CNTL NO_UPDATE decision to what the driver documents.
+"""Hold the ring's read-pointer authority to the part it runs on.
 
-An A650 has hardware APRIV, so the CP must keep writing its read-pointer shadow at CP_RB_RPTR_ADDR:
-with NO_UPDATE (bit 27) set the shadow stays zero, the ring looks full after its first submission and
-every later submission returns kIOReturnBusy (fix122's measurement).  The bit is therefore off by
-default and only a diagnostic boot argument may turn it back on -- but that argument used to be dead,
-because program() tested the cached control word for zero before OR-ing the override, and attach()
-always fills it.
+Linux reads CP_RB_RPTR, and reads the memptrs shadow instead only when the part has hardware APRIV
+or a WHERE_AM_I packet (a6xx_gpu.c:2167).  This chip is 0x06030001: its adreno_device.c entry carries
+ADRENO_QUIRK_HAS_CACHED_COHERENT alone, and its SQE reports 0x016EE187, below the 0x190 where
+WHERE_AM_I appears.  Mainline would therefore set CP_RB_CNTL's NO_UPDATE and poll the register.
+
+This port reads the shadow anyway, because it was measured here: with NO_UPDATE set the shadow stayed
+zero, the ring looked full after its first submission and every later submission returned
+kIOReturnBusy (fix122: [gpu wptr] writes=6, CP_RB_RPTR stuck at 0x68, [swap queue] no-request=131) --
+which is only possible if the CP writes the shadow on this silicon.
+
+The defect this file now guards against is the reverse of that: the code used to justify the shadow
+by an A650's ADRENO_QUIRK_HAS_HW_APRIV (chip id 0x06050002), i.e. by a table entry describing a
+different part.  A justification that cites another chip cannot be checked against this one, and it
+was silently contradicting the enum comment two hundred lines above it.
 
 The rules:
-  1. the header carries the override member and setter, and says why the default is off;
+  1. the header carries the override member and setter, names the measurement, and claims no APRIV;
   2. the cached control word never contains RingNoUpdate;
-  3. program() ORs the override on top of the cached word, and nothing tests the cached word for zero
-     before deciding;
-  4. the host test pins the default word without the bit and the override case with it.
+  3. program() ORs the override on top of the cached word, and nothing tests the cached word for zero;
+  4. readRptr() takes the shadow on an A6xx core and says why in terms of the measurement;
+  5. no file justifies any of it with ADRENO_QUIRK_HAS_HW_APRIV or the A650's chip id;
+  6. the host test pins the default word without the bit and the override case with it.
 """
 from __future__ import annotations
 
@@ -28,6 +37,13 @@ DRIVER = ROOT / "drivers" / "Adreno650"
 HEADER = DRIVER / "NativeAdrenoRing.h"
 SOURCE = DRIVER / "NativeAdrenoRing.cpp"
 TEST = DRIVER / "tests" / "test_ring.cpp"
+
+# The A650's identity, which this board is not. Naming it as a REASON is the defect; naming it to say
+# this part does not have it is the point, so a line may mention the quirk only while denying it.
+FOREIGN = ("0x06050002", "0x06050001", "a6xx_catalog.c:1061")
+QUIRK = "ADRENO_QUIRK_HAS_HW_APRIV"
+DENIALS = ("has no", "no " + QUIRK, "without", "not ")
+MEASURED = "fix122"
 
 
 def read(path: Path) -> str:
@@ -73,8 +89,37 @@ def body(text: str, signature: str) -> str:
     return ""
 
 
+def check_foreign(raw: str, name: str, problems: list[str]) -> None:
+    for token in FOREIGN:
+        if token in raw:
+            problems.append(
+                f"{name}: justifies the shadow with {token}, which describes an A650 and not this chip "
+                "(the authority is the measurement, fix122, on chip 0x06030001)"
+            )
+    for number, line in enumerate(raw.splitlines(), 1):
+        if QUIRK not in line:
+            continue
+        if not any(denial in line for denial in DENIALS):
+            problems.append(
+                f"{name}:{number}: names {QUIRK} without denying it, so the file reads as if this chip had it "
+                "(its adreno_device.c entry has that quirk absent)"
+            )
+
+
+def opening_comment(text: str, at: int) -> str:
+    """The comment block that opens the body at `at`, skipping whitespace forward from the brace."""
+    i = at + 1 if text[at : at + 1] == "{" else at
+    while i < len(text) and text[i].isspace():
+        i += 1
+    if not text.startswith("/*", i):
+        return ""
+    end = text.find("*/", i + 2)
+    return "" if end < 0 else text[i : end + 2]
+
+
 def check_header(problems: list[str]) -> None:
     raw = read(HEADER)
+    check_foreign(raw, "NativeAdrenoRing.h", problems)
     if "bool no_update_=false;" not in raw:
         problems.append("NativeAdrenoRing.h: the override member no_update_ is missing")
     if "void setNoUpdate(bool on)" not in raw:
@@ -82,12 +127,14 @@ def check_header(problems: list[str]) -> None:
     masked = mask_comments(raw)
     if "setNoUpdate(bool on)" not in masked:
         problems.append("NativeAdrenoRing.h: setNoUpdate() exists only in a comment")
-    if "fix122" not in raw:
+    if MEASURED not in raw:
         problems.append("NativeAdrenoRing.h: the comment does not name the measurement that turned NO_UPDATE off")
 
 
 def check_source(problems: list[str]) -> None:
-    masked = mask_comments(read(SOURCE))
+    raw = read(SOURCE)
+    check_foreign(raw, "NativeAdrenoRing.cpp", problems)
+    masked = mask_comments(raw)
     attach = body(masked, "IOReturn NativeAdrenoRing::attach(")
     if not attach:
         problems.append("NativeAdrenoRing.cpp: attach() not found")
@@ -96,31 +143,48 @@ def check_source(problems: list[str]) -> None:
     program = body(masked, "IOReturn NativeAdrenoRing::program(")
     if not program:
         problems.append("NativeAdrenoRing.cpp: program() not found")
-        return
-    if "control_?control_" in program or "control_ ? control_" in program:
-        problems.append("NativeAdrenoRing.cpp: program() still tests control_ for zero, which makes the override dead")
-    if not re.search(r"control_\s*\|\s*\(\(", program):
-        problems.append("NativeAdrenoRing.cpp: program() does not OR the override onto the cached control word")
-    if "no_update_" not in program:
-        problems.append("NativeAdrenoRing.cpp: program() ignores the setNoUpdate() override")
-    if "alioth-gpu-no-update" not in program:
-        problems.append("NativeAdrenoRing.cpp: program() no longer reads the diagnostic boot argument")
-    if not re.search(r"RingNoUpdate\s*:\s*0\)", program):
-        problems.append("NativeAdrenoRing.cpp: the NO_UPDATE term is not a conditional on the a6xx generation")
+    else:
+        if "control_?control_" in program or "control_ ? control_" in program:
+            problems.append("NativeAdrenoRing.cpp: program() still tests control_ for zero, which makes the override dead")
+        if not re.search(r"control_\s*\|\s*\(\(", program):
+            problems.append("NativeAdrenoRing.cpp: program() does not OR the override onto the cached control word")
+        if "no_update_" not in program:
+            problems.append("NativeAdrenoRing.cpp: program() ignores the setNoUpdate() override")
+        if "alioth-gpu-no-update" not in program:
+            problems.append("NativeAdrenoRing.cpp: program() no longer reads the diagnostic boot argument")
+        if not re.search(r"RingNoUpdate\s*:\s*0\)", program):
+            problems.append("NativeAdrenoRing.cpp: the NO_UPDATE term is not a conditional on the a6xx generation")
+    rptr = body(masked, "IOReturn NativeAdrenoRing::readRptr(")
+    if not rptr:
+        problems.append("NativeAdrenoRing.cpp: readRptr() not found")
+    else:
+        if not re.search(r"if\s*\(\s*fence_\s*&&\s*generation_\s*==\s*6\s*\)", rptr):
+            problems.append("NativeAdrenoRing.cpp: readRptr() no longer takes the shadow on an A6xx core")
+        if "fence_[0]" not in rptr:
+            problems.append("NativeAdrenoRing.cpp: readRptr() does not read the shadow word")
+    # The claim is the comment at the top of readRptr()'s own body; it has to carry the measurement and the chip id.
+    tail = opening_comment(raw, raw.find("{", raw.find("IOReturn NativeAdrenoRing::readRptr(")))
+    if MEASURED not in tail:
+        problems.append("NativeAdrenoRing.cpp: readRptr()'s comment does not name fix122, so the shadow read has no evidence")
+    if "0x06030001" not in tail:
+        problems.append("NativeAdrenoRing.cpp: readRptr()'s comment does not name this chip, so the reader cannot tell which part it is about")
 
 
 def check_test(problems: list[str]) -> None:
-    masked = mask_comments(read(TEST))
+    raw = read(TEST)
+    check_foreign(raw, "test_ring.cpp", problems)
+    masked = mask_comments(raw)
     if "(1u<<27)" not in masked and "(1u << 27)" not in masked:
         problems.append("test_ring.cpp: the override case no longer checks NO_UPDATE")
     if "setNoUpdate(true)" not in masked:
         problems.append("test_ring.cpp: the override case does not call setNoUpdate(true)")
-    # The default case pins CP_RB_CNTL without the bit: find the a6xx expected table and its 0x0802 row.
     rows = re.findall(r"\{0x0802,([^}]*)\}", masked)
     if not rows:
         problems.append("test_ring.cpp: no CP_RB_CNTL expectation is pinned")
     elif any("1u<<27" in row or "1u << 27" in row for row in rows):
         problems.append("test_ring.cpp: a default CP_RB_CNTL expectation still carries NO_UPDATE")
+    if "leaves NO_UPDATE off" not in raw:
+        problems.append("test_ring.cpp: the PASS line still says the ring takes NO_UPDATE, which its default word does not")
 
 
 def main() -> int:
@@ -147,9 +211,10 @@ def main() -> int:
         print(f"check-ring-no-update: {len(problems)} problem(s)", file=sys.stderr)
         return 1
     print(
-        "ok: the ring keeps NO_UPDATE off for an A650 (hardware APRIV keeps the CP writing its RPTR shadow), "
-        "the setNoUpdate() override and alioth-gpu-no-update are OR-ed onto the cached CP_RB_CNTL instead of "
-        "being shadowed by it, and the host test pins both words"
+        "ok: the ring reads its read pointer from the shadow the CP writes on chip 0x06030001 (no hardware APRIV "
+        "in Linux's table, no WHERE_AM_I in its SQE, so the evidence is fix122's measurement and not an A650's "
+        "quirk), keeps NO_UPDATE off by default with the setNoUpdate() override and alioth-gpu-no-update OR-ed "
+        "onto the cached CP_RB_CNTL, and the host test pins both words"
     )
     return 0
 

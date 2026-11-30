@@ -60,8 +60,10 @@ class NativeAdrenoRing final {
     /* The core generation this ring drives: 7 (the default, this driver's own target) or 6 (an A6xx core, set by setGeneration()
      * before attach()). It decides the prologue, the fence form and CP_RB_CNTL's NO_UPDATE; see the A6xx constants in the .cpp. */
     unsigned generation_=7;
-    /* Forces CP_RB_CNTL's NO_UPDATE on an A6xx core. Off by default: this part has hardware APRIV and the CP must
-     * keep writing its read-pointer shadow (fix122). The diagnostic boot argument alioth-gpu-no-update=1 sets it. */
+    /* Forces CP_RB_CNTL's NO_UPDATE on an A6xx core. Off by default because the CP on this chip writes its
+     * read-pointer shadow even though Linux's quirk table grants it no hardware APRIV -- fix122 measured that
+     * (a ring that looked full after one submission with the bit on). The diagnostic boot argument
+     * alioth-gpu-no-update=1 sets it. */
     bool no_update_=false;
     /* The GPU page table the CP runs (TTBR0 with its ASID in bits 63:48) and whether the next framed prologue must switch to it. */
     uint64_t table_=0;

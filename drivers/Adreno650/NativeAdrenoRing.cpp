@@ -96,8 +96,9 @@ enum : uint32_t {
     /* A6xx forms, from a6xx_gpu.c's a6xx_submit() and a6xx_hw_init(). An A6xx core has one CP thread and one page table, so a
      * submission carries no thread selection and no context entry; what it does carry is the UCHE invalidate a6xx_set_pagetable()
      * ends with and the two CCU invalidates a6xx_submit() puts before the IBs. Its fence is CP_SCRATCH(2) then a CP_EVENT_WRITE
-     * with CACHE_FLUSH_TS (event 0x04, not A7XX's 0x31) and the IRQ bit. CP_RB_CNTL takes NO_UPDATE (bit 27) because without APRIV
-     * the CP may not write the RPTR shadow (a6xx_hw_init). */
+     * with CACHE_FLUSH_TS (event 0x04, not A7XX's 0x31) and the IRQ bit. CP_RB_CNTL takes NO_UPDATE (bit 27) on demand
+     * only: a6xx_hw_init writes it for a part without hardware APRIV, and this chip is such a part by its table yet
+     * writes the RPTR shadow regardless, so the bit stays off by default (see program()). */
     RingA6xxCacheFlushTs = 0x04,
     RingA6xxCcuInvalidateDepth = 0x18,
     RingA6xxCcuInvalidateColor = 0x19,
@@ -153,9 +154,15 @@ IOReturn NativeAdrenoRing::writeWptr(uint32_t value)
 }
 IOReturn NativeAdrenoRing::readRptr(uint32_t *value)
 {
-    /* a6xx_get_rptr (a6xx_gpu.c:2396-2404): on a part with hardware APRIV the CP_RB_RPTR register
-     * is not the authority, the shadow the CP writes into the memptrs page is. This board's A650
-     * has ADRENO_QUIRK_HAS_HW_APRIV (a6xx_catalog.c:1061), so read the shadow. */
+    /* a6xx_get_rptr (a6xx_gpu.c:2167) reads CP_RB_RPTR, and reads the memptrs shadow instead only when
+     * the part has hardware APRIV or a WHERE_AM_I packet. This chip (0x06030001) has NEITHER: its
+     * adreno_device.c entry (a630, :372-389) carries ADRENO_QUIRK_HAS_CACHED_COHERENT alone, and its
+     * SQE reports 0x016EE187, below the 0x190 where WHERE_AM_I appears (a6xx_gpu.c:1089-1094). Mainline
+     * would therefore set CP_RB_CNTL's NO_UPDATE and poll the register. This port reads the shadow
+     * anyway, because it was MEASURED here: with NO_UPDATE set the shadow stayed 0 and the ring looked
+     * full after its first submission (fix122: [gpu wptr] writes=6, CP_RB_RPTR stuck at 0x68,
+     * [swap queue] no-request=131), which is only possible if the CP writes it. The measurement is the
+     * authority; Linux's quirk table describes a different part and is not evidence about this one. */
     if(fence_ && generation_==6) {
         const uint32_t shadow=fence_[0];
         if(shadow>=ring_bytes_/4)return poison(); /* unusable read pointer */
@@ -489,16 +496,18 @@ IOReturn NativeAdrenoRing::restoreWptr()
 /* CP_RB_BASE, CP_RB_CNTL, CP_RB_RPTR_ADDR, WPTR 0 and CP_SCRATCH(2), then the read pointer the CP reports. */
 IOReturn NativeAdrenoRing::program()
 {
-    /* NO_UPDATE (bit 27) is OFF, which is what mainline does on this part. a6xx_hw_init
-     * (reference/repo/linux-mainline/.../a6xx_gpu.c:1452-1456) writes CP_RB_CNTL without the bit when the GPU has
-     * hardware APRIV, and only ORs AXXX_CP_RB_CNTL_NO_UPDATE in when it does not:
+    /* NO_UPDATE (bit 27) is OFF, and on this part that is a MEASUREMENT, not a quirk lookup. a6xx_hw_init
+     * (a6xx_gpu.c:1399-1403) writes CP_RB_CNTL without the bit when the GPU has hardware APRIV and ORs
+     * AXXX_CP_RB_CNTL_NO_UPDATE in when it does not:
      *     if (adreno_gpu->base.hw_apriv) gpu_write(..., MSM_GPU_RB_CNTL_DEFAULT);
      *     else                           gpu_write(..., ... | AXXX_CP_RB_CNTL_NO_UPDATE);
-     * This board's A650 carries ADRENO_QUIRK_HAS_HW_APRIV (a6xx_catalog.c, chip id 0x06050002), so it takes the first branch:
-     * the CP writes the RPTR shadow at CP_RB_RPTR_ADDR, and readRptr() above reads exactly that shadow (fence_[0]).
-     * Setting the bit stops the CP writing it, so the shadow stays 0, the ring always looks full, and every submission after
-     * the first returns kIOReturnBusy -- which is what fix122 measured: [gpu wptr] writes=6, CP_RB_RPTR stuck at 0x68,
-     * [swap queue] no-request=131. This used to default to 1; alioth-gpu-no-update=1 restores that for comparison. */
+     * This chip is 0x06030001, whose adreno_device.c entry (:372-389) has no ADRENO_QUIRK_HAS_HW_APRIV and whose
+     * SQE (0x016EE187) is too old for WHERE_AM_I, so mainline would take the SECOND branch -- and yet the CP here
+     * does write the RPTR shadow at CP_RB_RPTR_ADDR, which readRptr() above reads (fence_[0]). Setting the bit
+     * stops that: the shadow stays 0, the ring always looks full, and every submission after the first returns
+     * kIOReturnBusy -- fix122 measured exactly that ([gpu wptr] writes=6, CP_RB_RPTR stuck at 0x68, [swap queue]
+     * no-request=131). So the bit stays off because the silicon says so, not because a table says it should.
+     * This used to default to 1; alioth-gpu-no-update=1 restores that for comparison. */
     unsigned noUpdate = 0;
     PE_parse_boot_argn("alioth-gpu-no-update", &noUpdate, sizeof noUpdate);
     /* control_ already holds the ring-size and block-size fields from attach(); the override goes on top of it.

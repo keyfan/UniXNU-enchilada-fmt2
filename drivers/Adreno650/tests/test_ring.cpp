@@ -308,9 +308,9 @@ int main()
         reset();NativeAdrenoRing r;
         CHECK(r.setGeneration(6)==kIOReturnSuccess && r.generation()==6);
         CHECK(attach(r)==kIOReturnSuccess);
-        /* CP_RB_CNTL (0x0802) carries NO_UPDATE (bit 27) only on demand: this part has hardware APRIV, so the CP
-         * must keep writing the RPTR shadow (fix122 measured a ring that looked full after one submission when the
-         * bit was on). The override is exercised two blocks below. */
+        /* CP_RB_CNTL (0x0802) carries NO_UPDATE (bit 27) only on demand: the CP on this chip writes the RPTR
+         * shadow although Linux's table grants it no hardware APRIV, and fix122 measured a ring that looked full
+         * after one submission when the bit was on. The override is exercised two blocks below. */
         const uint32_t expected[][2]={
             {0x0800,0x100000},{0x0801,0},{0x0802,(12u)|(2u<<8)},
             {0x0804,0x108000},{0x0805,0},{0x0885,0}};
@@ -358,6 +358,6 @@ int main()
         CHECK(r.setGeneration(7)==kIOReturnSuccess && r.generation()==7);
         CHECK(attach(r)==kIOReturnSuccess);
         CHECK(r.setGeneration(6)==kIOReturnBusy && r.generation()==7);
-        std::printf("PASS: A6xx ring takes NO_UPDATE in CP_RB_CNTL, the six-word a6xx_submit() prologue and the CACHE_FLUSH_TS fence\n");
+        std::printf("PASS: A6xx ring leaves NO_UPDATE off because the CP writes the shadow here, plus the six-word a6xx_submit() prologue and the CACHE_FLUSH_TS fence\n");
     }
 }
