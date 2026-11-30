@@ -129,9 +129,10 @@ jobs:
 
   kernel:
     # The kernel step is the second Linux-only gate: it compiles XNU with the patched
-    # clang that scripts/linux/setup-toolchain.py builds.  The first install compiles
-    # LLVM from source, so this job is dispatched by hand instead of running on every
-    # push; a push run stays a few minutes, this one is hours on a hosted runner.
+    # clang that scripts/linux/setup-toolchain.py builds.  That install compiles LLVM
+    # from source once and is then restored from the actions cache, so this job is
+    # dispatched by hand instead of running on every push; a push run stays a few
+    # minutes, this one is hours on a hosted runner.
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -209,7 +210,30 @@ jobs:
       # the native Mach-O. A release run supplies --kernelcache (or --ipsw) instead.
       - name: Build the kernel
         working-directory: device
+        timeout-minutes: 300
         run: python ../UniXNU-fmt2/unixnu build kernel --skip-prelink -D "$PWD"
+
+      # unixnu writes each step's compiler output to out/<os>/<config>/logs; without this
+      # a failed run of the multi-hour job shows only unixnu's summary line.
+      - name: Show the build logs
+        if: failure()
+        working-directory: device
+        run: |
+          for f in out/*/*/logs/*.log; do
+            [ -f "$f" ] || continue
+            echo "::group::$f"
+            tail -n 160 "$f"
+            echo "::endgroup::"
+          done
+
+      - name: Upload the build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-logs
+          path: device/out/**/logs/*.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Report what was built
         working-directory: device

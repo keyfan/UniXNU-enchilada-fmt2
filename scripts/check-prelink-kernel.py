@@ -32,7 +32,7 @@ WORKFLOW = ROOT / '.github/workflows/format2.yml'
 OUT_DIR = re.compile(r"out\s*=\s*Path\('build/xnu/ios-obj/DEVELOPMENT_ARM64_([A-Za-z0-9_]+)'\)")
 MACHINE = re.compile(r'MACHINE_CONFIGS=([A-Za-z0-9_]+)')
 UNLINK = re.compile(r"\(\s*out\s*/\s*'mach\.development\.([a-z0-9_]+)\.unstripped'\s*\)\.unlink")
-KERNEL_STEP = re.compile(r'- name: Build the kernel\n\s+working-directory: device\n\s+run: (.+)')
+KERNEL_STEP = re.compile(r'- name: Build the kernel\n((?:[ \t]+[^\n]*\n)+)')
 
 
 def kernelcache_source(board):
@@ -113,7 +113,9 @@ def main():
     elif step is None:
         problems.append('format2.yml: no "Build the kernel" step runs unixnu inside the device tree')
     else:
-        command = step.group(1).strip()
+        block = step.group(1)
+        runs = re.findall(r'^\s+run: (.+)$', block, re.M)
+        command = runs[-1].strip() if runs else ''
         if 'unixnu build kernel' not in command:
             problems.append(f'format2.yml: the kernel step runs "{command}", not unixnu build kernel')
         if source is None and '--skip-prelink' not in command:

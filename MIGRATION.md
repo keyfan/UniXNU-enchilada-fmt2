@@ -2718,7 +2718,10 @@ this repository carries neither (the kernelcache is an Apple artifact).  Prelink
 kernels are a release input, supplied per run with `--kernelcache` or `--ipsw`; the
 compile gate stages the native Mach-O and its record says `prelink_skipped`.  The
 checker refuses the flag while a kernelcache source exists and demands it while none
-does, so the two cannot drift apart silently.
+does, so the two cannot drift apart silently.  A failed build prints the tail of every
+`out/<os>/<config>/logs/*.log` into the run and uploads them as `kernel-logs`, because
+the compiler's actual error is never the line unixnu prints; the build step itself is
+capped at 300 minutes so a hung job fails with its logs rather than the job timeout.
 
 ### The archive builders do not assume a host
 
