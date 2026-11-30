@@ -261,8 +261,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: thirty-five checks in the table, `all-checks True` over
-the thirty-seven rows the wrapper runs, and a fifteen-step workflow whose only
+Measured on this host: thirty-six checks in the table, `all-checks True` over
+the thirty-eight rows the wrapper runs, and a fifteen-step workflow whose only
 hand-written `python scripts/...` line is the generator.
 
 ### The record is a claim about the tree
@@ -2589,6 +2589,30 @@ setGeneration-before-attach order, the `generation != 6` guards, the buffer-to-a
 stream id and the absence of any remaining `vm_.map(&ring_mem_...)`; `work/tmp/gpu_context_negatives.py`
 breaks each claim in turn and all seventeen are caught. `work/tmp/host_syntax.py` now also parses
 `NativeAdrenoGpu.cpp`, so a typo in the generation threading fails on this host.
+
+### The SQE image is not the file the vendor partition stores
+
+`firmware/a630_sqe.fw` is 31,980 bytes, and the first four are a header. Linux's
+`adreno_fw_create_bo()` allocates `fw->size - 4` and copies `&fw->data[4]`, so a port that maps the
+file whole starts the SQE on `0x00000000` and shifts every instruction by one dword -- a failure that
+produces no register dump, only a hung CP. The payload is 31,976 bytes with its own hash, and
+`scripts/gen-sqe-firmware.py` commits both numbers: it verifies the file and the payload, strips the
+header, and emits `Sdm845SqeFirmware.c` with the bytes, the length, an FNV-1a for cheap host
+assertions, the SHA-256 and the version word.
+
+The version word is the second trap. It is `0x016EE187`, i.e. 1.87, and Linux's
+`a6xx_ucode_check_version()` refuses an a630 image below `0x190` unless it carries the patched-nibble
+marker, because that gate exists to protect the `WHERE_AM_I` opcode. This port never emits
+`WHERE_AM_I` -- `NativeAdrenoRing.cpp`'s a6xx prologue is two CCU invalidates and, on a table switch,
+the SRAM-init sequence -- so 1.87 is usable here and the reason is written down rather than assumed.
+The day someone adds that opcode, `scripts/check-sqe-firmware.py` will already be asserting the gap.
+
+The hand-off itself had the same shape as the other three joins: the driver declares
+`native_adreno_sqe_firmware_image` and `_size` weak, so an archive without the generated object links
+fine, copies nothing, and still writes `CP_SQE_INSTR_BASE` -- a valid address full of zeros. The
+service now refuses that case with `no SQE image, the CP would fetch zeros` before the CP start, and
+`scripts/check-driver-symbols.py` classifies all four weak globals as supplied by the two generated
+images (none absent), so a renamed definition is a check failure rather than a quiet skip.
 
 ## The composition
 

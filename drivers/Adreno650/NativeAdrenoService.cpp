@@ -610,10 +610,22 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                              native_adreno_diag=diag==1;
                                              if(!PE_parse_boot_argn("gpu-timeline",&timeline,sizeof(timeline)))timeline=diag==1;
                                              ring_.setTimeline(timeline!=0);}
+                                            /* A zero-length SQE image is not a missing option: NativeAdrenoCpInit
+                                             * writes CP_SQE_INSTR_BASE next, and the CP would fetch zeros from a
+                                             * buffer whose address looks perfectly valid. Refuse here with the
+                                             * reason in the log instead of timing out on a CP that never runs. */
+                                            if(!ring_status && !sqe_bytes) {
+                                                IOLog("NativeAdreno: no SQE image, the CP would fetch zeros\n");
+                                                ring_status=kIOReturnNotReady;
+                                            }
                                             if(!ring_status && sqe_bytes) {
                                                 memcpy(sqe_mem_.mapping(),native_adreno_sqe_firmware_image,
                                                     size_t(native_adreno_sqe_firmware_image_size));
                                                 ring_status=sqe_mem_.publishForDevice(0,size_t(sqe_bytes),false);
+                                                if(!ring_status)
+                                                    IOLog("NativeAdreno: SQE image %llu bytes copied to 0x%llx\n",
+                                                        static_cast<unsigned long long>(native_adreno_sqe_firmware_image_size),
+                                                        static_cast<unsigned long long>(sqe_iova));
                                             }
                                             if(ring_status)
                                                 IOLog("NativeAdreno: ring attach stopped at 0x%x\n",ring_status);

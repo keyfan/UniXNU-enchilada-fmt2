@@ -57,6 +57,7 @@ WORDS = {
     "twenty-five": 25, "twenty-six": 26, "twenty-seven": 27, "twenty-eight": 28,
     "twenty-nine": 29, "thirty": 30, "thirty-one": 31, "thirty-two": 32, "thirty-three": 33,
     "thirty-four": 34, "thirty-five": 35, "thirty-six": 36, "thirty-seven": 37,
+    "thirty-eight": 38,
     "eighteen": 18, "nineteen": 19,
 }
 
@@ -223,19 +224,23 @@ def check_counts(names_in_table: int, problems: list[str]) -> tuple[int, int]:
             problems.append(f"ARCHIVES.md says {match.group(1)} handwritten sources, the board "
                             f"recipe compiles {len(unique)}")
 
-    match = re.search(r"([a-z-]+) handwritten sources\s+plus the generated[^—]*—\s*([a-z-]+)\s+objects",
+    match = re.search(r"([a-z-]+) handwritten sources\s+plus the generated([^—]*)—\s*([a-z-]+)\s+objects",
                       archives)
     if match is None:
         problems.append("ARCHIVES.md no longer quotes an object count")
+        generated = 0
     else:
-        claimed = WORDS.get(match.group(2))
+        generated = len(re.findall(r"`([^`]+\.c)`", match.group(2)))
+        if generated == 0:
+            problems.append("ARCHIVES.md's object sentence names no generated source")
+        claimed = WORDS.get(match.group(3))
         if claimed is None:
-            problems.append(f"ARCHIVES.md quotes {match.group(2)!r} objects, which this script "
+            problems.append(f"ARCHIVES.md quotes {match.group(3)!r} objects, which this script "
                             f"cannot read")
-        elif claimed != len(unique) + 1:
-            problems.append(f"ARCHIVES.md says {match.group(2)} objects, the written sources plus "
-                            f"the generated image make {len(unique) + 1}")
-    return len(unique), len(unique) + 1
+        elif claimed != len(unique) + generated:
+            problems.append(f"ARCHIVES.md says {match.group(3)} objects, the written sources plus "
+                            f"the {generated} generated image(s) make {len(unique) + generated}")
+    return len(unique), len(unique) + generated
 
 
 def check_tests(problems: list[str]) -> int:

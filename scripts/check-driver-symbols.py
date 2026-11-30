@@ -12,14 +12,15 @@ It pins three things:
 
   1. every `native_adreno_*` weak global the driver declares is classified here - supplied by the board
      archive, or absent on purpose - so a new one in the driver is a decision and not an accident,
-  2. each supplied name is declared in the generated firmware header with the driver's own type (the
-     image as a byte array, the size as 64-bit, because a 32-bit definition would leave the driver
+  2. each supplied name is declared in the generated header that owns it with the driver's own type
+     (the image as a byte array, the size as 64-bit, because a 32-bit definition would leave the driver
      reading four bytes nobody wrote) and defined in the generated source, and
   3. each deliberately absent name is still declared by the driver and still undefined in the archive,
      so the list cannot go stale in either direction.
 
-The generated files are produced by `scripts/gen-gmu-firmware.py` into the build directory; this check
-regenerates them the same way `scripts/check-gmu-firmware.py` does and reads what a build reads.
+Two generated pairs exist today: the GMU image (`scripts/gen-gmu-firmware.py`, `firmware/a630_gmu.bin`)
+and the SQE image (`scripts/gen-sqe-firmware.py`, `firmware/a630_sqe.fw`). Each is regenerated here the
+same way `scripts/check-*-firmware.py` does and read back, so this check sees what a build sees.
 """
 import importlib.util
 import pathlib
@@ -28,30 +29,50 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DRIVER = ROOT / 'drivers' / 'Adreno650' / 'NativeAdrenoService.cpp'
-GENERATOR = ROOT / 'scripts' / 'gen-gmu-firmware.py'
 OUT_DIR = ROOT / 'build' / 'enchilada-gmu'
-BLOB = ROOT / 'firmware' / 'a630_gmu.bin'
+
+GENERATORS = {
+    'gmu': ('scripts/gen-gmu-firmware.py', 'firmware/a630_gmu.bin'),
+    'sqe': ('scripts/gen-sqe-firmware.py', 'firmware/a630_sqe.fw'),
+}
 
 SUPPLIED = {
     'native_adreno_firmware_image': {
         'type': 'uint8_t',
         'shape': 'array',
+        'generator': 'gmu',
+        'bytes': 'SDM845_GMU_FIRMWARE_BYTES',
+        'alias': 'Sdm845GmuFirmwareImage',
         'why': 'the a630 GMU image, aliased to Sdm845GmuFirmwareImage so both names are one object',
     },
     'native_adreno_firmware_image_size': {
         'type': 'uint64_t',
         'shape': 'scalar',
+        'generator': 'gmu',
+        'bytes': 'SDM845_GMU_FIRMWARE_BYTES',
+        'alias': 'Sdm845GmuFirmwareImage',
         'why': '32768, the image size the driver rounds up to a page before it copies',
+    },
+    'native_adreno_sqe_firmware_image': {
+        'type': 'uint8_t',
+        'shape': 'array',
+        'generator': 'sqe',
+        'bytes': 'SDM845_SQE_FIRMWARE_BYTES',
+        'alias': 'Sdm845SqeFirmwareImage',
+        'why': 'the a630 SQE image minus the file header, aliased to Sdm845SqeFirmwareImage so both '
+               'names are one object',
+    },
+    'native_adreno_sqe_firmware_image_size': {
+        'type': 'uint64_t',
+        'shape': 'scalar',
+        'generator': 'sqe',
+        'bytes': 'SDM845_SQE_FIRMWARE_BYTES',
+        'alias': 'Sdm845SqeFirmwareImage',
+        'why': '31976, the payload size the driver copies into the SQE buffer',
     },
 }
 
-ABSENT = {
-    'native_adreno_sqe_firmware_image':
-        'the SQE microcode (a630_sqe.fw): nothing submits a ring yet, so carrying it would only put '
-        'dead bytes in the payload',
-    'native_adreno_sqe_firmware_image_size':
-        'the SQE size, absent together with the image',
-}
+ABSENT = {}
 
 WEAK = re.compile(r'extern\s+"C"\s+const\s+(\w[\w\s\*]*?)\s+(native_adreno_\w+?)\s*(\[\])?\s*'
                   r'__attribute__\(\(weak\)\)')
@@ -64,8 +85,9 @@ def fail(message):
     print(f'FAIL: {message}')
 
 
-def load_generator():
-    spec = importlib.util.spec_from_file_location('gen_gmu_firmware', GENERATOR)
+def load_generator(kind):
+    script, _ = GENERATORS[kind]
+    spec = importlib.util.spec_from_file_location('gen_' + kind + '_firmware', ROOT / script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -85,15 +107,14 @@ def read_generated(generator):
     source = OUT_DIR / generator.SOURCE_NAME
     for path in (header, source):
         if not path.exists():
-            fail(f'{path.name}: missing; run scripts/gen-gmu-firmware.py first')
+            fail(f'{path.name}: missing; run {generator.__name__} first')
             return '', ''
     return header.read_bytes().decode('utf-8'), source.read_bytes().decode('utf-8')
 
 
-def check_supplied(name, header, source, driver_has):
-    want = SUPPLIED[name]
-    ctype = want['type']
-    is_array = want['shape'] == 'array'
+def check_supplied(name, header, source, driver_has, spec):
+    ctype = spec['type']
+    is_array = spec['shape'] == 'array'
     if name not in driver_has:
         fail(f'{name}: the archive defines it, the driver no longer declares it weak; '
              'drop it from SUPPLIED so the list stays true')
@@ -106,29 +127,22 @@ def check_supplied(name, header, source, driver_has):
         fail(f'{name}: the driver declares it as {"an array" if driver_is_array else "a scalar"}, '
              f'the board defines {"an array" if is_array else "a scalar"}')
 
+    bytes_macro = spec['bytes']
+    alias = spec['alias']
     if is_array:
-        declared = 'extern const ' + ctype + ' ' + name + '[SDM845_GMU_FIRMWARE_BYTES];'
+        declared = 'extern const ' + ctype + ' ' + name + '[' + bytes_macro + '];'
         definition = re.compile(r'extern\s+const\s+' + ctype + r'\s+' + name +
-                                r'\s*\[\s*SDM845_GMU_FIRMWARE_BYTES\s*\]\s*'
-                                r'__attribute__\(\(alias\("Sdm845GmuFirmwareImage"\)\)\)\s*;')
+                                r'\s*\[\s*' + bytes_macro + r'\s*\]\s*'
+                                r'__attribute__\(\(alias\("' + alias + r'"\)\)\)\s*;')
     else:
         declared = 'extern const ' + ctype + ' ' + name + ';'
         definition = re.compile(r'\nconst\s+' + ctype + r'\s+' + name +
-                                r'\s*=\s*SDM845_GMU_FIRMWARE_BYTES\s*;')
+                                r'\s*=\s*' + bytes_macro + r'\s*;')
     if declared not in header:
         fail(f'the generated header does not declare {name} as "{declared}" '
-             f'({want["why"]})')
+             f'({spec["why"]})')
     if not definition.search(source):
-        fail(f'the generated source does not define {name} the way the driver expects ({want["why"]})')
-
-
-def check_absent(name, header, source, driver_has):
-    if name not in driver_has:
-        fail(f'{name}: listed as deliberately absent, the driver no longer declares it; '
-             'drop it from ABSENT so the list stays true')
-    for text, label in ((header, 'header'), (source, 'source')):
-        if re.search(r'\b' + name + r'\b', text):
-            fail(f'the generated {label} mentions {name}, which is absent by decision ({ABSENT[name]})')
+        fail(f'the generated source does not define {name} the way the driver expects ({spec["why"]})')
 
 
 def main():
@@ -145,24 +159,25 @@ def main():
             fail(f'{name}: the driver declares it weak and this check has not classified it as supplied '
                  'or absent')
 
-    generator = load_generator()
-    generator.generate(out_dir=OUT_DIR, blob=BLOB, quiet=True)
-    header, source = read_generated(generator)
+    generated = {}
+    for kind, (_, blob) in GENERATORS.items():
+        generator = load_generator(kind)
+        generator.generate(out_dir=OUT_DIR, blob=ROOT / blob, quiet=True)
+        generated[kind] = read_generated(generator)
     if failures:
         print(f'check-driver-symbols: {len(failures)} failure(s)')
         return 1
 
-    for name in SUPPLIED:
-        check_supplied(name, header, source, driver_has)
-    for name in ABSENT:
-        check_absent(name, header, source, driver_has)
+    for name, spec in SUPPLIED.items():
+        header, source = generated[spec['generator']]
+        check_supplied(name, header, source, driver_has, spec)
 
     if failures:
         print(f'check-driver-symbols: {len(failures)} failure(s)')
         return 1
     print(f'ok: the {len(driver_has)} native_adreno weak globals {DRIVER.name} declares are accounted '
-          f'for - {len(SUPPLIED)} defined by the generated firmware (the image as an alias of '
-          f'Sdm845GmuFirmwareImage, its size 64-bit), {len(ABSENT)} absent by decision')
+          f'for - {len(SUPPLIED)} defined by the two generated firmware images (each image as an alias '
+          f'of its own array, each size 64-bit), {len(ABSENT)} absent by decision')
     return 0
 
 

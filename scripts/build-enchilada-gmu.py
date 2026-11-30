@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Build the board GPU and display objects (SDM845 GCC votes, GPUCC, DISPCC, the panel power sequence, the apps RSC transport, the first RPMh voter that uses it, the command DB reader that hands that voter its address, the caller that joins the three, the DSI link, the DSI command transport, the display order, the GMU firmware image, GMU SMMU, GMU, the board spans, the window binder, the window adapters, the order, the board entry) into one archive.
+"""Build the board GPU and display objects (SDM845 GCC votes, GPUCC, DISPCC, the panel power sequence, the apps RSC transport, the first RPMh voter that uses it, the command DB reader that hands that voter its address, the caller that joins the three, the UFS host, the DSI link, the DSI command transport, the display order, the GMU firmware image, the SQE firmware image, GMU SMMU, GMU, the board spans, the window binder, the window adapters, the order, the board entry) into one archive.
 
 The twenty board sources are plain C and call the pinned kits/AdrenoFirmware HFI transport. Those kit
 objects are deliberately NOT compiled here: component:Adreno650 (scripts/build-adreno650.py) already
@@ -8,11 +8,17 @@ compiles AdrenoFirmware.c, AdrenoHfi.c, AdrenoHfiStartup.c and AdrenoHfiVotes.c 
 build/adreno740/libAdreno740.a, and both archives are force-loaded into the kernel, so a second copy
 here would define every one of those symbols twice. This archive is board code only.
 
-Sdm845GmuFirmware.c is generated from firmware/a630_gmu.bin by scripts/gen-gmu-firmware.py at the start
-of every build: the image is data the cold start copies, and the archive has to carry it because a
-payload has no file system to read it from. The generator checks the blob's size and SHA-256 first.
-Compilation reuses the XNU build record of an existing kernel C file so the flags, include paths and
-target triple are exactly the kernel's; only the source and the output object are substituted.
+Two sources are generated images rather than hand-written code:
+
+  Sdm845GmuFirmware.c  from firmware/a630_gmu.bin by scripts/gen-gmu-firmware.py
+  Sdm845SqeFirmware.c  from firmware/a630_sqe.fw  by scripts/gen-sqe-firmware.py
+
+Both are data the driver copies (the GMU image into the GMU's firmware region, the SQE image into the
+CP's instruction buffer), and the archive has to carry them because a payload has no file system to
+read them from. Each generator checks its blob's size and SHA-256 first; the SQE one also strips the
+four-byte file header and pins the microcode version word. Compilation reuses the XNU build record of
+an existing kernel C file so the flags, include paths and target triple are exactly the kernel's; only
+the source and the output object are substituted.
 """
 import importlib.util
 import json
@@ -34,6 +40,14 @@ def load_firmware_generator():
     return module
 
 
+def load_sqe_generator():
+    script = ROOT / 'scripts/gen-sqe-firmware.py'
+    spec = importlib.util.spec_from_file_location('gen_sqe_firmware', script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 SOURCES = [
     (ROOT / 'package/Sdm845Gcc.c', OUT / 'Sdm845Gcc.o'),
     (ROOT / 'package/Sdm845Gpucc.c', OUT / 'Sdm845Gpucc.o'),
@@ -48,6 +62,7 @@ SOURCES = [
     (ROOT / 'package/Sdm845DsiPanel.c', OUT / 'Sdm845DsiPanel.o'),
     (ROOT / 'package/Sdm845DisplayBringUp.c', OUT / 'Sdm845DisplayBringUp.o'),
     (OUT / 'Sdm845GmuFirmware.c', OUT / 'Sdm845GmuFirmware.o'),
+    (OUT / 'Sdm845SqeFirmware.c', OUT / 'Sdm845SqeFirmware.o'),
     (ROOT / 'package/Sdm845Gmu.c', OUT / 'Sdm845Gmu.o'),
     (ROOT / 'package/Sdm845GmuSmmu.c', OUT / 'Sdm845GmuSmmu.o'),
     (ROOT / 'package/Sdm845GmuBoardConfig.c', OUT / 'Sdm845GmuBoardConfig.o'),
@@ -70,6 +85,7 @@ def main():
     if not RECORD.exists():
         raise SystemExit(f'missing XNU build record: {RECORD}')
     load_firmware_generator().generate(out_dir=OUT, quiet=True)
+    load_sqe_generator().generate(out_dir=OUT, quiet=True)
     record = json.loads(RECORD.read_text().strip().rstrip(','))
     arguments = record['arguments']
     for source, obj in SOURCES:

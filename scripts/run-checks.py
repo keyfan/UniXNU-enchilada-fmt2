@@ -69,6 +69,7 @@ CHECKS = [
     ("archives-linked", "check-archives-linked.py", [], ("pre",), False),
     ("dsi-blobs", "check-dsi-command-blobs.py", [], ("pre",), False),
     ("gmu-firmware", "check-gmu-firmware.py", [], ("pre",), False),
+    ("sqe-firmware", "check-sqe-firmware.py", [], ("pre",), False),
     ("gmu-pdc-writes", "check-gmu-pdc-writes.py", [], ("pre",), False),
     ("gmu-fal-writes", "check-gmu-fal-writes.py", [], ("pre",), False),
     ("gmu-dcvs-writes", "check-gmu-dcvs-writes.py", [], ("pre",), False),

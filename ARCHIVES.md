@@ -135,8 +135,8 @@ when the component is selected, and refuses a `-force_load` token that lost its
 `package/Sdm845GpuBringUp.c`, `package/Sdm845GpuProbe.c`,
 `package/Sdm845GpuAttach.c`, `package/Sdm845Ufs.c` and `package/Sdm845DisplayBringUp.c` are board code, not components: they need an archive
 entry of their own, `build-enchilada-gmu.py`, which compiles exactly those
-twenty handwritten sources plus the generated `Sdm845GmuFirmware.c` — twenty-one
-objects in all — into
+twenty handwritten sources plus the generated `Sdm845GmuFirmware.c` and
+`Sdm845SqeFirmware.c` — twenty-two objects in all — into
 `build/enchilada-gmu/libEnchiladaGmu.a`. The firmware object is generated from
 `firmware/a630_gmu.bin` at the start of every build, because the cold start copies
 the image and a payload has no file system to read it from; the blob is committed
@@ -146,6 +146,18 @@ generated object also defines the driver's two weak names --
 `native_adreno_firmware_image_size` as a `uint64_t` -- because
 `NativeAdrenoService.cpp` looks for them by address and not by header;
 `scripts/check-driver-symbols.py` holds the two sides together.
+
+The SQE microcode rides the same object. `firmware/a630_sqe.fw` is the file as the
+vendor partition stores it — 31,980 bytes, of which the first four are a header the
+firmware loader strips (`adreno_fw_create_bo()` allocates `fw->size - 4` and copies
+`&fw->data[4]`) — so `scripts/gen-sqe-firmware.py` commits the payload's own hash,
+31,976 bytes of it, and `scripts/check-sqe-firmware.py` re-hashes both halves and the
+generated C. The payload's first dword is microcode version `0x016EE187`; Linux
+refuses anything below `0x190` for an a630 because that gate protects the
+`WHERE_AM_I` opcode, and this port may use 1.87 because it never emits that opcode.
+The generated object defines `native_adreno_sqe_firmware_image` and its `uint64_t`
+size, and the service refuses to start the CP when neither is linked instead of
+letting `CP_SQE_INSTR_BASE` point at zeros.
 
 The host tests cover each module alone and, since this round, the composition too:
 `package/test_sdm845gpupath.c` runs the production steps of all four stages in one
