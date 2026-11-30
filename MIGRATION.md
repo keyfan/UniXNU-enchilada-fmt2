@@ -3662,7 +3662,7 @@ gpu-sid), a free context bank and a free stream-match slot; bank=%u asid=%u sid=
 uses `c->cbndx`, and that the driver calls the bank selector; the host test covers an empty table (bank
 0), a table whose bank 0 belongs to stream 4 (stream 5 takes bank 1), a stream that keeps its own bank,
 a third bank, a full table that refuses with zero writes, and an install that reports
-`hr.cbndx == 1u && hr.bank_scanned == 8u && hr.smr_index == 1u`. Twenty-eight mutations in
+`hr.cbndx == 1u && hr.bank_scanned == 8u && hr.smr_index == 1u`. Thirty-one mutations in
 `work/tmp/gmu_smmu_negatives.py` cover every rule.
 
 ## The command DB names its own version
@@ -3723,3 +3723,24 @@ two dwords, then `0x0808` with value 1, then the packet; the a7xx case asserts t
 `base < cntl < submit` inside `run()`, the two test pins and the header sentence. Eight mutations in
 `work/tmp/cp_sqe_enable_negatives.py` cover the constants, the missing write, a write moved after the packet, a
 dropped `a6xx &&` guard and each test pin.
+
+## Two SMMU contexts, two banks
+
+The cold start builds two translation contexts: the GMU's, for the firmware's own traffic (`iommus =
+<&adreno_smmu 5>`), and the GPU's, for the ring, the SQE image and the power-up list (`iommus =
+<&adreno_smmu 0>`). Both were created with the same `bank` and `asid` values, and that is not harmless:
+`NativeAdrenoGpuContext::bringUp()` prepares a domain for the bank it is handed and `smmu_.program(io)`
+writes that bank's `TTBR0`, `TCR`, `TCR2` and `SCTLR` (`ArmSmmu4K`'s prepare/program pair). Programming
+the GMU's bank a second time therefore replaces the page tables the GMU context had just installed, and
+the HFI queues and firmware image it had mapped stop translating - the cold start's own work, undone by
+the line after it.
+
+The driver now asks `Sdm845GmuSmmuSelectBank(&pick_io, 0u, &gpu_bank, &gpu_bank_scanned)` for the GPU
+stream's own bank, after the GMU's entry is already in the stream-match table. The selector marks the
+bank named by every live entry, so the answer skips the bootloader's stream 4 (bank 0 on this machine)
+as well as the GMU's newly taken bank. `package/test_sdm845gmusmmu.c` pins the picture: stream 4 in
+bank 0, stream 5 in bank 1, and stream 0 answered with bank 2.
+
+`scripts/check-gmu-smmu.py` holds the two calls and forbids the GPU context attaching on `bank`; three
+more mutations in `work/tmp/gmu_smmu_negatives.py` cover the borrowed bank, a driver that stops asking
+the selector, and the deleted test case.

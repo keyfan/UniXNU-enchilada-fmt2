@@ -292,6 +292,10 @@ def check_tests(root, problems):
         ("hc.cbndx = SDM845_SMMU_BANK_ANY;", "the install is not exercised with BANK_ANY"),
         ("hr.cbndx == 1u && hr.bank_scanned == 8u && hr.smr_index == 1u",
          "the install does not report the bank it chose"),
+        ("g.r[0x804 / 4] = 0x80000005u; g.r[0xc04 / 4] = 0x00000001u;",
+         "no case shows the GPU's bank skipping the two live ones"),
+        ("bank == 2u && scanned == 8u && g.writes == 0u",
+         "the GPU bank case does not pin the third bank"),
     ):
         if needle not in test:
             problems.append(f"{TEST}: {message}")
@@ -309,8 +313,6 @@ def check_driver(root, problems):
     # The GMU's slot is the GMU's: handing it to the GPU context is the defect this rule exists for.
     if "const unsigned gpu_slots[1]={slot};" in service:
         problems.append(f"{SERVICE}: the GPU context still borrows the GMU's stream-match slot")
-    if "no free stream-match slot for the GPU stream" not in raw:
-        problems.append(f"{SERVICE}: a full table does not stop the GPU context from attaching")
     # The GMU's own stream is in the node's iommus. Demanding it again as gpu-sid is the redundancy
     # this rule removes: the tree already answered, and a payload copy can only disagree with it.
     if "tree_sid_=sids[0];tree_sid_valid_=true;" not in service:
@@ -335,6 +337,17 @@ def check_driver(root, problems):
 
     if "Sdm845GmuSmmuSelectSlot(&pick_io,sid,&slot,&scanned)" not in service:
         problems.append(f"{SERVICE}: the GMU context does not take its slot from the selector")
+    # The GPU context programs its own bank's TTBR0/TCR/SCTLR, so the GMU's bank must not be handed to it:
+    # the second program would replace the firmware's page tables. It asks the same selector, after the
+    # GMU's entry is already in the table, and attaches on the bank that came back.
+    if "Sdm845GmuSmmuSelectBank(&pick_io,0u,&gpu_bank,&gpu_bank_scanned)" not in service:
+        problems.append(f"{SERVICE}: the GPU context does not ask for its own context bank")
+    if "smmu_base,smmu_bytes,gpu_bank_index,asid,gpu_slots,gpu_sids" not in service:
+        problems.append(f"{SERVICE}: the GPU context does not attach on the bank the selector chose")
+    if "smmu_base,smmu_bytes,bank,asid,gpu_slots,gpu_sids" in service:
+        problems.append(f"{SERVICE}: the GPU context still programs the GMU's context bank")
+    if "no free %s for the GPU stream" not in raw:
+        problems.append(f"{SERVICE}: a full bank table does not stop the GPU context from attaching")
     # The kit's contract is why one slot cannot carry two streams; quote it so the rule has a reason.
     streams = read(root / STREAMS)
     if "implicit slot selection" not in streams:
@@ -364,7 +377,8 @@ def main():
         "slot through one selector instead of assuming slot 0 (reusing a match, taking the first "
         "free entry, refusing a full table before any write), chooses the context bank from the same "
         "live table instead of defaulting to bank 0 the machine already routes stream 4 into, the "
-        "driver asks those selectors for its own bank and stream instead of borrowing the GMU's, "
+        "driver asks those selectors for its own bank and stream instead of borrowing the GMU's (the GPU "
+        "context programs the bank it gets, so sharing the GMU's would replace the firmware's page tables), "
         "takes the GMU's stream from the node's iommus so only the asid remains a boot argument, and "
         "the board default (stream 5) agrees with the tree while the measured SMR0 = 0x80000004 stays "
         "recorded"

@@ -463,16 +463,24 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                          * the GMU's slot: the attach would find a valid SMR for a different SID and
                          * refuse with Busy. The selector built above (pick_io) answers where stream 0
                          * can live; it reads the table and writes nothing. */
-                        uint32_t gpu_slot=0;
-                        unsigned gpu_scanned=0;
-                        if(!Sdm845GmuSmmuSelectSlot(&pick_io,0u,&gpu_slot,&gpu_scanned)) {
-                            IOLog("NativeAdreno: no free stream-match slot for the GPU stream; "
-                                "ring stays unbuilt\n");
+                        uint32_t gpu_slot=0,gpu_bank=0;
+                        unsigned gpu_scanned=0,gpu_bank_scanned=0;
+                        const bool gpu_slot_known=Sdm845GmuSmmuSelectSlot(&pick_io,0u,&gpu_slot,&gpu_scanned);
+                        /* The GPU context programs its bank's TTBR0/TCR/SCTLR (ArmSmmu4K prepare, then
+                         * program), so handing it the GMU's bank would replace the firmware's page tables
+                         * with the ring's and the HFI queues would stop translating. The selector reads the
+                         * live table -- which now also carries the GMU's own entry -- and answers the lowest
+                         * bank no live entry names, so the two contexts cannot land on one bank. */
+                        const bool gpu_bank_known=Sdm845GmuSmmuSelectBank(&pick_io,0u,&gpu_bank,&gpu_bank_scanned);
+                        if(!gpu_slot_known || !gpu_bank_known) {
+                            IOLog("NativeAdreno: no free %s for the GPU stream; ring stays unbuilt\n",
+                                gpu_slot_known?"context bank":"stream-match slot");
                         } else {
                         const unsigned gpu_slots[1]={static_cast<unsigned>(gpu_slot)};
                         const unsigned gpu_sids[1]={0u};
+                        const unsigned gpu_bank_index=static_cast<unsigned>(gpu_bank);
                         const IOReturn gpu_status=NativeAdrenoGpuContextBringupRoutes(
-                            smmu_base,smmu_bytes,bank,asid,gpu_slots,gpu_sids,1,nullptr,&gpu_report);
+                            smmu_base,smmu_bytes,gpu_bank_index,asid,gpu_slots,gpu_sids,1,nullptr,&gpu_report);
                         if(gpu_status) {
                             IOLog("NativeAdreno: GPU context stopped at step %u status 0x%x; ring stays unbuilt\n",
                                 gpu_report.step,gpu_status);
@@ -489,8 +497,9 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                 fence_iova=buffers[2].iova;
                                 pwrup_iova=buffers[3].iova;
                                 gpu_context_ready_=true;
-                                IOLog("NativeAdreno: GPU context ready ttbr0=0x%llx sqe=0x%llx ring=0x%llx "
-                                    "memptrs=0x%llx pwrup=0x%llx\n",
+                                IOLog("NativeAdreno: GPU context ready bank=%u ttbr0=0x%llx sqe=0x%llx "
+                                    "ring=0x%llx memptrs=0x%llx pwrup=0x%llx\n",
+                                    gpu_bank_index,
                                     static_cast<unsigned long long>(gpu_report.ttbr0),
                                     static_cast<unsigned long long>(sqe_iova),
                                     static_cast<unsigned long long>(ring_iova),

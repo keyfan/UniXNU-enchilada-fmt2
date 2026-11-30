@@ -194,6 +194,21 @@ int main(void)
             assert(h.r[0x800 / 4] == 0x80000004u);              /* stream 4 untouched */
         }
     }
+    /* The GPU context's stream 0 must not land on the GMU's bank either: the GMU install chose bank 1
+     * because stream 4 already names bank 0, and the selector for stream 0 must skip both live banks and
+     * answer bank 2. Two contexts on one bank would have the second program replace the first's page
+     * tables through ArmSmmu4K's prepare/program pair. */
+    {
+        Fake g; memset(&g, 0, sizeof(g));
+        unsigned scanned = 0;
+        uint32_t bank = 0;
+        Sdm845GmuSmmuIo gio = {&g, f_read, f_write, f_barrier, f_wait};
+        g.r[0x004 / 4] = 0x20008005u;
+        g.r[0x800 / 4] = 0x80000004u; g.r[0xc00 / 4] = 0x00000000u;
+        g.r[0x804 / 4] = 0x80000005u; g.r[0xc04 / 4] = 0x00000001u;
+        assert(Sdm845GmuSmmuSelectBank(&gio, 0u, &bank, &scanned) == 1);
+        assert(bank == 2u && scanned == 8u && g.writes == 0u);
+    }
     puts("sdm845-gmu-smmu: geometry, defaults, install, the selector, refusals and fault decode passed");
     return 0;
 }
