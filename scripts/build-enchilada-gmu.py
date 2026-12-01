@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build the board GPU and display objects (SDM845 GCC votes, GPUCC, DISPCC, the panel power sequence, the apps RSC transport, the first RPMh voter that uses it, the command DB reader that hands that voter its address, the caller that joins the three, the UFS host, the DSI link, the DSI command transport, the display order, the GMU firmware image, the SQE firmware image, GMU SMMU, GMU, the board spans, the window binder, the window adapters, the order, the board entry) into one archive.
 
-The twenty board sources are plain C and call the pinned kits/AdrenoFirmware HFI transport. Those kit
+The twenty-four board sources are plain C and call the pinned kits/AdrenoFirmware HFI transport. Those kit
 objects are deliberately NOT compiled here: component:Adreno650 (scripts/build-adreno650.py) already
 compiles AdrenoFirmware.c, AdrenoHfi.c, AdrenoHfiStartup.c and AdrenoHfiVotes.c into
 build/adreno740/libAdreno740.a, and both archives are force-loaded into the kernel, so a second copy

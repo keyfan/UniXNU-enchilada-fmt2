@@ -1,4 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* REFERENCE ONLY -- pipa's Adreno 650 (SM8250) cold start, kept because this board's GMU
+ * port was derived from it line by line. It is NOT built by scripts/build-enchilada-gmu.py
+ * and it is NOT this board's implementation: the live one is package/Sdm845Gmu.c, whose
+ * GMU block is 0x506a000 and not the 0x3d6a000 named below. Do not wire anything to this
+ * file; a change that belongs on the board belongs in Sdm845Gmu.c. */
 /* pipa's Adreno 650 GMU cold start, after UniXNU-sheng's ShengGmu.c (Adreno 740), in the order of Linux v6.6 a6xx_gmu.c
  * for the a650 family: a6xx_gmu_rpmh_init (the GPU RSC and, with the PDC sequence held by the AOP, only the PDC start),
  * a6xx_rpmh_stop, then a6xx_gmu_resume's cold path (a6xx_gmu_fw_start: the FAL interfaces, register retention, the RSC

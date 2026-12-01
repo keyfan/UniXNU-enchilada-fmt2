@@ -5256,3 +5256,30 @@ timebase of 24 MHz, a cpu `reg` of `0x900`, `cpu0` waiting instead of running,
 that is not `J120AP`, a `darwinboot-memory-size` below the 256 MiB floor
 the generator accepts, `arm-io` renamed to `arm-xi`, its `#address-cells` cut to one, `kern.maxvnodes` renamed out of `defaults` and a blanked `product-id`. The clean run is repeated before and after, so a
 mutation that breaks the fixture cannot be mistaken for a passing control.
+
+## The reference copy is not the board's cold start
+
+`package/A650Gmu.c` and `package/A650Gmu.h` are pipa's Adreno 650 cold start -- the file the
+SDM845 port was derived from, line by line. They name the SM8250 GMU block `0x3d6a000`, the
+RSCC block `0x3de0000` and the PDC block `0xb290000`; this handset's GMU is at `0x506a000` and
+its cold start is `package/Sdm845Gmu.c`. Nothing includes the reference header and the archive
+recipe never listed its source, so it has been dead weight since the fork -- which is exactly
+why it is dangerous: the next editor looking for "the GMU cold start" in `package/` finds two
+files, and only one of them runs.
+
+`scripts/check-board-archive.py` now holds that apart. Its first rules were about the recipe's
+own list (a package source the recipe forgets is never compiled, a listed source that does not
+exist, an object not named after its source, and the archive the board actually force-loads).
+The rules added here are the other half: the reference copy must not be in the list, both
+reference files must carry `REFERENCE ONLY` in their first ten lines, and no other file in
+`package/` may include `A650Gmu.h`. The recipe's own prose is checked too -- it said "The
+twenty board sources" while `package/` held twenty-four, which is the kind of sentence that
+makes a reviewer stop counting.
+
+Ten mutations under `work/tmp/board_archive_negatives.py` are each caught, and the untouched
+tree prints:
+
+    ok: the board archive compiles all 24 Sdm845 sources in package/ (none omitted, none
+    phantom, every object named after its source) into build/enchilada-gmu/libEnchiladaGmu.a,
+    which board.toml force-loads, and the Adreno 650 reference (A650Gmu.c, A650Gmu.h) is
+    marked 'REFERENCE ONLY' and compiled nowhere

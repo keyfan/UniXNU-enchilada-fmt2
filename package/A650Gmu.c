@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* REFERENCE ONLY -- see A650Gmu.h. This is pipa's Adreno 650 (SM8250) cold start, compiled
+ * by nothing here; the board's implementation is package/Sdm845Gmu.c. */
 #include "A650Gmu.h"
 #include "AdrenoFirmware.h"
 #include "AdrenoHfiVotes.h"
