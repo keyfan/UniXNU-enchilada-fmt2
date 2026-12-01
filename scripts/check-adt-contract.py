@@ -190,6 +190,49 @@ def check_defaults(tree, problems):
         problems.append('defaults: kern.maxvnodes is missing, so the kernel keeps the built-in 1024')
 
 
+def check_arm_io(tree, problems):
+    """`arm-io` is the node XNU's platform glue walks to find the bus."""
+    arm_io = tree.child('arm-io')
+    if arm_io is None:
+        problems.append('root: there is no arm-io node')
+        return
+    if arm_io.text('device_type') != 'arm-io':
+        problems.append(f'arm-io: device_type is {arm_io.text("device_type")!r}, not "arm-io"')
+    for key in ('#address-cells', '#size-cells'):
+        if key not in arm_io.properties:
+            problems.append(f'arm-io: the {key} property is missing')
+        elif arm_io.u32(key) != 2:
+            problems.append(f'arm-io: {key} is {arm_io.u32(key)}, and every cell in this tree is 64-bit')
+    if 'ranges' not in arm_io.properties:
+        problems.append('arm-io: ranges is missing, so nothing maps the child bus space')
+
+
+def check_product(tree, problems):
+    """The product identity the kernel's platform expert reports."""
+    product = tree.child('product')
+    if product is None:
+        problems.append('root: there is no product node')
+        return
+    for key in ('product-name', 'product-id'):
+        if key not in product.properties or not product.properties[key].split(b'\0')[0]:
+            problems.append(f'product: {key} is missing or empty')
+    if product.text('artwork-device-idiom') != 'pad':
+        problems.append(f'product: artwork-device-idiom is {product.text("artwork-device-idiom")!r}, and this handset is a pad')
+
+
+def check_options(tree, problems):
+    """`options` is present and deliberately empty; a value here would override the build."""
+    options = tree.child('options')
+    if options is None:
+        problems.append('root: there is no options node')
+        return
+    if options.children:
+        problems.append(f'options: it carries {len(options.children)} children, and this board overrides nothing through it')
+    extra = [key for key in options.properties if key != 'name']
+    if extra:
+        problems.append(f'options: it carries {extra}, and this board overrides nothing through it')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--adt', type=Path, default=DEFAULT_ADT)
@@ -213,6 +256,9 @@ def main():
     count = check_cpus(tree, problems)
     check_psci(tree, problems)
     check_defaults(tree, problems)
+    check_arm_io(tree, problems)
+    check_product(tree, problems)
+    check_options(tree, problems)
 
     if problems:
         for problem in problems:
@@ -221,6 +267,7 @@ def main():
     print(f'ok: {args.adt.name} is an Apple device tree ({len(args.adt.read_bytes())} bytes) whose root '
           f'carries the {len(ROOT_PROPERTIES)} properties and {len(ROOT_CHILDREN)} children XNU walks, whose chosen node maps '
           f'0x80000000 + {dram_size:#x} -- the same fold board.toml payload.dram_size declares -- '
+          f'whose arm-io node declares the two-cell bus geometry, whose product node names the pad, '
           f'and whose {count} cpu nodes carry the MPIDR affinities, the {TIMEBASE} Hz timebase and '
           f'the running/waiting states the kernel reads')
     return 0

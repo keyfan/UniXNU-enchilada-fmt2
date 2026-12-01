@@ -5249,10 +5249,10 @@ not in the generator would have handed the kernel a window larger than the
 phone decodes. `check-adt-contract.py` compares the two files directly and
 refuses a tree whose fold disagrees.
 
-Nine mutations under `work/tmp/adt_contract_negatives.py` are each caught:
+The other three nodes are checked too, because the same walk reads them: `arm-io` must keep `device_type = arm-io` and the two-cell bus geometry with a `ranges` map, `product` must name the pad and carry a non-empty `product-id`, `defaults` must keep `kern.maxvnodes`, and `options` must stay an empty node -- a value there would override the build from the tree. Thirteen mutations under `work/tmp/adt_contract_negatives.py` are each caught:
 `dram-size` back to `0x1fc8a0000`, `dram-base` moved to `0x88000000`, a cpu
 timebase of 24 MHz, a cpu `reg` of `0x900`, `cpu0` waiting instead of running,
 `psci` claiming `arm,psci-0.2`, a model that is not an iPad, a `compatible`
-that is not `J120AP`, and a `darwinboot-memory-size` below the 256 MiB floor
-the generator accepts. The clean run is repeated before and after, so a
+that is not `J120AP`, a `darwinboot-memory-size` below the 256 MiB floor
+the generator accepts, `arm-io` renamed to `arm-xi`, its `#address-cells` cut to one, `kern.maxvnodes` renamed out of `defaults` and a blanked `product-id`. The clean run is repeated before and after, so a
 mutation that breaks the fixture cannot be mistaken for a passing control.
