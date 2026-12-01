@@ -5226,7 +5226,7 @@ old double gate restored, the arming condition dropping the symbol, stage 4
 selected by another key, the board setting both modes, the board setting a key
 nobody reads, and a delay outside the range.
 
-## The page-table pool is sized in pages, and the board is sized in bytes
+## The pool covers the window DarwinBoot hands the kernel
 
 `native-4k-bootstrap-capacity.patch` reserves a pool of `BOOTSTRAP_TABLE_SIZE`
 bytes for the small tables `start.s` builds with the MMU still off, and teaches
@@ -5240,31 +5240,50 @@ Stopping there is the safe choice, but it is also silent: the MMU is off,
 nothing can print, and the CPU spins in `Lbootstrap_tables_exhausted` until the
 watchdog resets the phone. From the outside that is a kernel that never
 started, which is exactly the symptom this port spent a month on. So the pool
-is a hardware fact and not a constant. At 4 KiB with 2 MiB blocks one table
-covers 1 GiB, and the mapping needs
+is a hardware fact and not a constant.
 
-    two roots  +  tables(0x80000000, dram)  +  tables(0xfffffff007004000, dram)
+What it must cover is the *window* DarwinBoot hands the kernel, not the DRAM.
+At 4 KiB with 2 MiB blocks one table covers 1 GiB, and that window is
+`[payload.adt] owned_memory_size`: it is written into
+/chosen as `darwinboot-memory-size`, DarwinBoot reads that property into
+`WindowSize` and stores `Args->MemorySize = WindowSize`, `start.s` loads the same
+word as `BA_MEM_SIZE` and sizes both mappings with it, and `arm_vm_init()` takes
+`mem_size` from `args->memSize`. `payload.dram_size` describes the /memory node
+instead and is only an upper bound, because a window larger than the DRAM cannot
+be allocated. The mapping needs
+
+    two roots  +  tables(0x80000000, window)  +  tables(0xfffffff007004000, window)
 
 The physical base is gigabyte-aligned; the kernel's virtual base is not -- it
 sits `0x07004000` into a gigabyte, so its mapping needs one more table than the
-physical one. For this board, `0x80000000 + 0x17d4a0000`, that is 2 + 6 + 7 =
-15 of the 16 pages the patch reserves, one to spare.
+physical one. For this board the window is `0x80000000`, two gigabytes, so the
+mapping needs 2 + 2 + 3 = 7 of the 16 pages the patch reserves, nine to spare.
+The 5.96 GiB the memory node declares would need 2 + 6 + 7 = 15, and the pool
+covers any window up to `0x1b8e00000`, 6.89 GiB; an 8 GiB window -- the largest
+`owned_memory_size` may be -- needs 19 and would spin in
+`Lbootstrap_tables_exhausted`.
 
 `scripts/check-bootstrap-pool.py` holds that arithmetic to `board.toml`, to the
 patch's own define and to the kernel's link address, and prints the slack:
 
-    ok: the 4 KiB bootstrap pool's 16 pages cover the 15 the mapping of
-    0x80000000+0x17d4a0000 needs (2 roots, 6 physical tables, 7 virtual tables
-    from 0xfffffff007004000) with 1 to spare
+    ok: the kernel is handed 0x80000000 (the board's owned_memory_size), the
+    mapping needs 7 of the patch's 16 pages (2 roots, 2 physical tables, 3
+    virtual tables from 0xfffffff007004000) with 9 to spare, and the pool
+    covers any window up to 0x1b8e00000 while the memory node declares
+    0x17d4a0000
 
-It is worth pinning because the number that used to be in this file would not
-have fit. `payload.dram_size` claimed `0x1fc8a0000` for a few rounds -- 133 MiB
-of memory the phone does not decode -- and that mapping needs 2 + 8 + 9 = 19
-pages: the pool would have been exhausted before the MMU came on, and the phone
-would have looped with no console at all. The same is true of an 8 GiB board.
-Six mutations under `work/tmp/bootstrap_pool_negatives.py` are each caught: the
-old overclaim, an 8 GiB size, a pool cut to 14 pages, the cursor branch removed,
-and the end-of-pool arithmetic no longer derived from `BOOTSTRAP_TABLE_BYTES`.
+For two rounds this check measured `payload.dram_size` instead. That is the
+/memory node, and the kernel never receives it: the check proved a 15-page fit
+for a mapping of 7 pages, and it would have accepted an 8 GiB window that does
+not fit. The old 133 MiB overclaim in `payload.dram_size` (`0x1fc8a0000`) is
+still worth remembering, but its cost was the /memory node, not this pool. The
+check now also refuses a window larger than the memory node declares and reports
+the pool's capacity, and a board that names no window falls back to DarwinBoot's
+256 MiB default rather than to an invented one. Six mutations under
+`work/tmp/bootstrap_pool_negatives.py` are each caught: an 8 GiB window, a
+window past the memory node, a pool cut to six pages, the cursor branch
+removed, the end-of-pool arithmetic no longer derived from
+`BOOTSTRAP_TABLE_BYTES`, and that window-less board.
 
 The magenta bar in the next section is the empirical half of the same fact: it
 only appears if the tables were built -- i.e. if the pool was not exhausted.
