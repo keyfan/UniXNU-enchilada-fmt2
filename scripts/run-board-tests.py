@@ -74,6 +74,15 @@ TESTS = {
     # modelled as a register file whose clock-off bits only clear on a write.
     'test_sdm845ufspower': COMMON + ['package/Sdm845UfsPower.c', 'package/test_sdm845ufspower.c'],
     'test_sdm845gmusmmu': COMMON + ['package/Sdm845GmuSmmu.c', 'package/test_sdm845gmusmmu.c'],
+    # The tables the context bank is installed with: built by the SMMU kit, walked back here
+    # through the raw pool so every span's leaves have to reach the physical page the caller
+    # named, at the attribute index the installed MAIR describes.
+    'test_sdm845gmusmmutable': WITH_KITS + ['-I', 'kits/ArmSmmu4K',
+                                         'package/Sdm845GmuSmmuTable.c',
+                                         'package/Sdm845GmuBoardConfig.c',
+                                         'package/Sdm845GmuSmmu.c',
+                                         'kits/ArmSmmu4K/ArmSmmu4K.c',
+                                         'package/test_sdm845gmusmmutable.c'],
     # One cold boot, both compositions: the GPU path and the display path share one GPLL0
     # register, so this is the only test that can see an order-dependent clobber.
     'test_sdm845bootpath': WITH_KITS + ['-I', 'build/enchilada-gmu',

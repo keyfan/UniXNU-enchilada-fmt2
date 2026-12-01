@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: seventy-four checks in the table, `all-checks True` over
-the seventy-six rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: seventy-five checks in the table, `all-checks True` over
+the seventy-seven rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -5444,7 +5444,7 @@ exist, an object not named after its source, and the archive the board actually 
 The rules added here are the other half: the reference copy must not be in the list, both
 reference files must carry `REFERENCE ONLY` in their first ten lines, and no other file in
 `package/` may include `A650Gmu.h`. The recipe's own prose is checked too -- it said "The
-twenty board sources" while `package/` held twenty-four, which is the kind of sentence that
+twenty board sources" while `package/` held twenty-five, which is the kind of sentence that
 makes a reviewer stop counting.
 
 Ten mutations under `work/tmp/board_archive_negatives.py` are each caught, and the untouched
@@ -5948,3 +5948,65 @@ skipped. All are caught, and the clean tree passes before and after.
 The limit: this pins the sequence the source describes, not the one the silicon will
 execute. A register whose value is right and whose address decode is wrong still
 passes here; only the phone can settle that.
+## The context bank had no tables
+
+The GMU cannot fetch its firmware until the Adreno SMMU's context bank describes the
+memory it fetches: `Sdm845GmuSmmuConfiguration` writes `TTBR0`, `TCR`, `TCR2`, `SCTLR`
+and both MAIR words into one bank, and `Sdm845GpuProbePlan` takes the same root from its
+caller. Until this round the only code that could produce such a root was the driver's
+C++ side, through a live `NativeAdrenoGpuContext`; a payload, or a kernel hook with no
+IOKit service behind it, had nothing to hand the context.
+
+The obvious fix is a page-table walker in `package/`, and that is exactly what must not
+be written. `kits/ArmSmmu4K` already carries the format, the descriptor encodings and the
+level arithmetic, and it is already compiled into this board's archive (`board.toml` lists
+`ArmSmmu4K` and `scripts/build-adreno650.py` compiles `kits/ArmSmmu4K/ArmSmmu4K*.c`). A
+second copy would drift from it the first time either side changed a descriptor bit, and
+nothing in the host tests would notice, because both halves would be compiled from the
+board's own idea of the format.
+
+So `package/Sdm845GmuSmmuTable.c` is a chooser, not a walker: it takes the caller's
+physical pool, describes the four spans of a board config (`icache`, `dummy`, `log`,
+`hfi`) as writeable, outer-shareable leaves inside a 32-bit input and 40-bit output
+profile, hands them to `ArmSmmu4KBuild`, and returns the root the kit chose. Measured on
+this host, the four spans of a real `Sdm845GmuBoardArenaInit` config live in four 1 GiB
+regions and need 7 pages of a 16-page pool, the kit's MAIR is `0xff44` -- non-cacheable at
+index 0, Normal write-back at index 1 -- and index 1 is the byte
+`Sdm845GmuSmmuConfiguration`'s `MAIR0 = 0x0000ff00` already describes, so the leaves and
+the installed context agree about the attribute the CPU writes back through.
+
+Two refusals are worth naming because they are what the host test pins:
+
+* A physical address outside the 40-bit output profile is refused, not truncated. The
+  config form takes each span's CPU address as its physical address -- the payload's
+  identity, where V == P for the region it reserved -- and on this host the arena sits
+  far above 40 bits, so the same call that succeeds on the phone returns `Argument`
+  here. That is the rule, not a host artefact.
+* A config with no spans is refused rather than building a root that maps nothing.
+
+`scripts/check-gmu-smmu-table.py` holds the shape: the kit is the builder, the source
+carries no walker of its own, the leaves are writeable and outer-shareable, the result
+roots the tables in the pool the caller named, the attribute index is the context's, and
+the refusals above are present.
+
+Measured ok line:
+
+    ok: the GMU's context tables are built by kits/ArmSmmu4K and not by a second walker,
+    the four spans are writeable and outer-shareable inside a 32-bit input and 40-bit
+    output profile rooted in the caller's pool, and the leaves select the write-back
+    index Sdm845GmuSmmuConfiguration's MAIR0 describes
+
+Fourteen mutations fail it, under `work/tmp/smmu_table_negatives.py`: a second walker
+appearing in the source, the kit call renamed, the leaves losing write or outer sharing,
+`mair0` re-encoded, the root check dropped, the attribute index turned non-cacheable, the
+pool floor dropping to one page, the identity rule dropped, an empty config building a
+root, the recipe forgetting the module, the runner dropping the kit include, the context
+describing another attribute, and the test no longer reading the descriptor's attribute
+index.
+
+What this does not do: it produces the value, it does not install it. Nothing on the
+device calls it yet, because the GPU chain has no in-kernel entry -- `Sdm845GpuProbe`,
+`Sdm845GpuBoot` and `Sdm845GpuStart` are reached only from host tests, and
+`drivers/Adreno650` installs no IOKit personality. The module exists so that whichever
+entry point comes next has a root to name.
+
