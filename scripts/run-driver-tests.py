@@ -126,6 +126,10 @@ def main():
 
     env = dict(os.environ)
     env['PYTHONIOENCODING'] = 'utf-8'
+    # The Windows toolchain is a DLL build: a test executable finds its runtime
+    # only beside the compiler that linked it, so the compiler's directory leads
+    # PATH for both the build and the run.  On Linux this is a harmless no-op.
+    env['PATH'] = str(pathlib.Path(args.clang).resolve().parent) + os.pathsep + env.get('PATH', '')
     failures = []
     for name in names:
         exe = BUILD / name
@@ -134,13 +138,13 @@ def main():
         sources += [s for s in BASE_SOURCES if not s.endswith('HostKernelHooks.cpp')]
         command = [args.clang] + TESTS[name] + sources + [str(obj), '-o', str(exe)]
         build = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
-                               encoding='utf-8', errors='replace')
+                               encoding='utf-8', errors='replace', env=env)
         if build.returncode != 0:
             failures.append((name, 'build', build.stderr.strip()[:800]))
             print(f'BUILD FAIL {name}')
             continue
         run = subprocess.run([str(exe)], cwd=ROOT, capture_output=True, text=True,
-                             encoding='utf-8', errors='replace')
+                             encoding='utf-8', errors='replace', env=env)
         line = (run.stdout.strip() or run.stderr.strip())
         print(f'{name}: exit={run.returncode} {line[:160]}')
         if run.returncode != 0:
