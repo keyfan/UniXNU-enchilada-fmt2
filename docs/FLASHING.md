@@ -162,6 +162,42 @@ adb shell 'dd if=/sdcard/boot_a.stock.img of=/dev/block/by-name/boot_a bs=104857
 adb shell 'sha256sum /dev/block/by-name/boot_a'     # 8b6b62d6...
 ```
 
+## A probe run must leave a way back to TWRP
+
+A probe that replaces `boot_a` and then reboots leaves the phone with no
+recovery on either slot until someone holds volume-down and power at the right
+moment. The rule this repository follows is narrower: **keep `boot_a` booting
+TWRP, and put the probe image in `boot_b`.**
+
+```sh
+fastboot flash boot_b <probe boot image>
+fastboot --set-active=b
+fastboot reboot
+```
+
+If the probe ends in a reset loop or a CrashDump, hold volume-down and power,
+then from fastboot:
+
+```sh
+fastboot --set-active=a
+fastboot reboot
+```
+
+That returns to the TWRP in `boot_a` without rewriting any partition. The
+saved stock image stays on `/sdcard` as the second line of defence, and it can
+be written from TWRP's own shell with no fastboot at all:
+
+```sh
+adb shell 'dd if=/sdcard/boot_a.stock.img of=/dev/block/by-name/boot_a bs=1048576'
+```
+
+What has and has not been measured here: on 2026-12-01, `--set-active=b`
+followed by a reboot came back to fastboot rather than to slot `b`'s image,
+and both slots report `slot-successful: no`. So the switch is not proven on
+this handset -- which is exactly why the probe goes to `boot_b`: if the switch
+does nothing, the phone boots the TWRP in `boot_a` and nothing is lost. A
+probe image in `boot_a` has no such failure mode.
+
 ## The first boot
 
 The first boot writes `boot_a`, because `fastboot boot` is refused here (see

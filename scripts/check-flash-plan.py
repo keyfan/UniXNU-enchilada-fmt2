@@ -153,6 +153,10 @@ def check_flash_doc(text, problems):
         problems.append("docs/FLASHING.md still claims the first boot writes no boot_a, which this ABL makes impossible")
     if not re.search(r"fastboot flash boot_a ../device-backup/boot_a\.stock\.img", text):
         problems.append("docs/FLASHING.md does not show the rollback write that puts the stock boot_a back")
+    # A probe must leave a way back that rewrites nothing, so the document has
+    # to carry the boot_b route and the slot switch that returns from it.
+    for needle in ("fastboot flash boot_b", "fastboot --set-active=b", "fastboot --set-active=a"):
+        need(text, needle, "docs/FLASHING.md", problems)
 
 
 def check_baseline(text, problems):
