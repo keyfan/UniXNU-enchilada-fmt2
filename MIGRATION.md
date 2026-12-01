@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: sixty-eight checks in the table, `all-checks True` over
-the seventy rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: sixty-nine checks in the table, `all-checks True` over
+the seventy-one rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -5489,6 +5489,33 @@ that only understood `name=value` would call both of them unread. The
 fork of the alioth tree and kept its tuning switches; passing them would be a
 decision, not a default, so `OPTIONAL` records each one and the check refuses
 to let one appear on the command line by accident.
+
+## The line is copied into a buffer, and one of its numbers is measured
+
+`check-boot-args.py` asks whether each *name* on the command line reaches the
+code that reads it. It does not ask whether the line itself survives the copy
+that carries it: DarwinBoot copies `[payload] kernel_args` into a 1024-byte
+buffer, so an argument list that grows past it is truncated at the end -- and
+the end is where this board's measured values live (`rpmhrsc`, `rpmhtcs`,
+`sweetfb_offy` are the last three of the twenty-six). Nothing in the build
+would say a word.
+
+The two mailbox numbers had a second problem of their own. They are measured
+facts -- the RSC is at `0x179e0000` on this phone rather than upstream's
+`0x179c0000`, and the TCS block is `0x179e0d00` inside the second window of the
+same node -- and the format-1 payload carried them as bare arguments that
+nothing compared with the device tree beside them. `scripts/check-kernel-args.py`
+reads the `reg` property out of `rsc: rsc@179e0000` in `sdm845.dtsi`, takes the
+base of each of its two windows, and requires `rpmhrsc` and `rpmhtcs` to spell
+them. It also requires `rd` (the profile roots from UFS), refuses a name that
+appears twice, refuses a dash-prefixed flag that grew a value, and holds the
+whole line to the 1000-byte budget with a 128-byte ceiling per entry.
+
+Measured on this tree: 26 arguments, 344 bytes. Seven negative controls in
+`work/tmp/kernel_args_negatives.py` are each caught: the RSC vote back at
+upstream's `0x179c0000`, the TCS block moved off `0xd00`, `rd` removed, a
+duplicated `gpu-asid`, `-noprogress=1`, a capitalised name, and a filler
+argument past the budget.
 
 ## The board's patches are not on the early path
 
