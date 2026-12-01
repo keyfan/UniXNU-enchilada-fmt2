@@ -4982,6 +4982,38 @@ GPU-off switch dropped, the GPU-on volume dropped from the upload, the two
 payload builds swapped, the RELEASE target dropped, and a patch the checkout
 does not carry put back in the list.
 
+The first run that built a boot image also showed that this checker had been
+comparing `board.toml` against its own copy of the numbers. The image job
+reported `Build the boot image` green and then failed one step later with
+
+```
+FAIL: .../boot/boot.img: tags at 0x1e00000, not 0x100
+```
+
+`board.toml [bootimg]` spells four scalars (`pagesize`, `kernel_offset`,
+`ramdisk_offset`, `tags_offset`) and `[bootimg.image]` spells the rest
+(`header_version`, `base`). `scripts/unixnu/bootimg.py` `settings()` read only
+the second table, so every scalar fell back to `DEFAULTS` -- `tags_offset`
+0x1e00000, a Mu-Silicium default for a different device -- and the produced
+header said so. The check agreed with the board because it read the board, not
+the framework: a checker that restates a number instead of asking the code that
+consumes it can only catch a typo, never a missing wire.
+
+`settings()` merges the `[bootimg]` scalars now, with `[bootimg.image]` still
+winning as the more specific table, and `scripts/check-image-job.py` asks the
+framework for the resolved header instead of comparing against its own copy:
+`settings_from_framework()` imports the sibling `UniXNU-fmt2` checkout and
+fails if it is absent, so a board table the framework stops reading fails here
+rather than one step after the build. Six mutations are caught -- the merge
+removed again from the framework, and `tags_offset`, `kernel_offset`,
+`header_version`, `ramdisk_offset` and `base` each changed in `board.toml`.
+`tests/build/test_bootimg_settings.py` in the framework holds the merge itself
+(five cases: the board's offsets win, `[bootimg.image]` still wins over a
+scalar above it, a board that names nothing keeps the defaults, the device
+config still supplies what the board omits, and non-mkbootimg keys such as
+`dtb_node` do not leak into the command line); reverting the merge fails it
+with `31457280 != 256`, which is the same number the image job printed.
+
 The first dispatched run of that job died at the payload step with
 `the platform seed is not stored in any repository: pass --unique-chip-id HEX
 (or UNIXNU_UNIQUE_CHIP_ID)`: `board.toml [payload.adt] unique_chip_id` is

@@ -26,12 +26,14 @@ import os
 import re
 import struct
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / '.github' / 'workflows' / 'format2.yml'
 BOARD = ROOT / 'board.toml'
+FRAMEWORK = ROOT.parent / 'UniXNU-fmt2'
 
 MAGIC = b'ANDROID!'
 BOOTIMG = {'pagesize': 4096, 'kernel_offset': 0x8000, 'ramdisk_offset': 0x1000000, 'tags_offset': 0x100}
@@ -136,6 +138,61 @@ def check_job(text, board, problems):
     if payload.get('volume') != PAYLOAD['volume']:
         problems.append(f'board.toml [payload] volume is {payload.get("volume")!r}, the measured label is {PAYLOAD["volume"]}')
     return job
+
+
+def settings_from_framework(board, problems):
+    """The header the framework will actually ask mkbootimg for.
+
+    This checker used to compare board.toml against its own copy of the
+    numbers, which is why it passed while the image job failed: the framework's
+    settings() read only [bootimg.image], so the four scalars this board spells
+    in [bootimg] never reached the command line and the produced image carried
+    the default tags address 0x1e00000.  The merge is asked of the framework
+    itself now, so a board table the framework stops reading fails here.
+    """
+    scripts = FRAMEWORK / 'scripts'
+    if not (scripts / 'unixnu' / 'bootimg.py').is_file():
+        problems.append(f'the framework checkout is missing at {FRAMEWORK}; run from a tree whose sibling is UniXNU-fmt2')
+        return None
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from unixnu import bootimg  # noqa: E402 - imported here so --help works without the sibling
+
+    class Ctx:
+        pass
+
+    ctx = Ctx()
+    ctx.board = board
+
+    # settings() reads the Mu-Silicium device config when board.toml names one.
+    # That file supplies the FD base/size and a [boot_image] table; the values
+    # this board spells out win over both, so the config contributes nothing
+    # this check measures.  It still has to EXIST, because settings() raises
+    # when it is missing, so the checkout is looked for next to the framework
+    # and a stand-in config is written when there is none.
+    uefi = FRAMEWORK / '..' / 'uefi'
+    name = board.get('firmware', {}).get('config', '')
+    if not name or not (uefi / 'Resources' / 'Configs' / f'{name}.toml').is_file():
+        uefi = Path(tempfile.mkdtemp(prefix='unixnu-image-job-uefi-'))
+        (uefi / 'Resources' / 'Configs').mkdir(parents=True)
+        (uefi / 'Resources' / 'Configs' / f'{name or "stand-in"}.toml').write_text('[boot_image]\n', encoding='utf-8')
+    values, _base, _size, _requires, _config = bootimg.settings(ctx, uefi)
+    return values
+
+
+def check_header(board, problems):
+    """board.toml's header agrees with what the framework resolves."""
+    values = settings_from_framework(board, problems)
+    if values is None:
+        return
+    for key, wanted in BOOTIMG.items():
+        got = values.get(key)
+        if got != wanted:
+            problems.append(f'the framework resolves [bootimg] {key} to {got!r}, the stock header says {wanted!r}')
+    for key, wanted in IMAGE.items():
+        got = values.get(key)
+        if got != wanted:
+            problems.append(f'the framework resolves [bootimg.image] {key} to {got!r}, the stock header says {wanted!r}')
 
 
 def check_image(path, problems):
@@ -248,6 +305,7 @@ def main():
         board = {}
     if text:
         check_job(text, board, problems)
+    check_header(board, problems)
     image = args.image or default_image(problems)
     if image:
         check_image(image, problems)
