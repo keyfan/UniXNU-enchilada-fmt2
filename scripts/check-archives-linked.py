@@ -103,10 +103,18 @@ VIRTIO_VERIFIED = 'build/native-virtio-block-verified-bundle/libVirtioMmioBlock.
 # archive named by CONFIG_XNU_EXTRA_LD_ARCHIVES). An entry missing here is reported as unchecked
 # rather than assumed good: PRODUCERS has to say what the recipe writes before this guard can ask
 # whether anything links it.
+# Entries the framework makes the build run even though nothing links their output. A
+# buildable kernel component must have a component: entry (archive_plan() raises otherwise),
+# so its archive is compiled and then left out of the link. Declared, not silently allowed.
+BUILD_ONLY = {
+    'component:RamBlock': 'archive_plan() requires a component: entry for every buildable '
+                           'kernel component; CONFIG_XNU_NATIVE_RAM_BLOCK is n, so nothing links it',
+}
+
 ENTRY_SWITCH = {
     'component:ArmDTPlatform': 'CONFIG_XNU_ARM_DT_PLATFORM',
     'component:ArmCpu': 'CONFIG_XNU_ARMCPU',
-    'component:RamBlock': 'CONFIG_XNU_NATIVE_RAM_BLOCK',
+    'component:RamBlock': None,
     'component:ShengUfs': 'CONFIG_XNU_NATIVE_UFS',
     'component:SoftwareAES': 'CONFIG_XNU_NATIVE_AES',
     'component:VirtioMmioBlock': 'CONFIG_XNU_NATIVE_VIRTIO_BLOCK',
@@ -176,6 +184,8 @@ def check_consumed(config, archives, loads, problems):
             continue
         if config.get(switch) == 'y':
             consumed += 1
+            continue
+        if entry in BUILD_ONLY:
             continue
         problems.append(f'{entry} is a [kernel] archives entry, so build_archives() runs it, but '
                         f'{switch} is off and so is the only link input it produces '
@@ -306,10 +316,13 @@ def main():
 
     print(f'ok: {len(loads)} force-loaded archives and {len(required)} switch-selected link inputs, '
           f'every one produced by a recipe that runs, and all {consumed} of the {len(archives)} '
-          f'[kernel] archives entries that PRODUCERS can trace are consumed by a switch that is on '
-          f'or a force-load')
+          f'[kernel] archives entries that PRODUCERS can trace are consumed by a switch that is on, '
+          f'a force-load, or a declared build-only entry')
     if unchecked:
         print(f'  unchecked (no PRODUCERS entry yet): {", ".join(unchecked)}')
+    for entry in BUILD_ONLY:
+        if entry in archives:
+            print(f'  build-only {entry}: {BUILD_ONLY[entry]}')
     for relative in loads:
         print('  force_load ' + relative)
     for path in required:
