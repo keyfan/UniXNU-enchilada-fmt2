@@ -155,7 +155,8 @@ def check_flash_doc(text, problems):
         problems.append("docs/FLASHING.md does not show the rollback write that puts the stock boot_a back")
     # A probe must leave a way back that rewrites nothing, so the document has
     # to carry the boot_b route and the slot switch that returns from it.
-    for needle in ("fastboot flash boot_b", "fastboot --set-active=b", "fastboot --set-active=a"):
+    for needle in ("fastboot flash boot_b", "fastboot --set-active=b", "fastboot --set-active=a",
+                   "flash-first-boot.py --probe"):
         need(text, needle, "docs/FLASHING.md", problems)
 
 
@@ -198,6 +199,8 @@ def check_tool(problems):
             ("the tool writes system_a", getattr(module, "FLASH_TARGET", None), "system_a"),
             ("the tool writes boot_a", getattr(module, "BOOT_TARGET", None), "boot_a"),
             ("the tool boots the slot the plan assumes", getattr(module, "BOOT_SLOT", None), "a"),
+            ("a probe writes the other boot slot", getattr(module, "PROBE_TARGET", None), "boot_b"),
+            ("a probe switches to the other slot", getattr(module, "PROBE_SLOT", None), "b"),
             ("the tool knows the boot partition's size", getattr(module, "BOOT_PARTITION_BYTES", None), 64 * 1024 * 1024),
             ("the tool holds the stock boot_a it restores", getattr(module, "STOCK_BOOT_A", None),
              STOCK["boot_a"]),

@@ -60,6 +60,11 @@ HEADER_VERSION = 1
 FLASH_TARGET = 'system_a'
 BOOT_TARGET = 'boot_a'
 BOOT_SLOT = 'a'
+# A probe run goes to the other slot on purpose: boot_a keeps the recovery image,
+# so a phone in a boot loop still comes back to TWRP, which is the one thing the
+# handset cannot be left without.
+PROBE_TARGET = 'boot_b'
+PROBE_SLOT = 'b'
 BOOT_PARTITION_BYTES = 64 * 1024 * 1024
 # The stock boot_a pulled off serial 27f4f45d, hashed on the phone and again on
 # the host: the file a failed boot is undone with.
@@ -142,19 +147,21 @@ def watch_return(run, fastboot: str, budget: float, sleep=time.sleep):
 
 def first_boot(fastboot: str, payload: Path, boot: Path, rollback: Path | None = None,
                run=None, dry_run=False, settle_seconds=0.0, watch_seconds=0.0,
-               sleep=time.sleep) -> list[list[str]]:
+               probe=False, sleep=time.sleep) -> list[list[str]]:
     run = run or _run
     if not payload.is_file():
         raise Refused(f'payload {payload} does not exist')
     if payload.stat().st_size != PAYLOAD_BYTES:
         raise Refused(f'payload {payload} is {payload.stat().st_size} bytes, the volume is {PAYLOAD_BYTES}')
     header(boot)
-    # This plan writes the only boot partition the phone has a working slot on,
-    # so it requires the stock image that undoes the write, and requires it to
-    # be the file measured off this handset rather than any 64 MiB block.
+    # The first boot writes the only boot partition the phone has a working slot
+    # on, so it requires the stock image that undoes the write, and requires it
+    # to be the file measured off this handset rather than any 64 MiB block.
+    # A probe run writes the other slot instead and keeps boot_a on the recovery
+    # image, so the same file is required as proof of what boot_a still holds.
     if rollback is None:
-        raise Refused('no --rollback image: this plan writes boot_a, so it needs the saved stock image to '
-                      'put back when the boot does not reach a console')
+        raise Refused('no --rollback image: this plan writes ' + (PROBE_TARGET if probe else BOOT_TARGET) +
+                      ', so it needs the saved stock image to put back when the boot does not reach a console')
     if not rollback.is_file():
         raise Refused(f'rollback image {rollback} does not exist')
     size = rollback.stat().st_size
@@ -186,11 +193,19 @@ def first_boot(fastboot: str, payload: Path, boot: Path, rollback: Path | None =
     if limit_bytes < MIN_DOWNLOAD_BYTES:
         raise Refused(f'max-download-size is {limit_bytes} bytes, the payload is {PAYLOAD_BYTES} and needs one transfer')
 
-    commands = [
-        [fastboot, 'flash', FLASH_TARGET, str(payload)],
-        [fastboot, 'flash', BOOT_TARGET, str(boot)],
-        [fastboot, 'reboot'],
-    ]
+    if probe:
+        commands = [
+            [fastboot, 'flash', FLASH_TARGET, str(payload)],
+            [fastboot, 'flash', PROBE_TARGET, str(boot)],
+            [fastboot, '--set-active=' + PROBE_SLOT],
+            [fastboot, 'reboot'],
+        ]
+    else:
+        commands = [
+            [fastboot, 'flash', FLASH_TARGET, str(payload)],
+            [fastboot, 'flash', BOOT_TARGET, str(boot)],
+            [fastboot, 'reboot'],
+        ]
     for command in commands:
         print(' '.join(command))
         if dry_run:
@@ -207,6 +222,11 @@ def first_boot(fastboot: str, payload: Path, boot: Path, rollback: Path | None =
             if back is None:
                 print(f'the phone stayed off the bus for {watch_seconds:.0f} s: it did not come back to fastboot, '
                       'which is what a boot that reaches a console looks like from here.  Read the screen.')
+            elif probe:
+                print(f'the phone came back to fastboot after {back:.0f} s: the probe did not stay up.  '
+                      f'Point the bootloader back at the recovery slot with: {fastboot} --set-active={BOOT_SLOT}; '
+                      f'reboot; and if boot_a is not the recovery image any more, '
+                      f'{fastboot} flash {BOOT_TARGET} {rollback}')
             else:
                 print(f'the phone came back to fastboot after {back:.0f} s: the boot did not reach a console.  '
                       f'Put the stock image back with: {fastboot} flash {BOOT_TARGET} {rollback}')
@@ -266,6 +286,9 @@ def selftest() -> list[str]:
                     return 0, f'max-download-size: {self.limit}\n'
             if argv[1] == 'flash':
                 return self.write_code, self.flash_output
+            if argv[1].startswith('--set-active='):
+                self.slot = argv[1].split('=', 1)[1]
+                return self.write_code, self.flash_output
             if argv[1] == 'reboot':
                 self.rebooted = True
                 self.polls = 0
@@ -321,6 +344,25 @@ def selftest() -> list[str]:
         tolerated = first_boot('fastboot', payload, boot, rollback, Fake(successful='no'), dry_run=True)
         check('an unsuccessful slot is only a warning',
               [c[1] for c in tolerated] == ['flash', 'flash', 'reboot'])
+
+        # A probe run must not write boot_a at all: boot_a keeps the recovery
+        # image, so a phone that ends in a boot loop can still reach TWRP.
+        probed = first_boot('fastboot', payload, boot, rollback, Fake(), dry_run=True, probe=True)
+        check('a probe writes the payload and then boot_b',
+              [c[1] for c in probed][:2] == ['flash', 'flash'] and probed[1][2] == PROBE_TARGET)
+        check('a probe switches the active slot to b', probed[2][1] == '--set-active=' + PROBE_SLOT)
+        check('a probe ends with a reboot', probed[-1][1] == 'reboot')
+        check('a probe never names boot_a', all(BOOT_TARGET not in c for c in probed))
+        for label, kwargs, needle in (
+                ('a probe without a rollback image is refused', {'rollback': None}, 'no --rollback image'),
+                ('a probe on a b-slot phone is refused', {'probe': True, 'fake': Fake(slot='b')}, 'current-slot is b'),
+        ):
+            try:
+                first_boot('fastboot', payload, boot, kwargs.get('rollback', rollback),
+                           kwargs.get('fake', Fake()), dry_run=True, probe=kwargs.get('probe', True))
+                check(label, False)
+            except Refused as refused:
+                check(label + f' ({refused})', needle in str(refused))
 
         # The plan writes the only boot partition the phone boots, so the stock
         # image that undoes it is part of the plan, not advice.
@@ -432,6 +474,8 @@ def main(argv=None):
     parser.add_argument('--payload', help='the payload volume to write to system_a')
     parser.add_argument('--boot', help='the boot image to write to boot_a (this ABL refuses to fastboot boot any image)')
     parser.add_argument('--rollback', help='the saved stock boot_a the plan writes back when the boot does not reach a console')
+    parser.add_argument('--probe', action='store_true',
+                        help='write the boot image to boot_b and switch the active slot, leaving boot_a on the recovery image')
     parser.add_argument('--settle', type=float, default=0.0, metavar='SECONDS',
                         help='wait this long for the phone to answer fastboot instead of refusing at once')
     parser.add_argument('--watch', type=float, default=0.0, metavar='SECONDS',
@@ -451,12 +495,13 @@ def main(argv=None):
         print('ok: the first-boot tool refuses a b-slot phone, a transfer limit below the payload and a boot image that is v0, '
               'ramdisk-carrying or kernel-less, requires the saved stock boot_a the plan writes over and refuses any other file, '
               'treats a FAILED line as a failure even when fastboot exits 0, waits for a phone that is being power-cycled by hand, '
-              'reports where the phone went after the reboot, and plans the system_a write, the boot_a write and the reboot'
+              'reports where the phone went after the reboot, plans the system_a write, the boot_a write and the reboot, '
+              'and in --probe mode writes boot_b and switches the slot instead of touching boot_a'
               if not problems else f'{len(problems)} problem(s)')
         return 1 if problems else 0
     try:
         first_boot(args.fastboot, Path(args.payload), Path(args.boot), Path(args.rollback),
-                   dry_run=args.dry_run, settle_seconds=args.settle, watch_seconds=args.watch)
+                   dry_run=args.dry_run, settle_seconds=args.settle, watch_seconds=args.watch, probe=args.probe)
     except Refused as refused:
         print(f'refused: {refused}', file=sys.stderr)
         return 1

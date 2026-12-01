@@ -4945,6 +4945,17 @@ same-size edit inside the same second leaves a `.pyc` the import system
 still trusts, and the negative control caught the checker agreeing with
 old bytecode.  `check_tool()` now compiles the source text directly.
 
+The tool then learned the probe route the runbook had already measured.
+Writing `boot_a` on every run was right for the first boot and wrong for a
+probe: a probe exists to replace the boot image with something that may
+loop, and this phone has no recovery on either slot once `boot_a` stops
+holding TWRP.  `--probe` therefore plans `flash system_a`, `flash boot_b`,
+`--set-active=b`, `reboot`, and never names `boot_a` at all.  It still
+demands `--rollback ../device-backup/boot_a.stock.img` and hashes it,
+because that file is the proof of what `boot_a` keeps while the probe runs.
+The selftest pins both halves: the probe plan's four commands, and its
+refusal of a missing rollback image and of a phone already on slot `b`.
+
 ## The image job is the only step that makes something flashable
 
 The kernel job compiles a Mach-O and uploads it. Nothing in this repository

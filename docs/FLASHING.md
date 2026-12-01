@@ -175,6 +175,12 @@ fastboot --set-active=b
 fastboot reboot
 ```
 
+`scripts/flash-first-boot.py --probe` carries exactly those three commands
+after the payload write, and refuses to name `boot_a` at all. It still demands
+`--rollback ../device-backup/boot_a.stock.img`, because that file is the proof
+of what `boot_a` keeps: a probe that starts on a phone whose recovery is
+already gone is a probe with no way back.
+
 The probe image in `boot_b` never touches the recovery in `boot_a`, so a probe
 that loops or crashes cannot cost the phone its way back. What the way back is,
 measured on 2026-12-01, is **the key chord and not a fastboot command**:
