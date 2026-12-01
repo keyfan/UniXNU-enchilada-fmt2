@@ -5116,3 +5116,61 @@ and `[bootimg]` names no `dtb`, so `unixnu release` would have stopped at
 "device tree (--dtb) not found: None" one command after the payload that
 produced the file. The fallback uses that compiled tree when `--dtb` and
 `[bootimg] dtb` are both absent.
+
+## The kernel does reach the MMU, and the screen says so
+
+Every hardware result in this file before this section came from the firmware
+side: the menu appears, the countdown ends, the phone lands in `QUALCOMM
+CrashDump Mode`. Nothing in that sequence said how far the *kernel* got, and
+the difference matters -- a kernel that faults on its first instruction and one
+that faults after building its page tables need opposite fixes.
+
+`scripts/patch-xnu-entry-probe.py` answers it without a serial cable. It
+redirects three instructions of the kernel to caves in the padding after the
+entry point, and each cave paints a 24x24 pixel square in the bottom-right
+corner of the frame buffer before continuing:
+
+| stage | site | painted when |
+| --- | --- | --- |
+| 1 | `__start` (`0xfffffff00742d488`, a single `b _start_first_cpu`) | the kernel's first instruction ran |
+| 2 | immediately before `msr SCTLR_EL1, x0` (`0xfffffff00742f350`) | the bootstrap page tables were built |
+| 3 | immediately after the same `msr`, with an optional delay | the MMU is on and execution continued |
+
+The paint routine reads the frame buffer out of the boot args the firmware
+handed over (`x0` at entry, `x20` after `_start_first_cpu` moves it): display
+pointer at `+0x28`, row bytes at `+0x38`, width at `+0x40`, height at `+0x48`.
+Slots are 36 px apart so the three squares do not overlap -- blue at
+`width-84`, magenta at `width-48`, both at `height-48`.
+
+Measured on the handset on 2026-12-01, with the format-1 `boot-noramdisk.img`
+in `boot_a` (the format-2 `boot.img` does not start on this bootloader at all;
+see the section above) and `payload-stage3.img` in `system_a`:
+
+- The UniXNU menu appears with its countdown.
+- **Both squares appear**, blue then magenta, on the menu screen.
+- Six seconds later the phone resets, and the whole cycle repeats every
+  ~10 s: 3 s menu timeout + 6 s stage-3 wait + boot.
+
+The two squares are the measurement. Stage 1 proves the entry branch is taken;
+stage 2 proves `_start_first_cpu` ran to the MMU write, which means it also ran
+the bootstrap page-table construction that precedes it; stage 3 proves the
+`msr SCTLR_EL1, x0` completed and execution continued past it. A fault before
+the MMU would have stopped after the blue square, and a fault *at* the MMU
+write would have stopped after magenta with no reset -- stage 3's reset is
+what distinguishes "the MMU turned on" from "the MMU write faulted".
+
+So the failure this port is chasing is **after** the MMU is enabled, in the
+code that runs with translation on. That is a much smaller space: `common_start`
+(`0xfffffff00742f290`) sets `CPACR_EL1`, clears `TPIDR_EL1`, and branches to
+`_arm_init` (`0xfffffff007a27234`), whose first work is `arm_set_kernel_tbi()`
+and then `PE_init_platform(FALSE, args)`.
+
+The probe is a diagnostic, not a fix, and it is deliberately not wired into the
+build: it patches a copy of the kernel, it refuses a kernel whose three pinned
+instruction words are not the ones it knows, and it refuses to run if the caves
+it wants are not empty. `--reset-delay` and `--panic-screen` cannot be combined:
+the panic screen needs `0xa1f` bytes starting right after the last probe cave,
+and stage 3 pushes that start past the end of the padding
+(`panic screen is 0xa1f bytes at 0xfffffff00742d620, the padding ends at
+0xfffffff00742dff0`). That is the constraint, not a bug: use stage 3 to
+bisect, and the panic screen alone once the fault is pinned to a function.
