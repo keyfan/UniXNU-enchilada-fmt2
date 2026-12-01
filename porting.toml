@@ -47,6 +47,7 @@ paths = [
   "patches/xnu/series",
   "scripts/check-adt-contract.py",
   "tests/data/enchilada.adt",
+  "scripts/check-adt-topology.py",
 ]
 inputs = ["Mu-Silicium enchiladaPkg (revision pinned in board.toml).", "Format-1 ADT facts (enchilada-facts/) and scripts/make-enchilada-adt.py.", "Reference dts/enchilada.dts from the dragon120820 format-2 board."]
 configuration = ["[firmware] keeps config = enchilada, the enchiladaPkg dsc and the SILICIUM_UEFI.fd output path.", "[firmware.defines] sets ENABLE_SECUREBOOT = 0, MEMORY_PROTECTION = TRUE and UNIXNU_PAYLOAD = 1.", "[device_tree] source = device:dts/enchilada.dts with soc:dts on the include path."]
@@ -62,6 +63,7 @@ next_action = ["Author dts/enchilada.dts from the format-1 ADT facts and add the
 evidence = [
   { kind = "source", reference = "dts/enchilada.dts", result = "Reference format-2 DTS carried over from the dragon120820 board; still to be replaced by the generated board tree." },
   { kind = "source", reference = "scripts/check-adt-contract.py", result = "ok: enchilada.adt is an Apple device tree (13344 bytes) whose root carries the 6 properties and 7 children XNU walks, whose chosen node maps 0x80000000 + 0x17d4a0000 -- the same fold board.toml payload.dram_size declares -- whose arm-io node declares the two-cell bus geometry, whose product node names the pad, and whose 8 cpu nodes carry the MPIDR affinities, the 19200000 Hz timebase and the running/waiting states the kernel reads. Thirteen negative controls in work/tmp/adt_contract_negatives.py are each caught: dram-size back to the old 0x1fc8a0000, dram-base moved off 0x80000000, a cpu timebase of 24 MHz, a cpu reg of 0x900, cpu0 waiting instead of running, psci claiming arm,psci-0.2, a model that is not an iPad, a compatible that is not J120AP, a darwinboot-memory-size below the 256 MiB floor the generator accepts, arm-io renamed to arm-xi, its #address-cells cut to one, kern.maxvnodes renamed out of defaults and a blanked product-id." },
+    { kind = "source", reference = "scripts/check-adt-topology.py", result = "Measured ok: payload.adt.cpu_topology reaches the schema-2 generator, board.toml asks for one logical cluster and the ADT fixture carries no cluster-type, so the XNU topology parser sees CLUSTER_TYPE_SMP; six mutations (generator stops reading the key, smp not legal, smp branch gone, board asks for hardware, a schema-1 key returns, the fixture grows a cluster-type) each exit 1." },
 ]
 
 [[area]]

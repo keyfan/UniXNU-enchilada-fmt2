@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: sixty-seven checks in the table, `all-checks True` over
-the sixty-nine rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: sixty-eight checks in the table, `all-checks True` over
+the seventy rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -5155,6 +5155,37 @@ and `[bootimg]` names no `dtb`, so `unixnu release` would have stopped at
 "device tree (--dtb) not found: None" one command after the payload that
 produced the file. The fallback uses that compiled tree when `--dtb` and
 `[bootimg] dtb` are both absent.
+
+## The topology policy that was a comment
+
+`[payload.adt] cpu_topology = "smp"` reads like the switch that keeps XNU's
+topology parser on one cluster. It was not a switch. The schema-2 generator,
+`scripts/unixnu/devicetree.py generate()`, built the ADT's cpu nodes from the
+hardware DTS and copied `unixnu,cluster-type` whenever a node carried it, and
+never looked at `options['cpu_topology']` at all.
+
+That is harmless only for as long as the DTS stays silent, which is the current
+state: `dts/sdm845.dtsi` declares eight `cpu@N` nodes with `reg` and
+`enable-method` and no `unixnu,cluster-type`, so the generated ADT (and the
+fixture the contract check reads) carries no cluster-type, and XNU's parser
+defaults to `CLUSTER_TYPE_SMP`. The trap is the next edit: adding the hardware
+E/P split to the DTS -- a natural thing to do while describing the SoC -- would
+have switched the kernel to two clusters while this line still said `smp`, and
+the board would have died in `ml_parse_cpu_topology` with nothing pointing at
+the table that lied.
+
+`generate()` now reads the key, refuses anything but `hardware` or `smp`, and
+in the `smp` branch skips the cluster-type append even when the DTS declares
+one. `scripts/check-adt-topology.py` holds the three sides together: the
+generator reads the key and branches before the append, `board.toml` asks for
+`smp`, and the ADT fixture carries no `cluster-type`. Six mutations under
+`work/tmp/adt_topology_negatives.py` are each caught.
+
+While auditing the table, four schema-1 keys turned out to be read by nothing in
+schema 2: `tool` (the external make-enchilada-adt.py), `cpu_regs` and
+`psci_method` (its flags; the affinities now come from the DTS `reg` values and
+the method from `/psci`), and `ipad_identity` (the DTS product node's job).
+They are gone from the table, with a comment saying where each one went.
 
 ## The probe knob that armed nothing
 

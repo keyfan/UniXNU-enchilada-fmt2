@@ -355,14 +355,20 @@ panic_screen = false
 entry_probe_reset_delay = 0
 # entry_probe_reset_after = "_arm_vm_init"
 [payload.adt]
-# SWEET.h uses NO_ECORE=1 and one logical SMP cluster. Preserve physical
-# E/P data in the hardware DTS but do not feed Apple AMP classes to this kernel.
+# Read by scripts/unixnu/devicetree.py generate() in schema 2, and it decides what
+# the kernel's topology parser sees.  SWEET.h is built with NO_ECORE=1 and one
+# logical cluster, so this is "smp": the hardware E/P split stays in the DTS
+# (unixnu,cluster-type would be copied into the ADT otherwise) and XNU reads an
+# absent cluster-type as CLUSTER_TYPE_SMP.  The key reached nothing until
+# 2026-12-01: generate() never consulted it, so adding unixnu,cluster-type to the
+# DTS would have switched the kernel to two clusters while this line still said
+# smp.  scripts/check-adt-topology.py holds the three together.
 cpu_topology = "smp"
-# In schema 2 most of these keys are read from the merged board by
-# scripts/unixnu/devicetree.py; the ones that still matter are chip_id,
-# unique_chip_id, owned_memory_size, root_match_volume_uuid and the two
-# ramdisk/persistence flags.  `tool` is a schema 1 key and is kept only as a note.
-tool = "scripts/make-enchilada-adt.py"
+# Schema-1 keys that the schema-2 generator does not read, kept out of this table
+# on purpose: `tool` named the external make-enchilada-adt.py, `cpu_regs` and
+# `psci_method` were its flags (the CPU affinities now come from the DTS cpu@N reg
+# values and the method from /psci), and `ipad_identity` is the DTS product node's
+# job.  A key nobody reads is a comment, and comments belong here.
 # root-matching is an IOMedia UUID match against the APFS volume that the OS
 # image puts on disk (devicetree.py:324-327, profiles/os/<profile>/profile.toml
 # [root] os_volume_uuid).  It is NOT an Android partition GUID and does not
@@ -377,18 +383,17 @@ root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"
 # kernel virtual address.  Keep this at 2 GiB until the large-memory path is
 # enabled on purpose.
 owned_memory_size = "0x80000000"
-# Why the DTS memory node is <0x0 0x80000000 0x1 0xfc8a0000>: it folds the two
-# DRAM banks the live FDT describes (0x80000000+4 GiB and 0x180000000+3.95 GiB)
-# into one run, because the generator requires exactly one contiguous range.  The
-# nominal 8 GiB top is deliberately not declared: /proc/iomem ends System RAM at
-# 0x27c89ffff, so 0x3760000 of the nominal size is never handed to software.
+# Why the DTS memory node is <0x0 0x80000000 0x1 0x7d4a0000>: it folds the two
+# DRAM banks the live FDT describes (0x80000000+0xc0000000 and
+# 0x140000000+0xbd4a0000, contiguous) into one run, because the generator requires
+# exactly one contiguous range.  The fold is 0x17d4a0000 = 5.96 GiB and it is the
+# same number as [payload] dram_size, which devicetree.py compares against this
+# node; the earlier pair here and in the DTS said 0x1fc8a0000, 133 MiB more than
+# the phone decodes, and comparing two files that agree cannot catch that.
 packed_data_ramdisk = true
 persistent_data = true
-ipad_identity = true
 chip_id = "207"
 unique_chip_id = "required"
-cpu_regs = "0,0x100,0x200,0x300,0x400,0x500,0x600,0x700"
-psci_method = "smc"
 
 # Early SWEET pe_fiq uses /arm-io/gic; late ArmCpu uses /arm-io/intc.
 # This register-only view is excluded from platform nubs by SWEET createNubs.
