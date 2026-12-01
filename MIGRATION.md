@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: sixty-four checks in the table, `all-checks True` over
-the sixty-six rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: sixty-five checks in the table, `all-checks True` over
+the sixty-seven rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -5350,3 +5350,34 @@ that only understood `name=value` would call both of them unread. The
 fork of the alioth tree and kept its tuning switches; passing them would be a
 decision, not a default, so `OPTIONAL` records each one and the check refuses
 to let one appear on the command line by accident.
+
+## The board's patches are not on the early path
+
+The entry probe has narrowed the stall to somewhere after `PE_init_platform`
+returns inside `_arm_init` and before `_arm_vm_init` reports anything. Before
+bisecting builds it is worth establishing which half of the patch set can even
+be guilty: the assembled kernel is the arch profile's fifty-six patches, zero
+SoC patches, three OS patches and this repository's eight, and
+`scripts/check-early-boot-patches.py` reads every `+++` line to see which of
+them land on `osfmk/arm/`, `pexpert/` or `osfmk/kern/startup.c`.
+
+None of the board's eight does. They touch `osfmk/kern/processor.c`,
+`sched_clutch.c`, `sched_prim.c`, `iokit/KernelConfigTables.cpp`,
+`bsd/kern/kern_exec.c`, `bsd/vm/vm_unix.c`, `osfmk/vm/vm_shared_region.c`,
+`bsd/kern/sys_generic.c`, `bsd/vfs/vfs_lookup.c`, `security/mac_file.c` and
+`security/mac_vfs.c` -- scheduler, exec, VFS and MAC, all of which run long
+after the first CPU turns its MMU on. The format-2 board delta cannot explain
+the hang.
+
+Nine of the arch profile's fifty-six do, and two land on the exact functions
+the probe has been walking: `native-4k-user-abi.patch` edits
+`osfmk/arm/arm_init.c` (and the commpage), and `native-dt-panic-region.patch`
+edits `pexpert/arm/pe_init.c` -- the platform-init file that
+`PE_init_platform` is compiled from. The others are pmap (`native-4k-bootstrap-capacity`,
+`non-apple-iommu-bootstrap`, `non-apple-pmap-field`, `zzx-pmap-sync-64bit-pa`),
+`native-trust-cache-runtime` on `startup.c`, `native-arm-pan` on the BCM2837
+header and `cxx-flag-dependencies` on `pexpert/conf/Makefile.template`. The
+checker pins all nine by name and the files they touch, so a new patch entering
+the early path is a recorded decision; the next bisect starts from
+`native-4k-user-abi.patch` and `native-dt-panic-region.patch`, not from the
+board series.

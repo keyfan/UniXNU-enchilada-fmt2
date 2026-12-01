@@ -110,6 +110,7 @@ CHECKS = [
     ("gmu-hfi-budget", "check-gmu-hfi-budget.py", [], ("pre",), False),
     ("adt-contract", "check-adt-contract.py", [], ("pre",), False),
     ("boot-args", "check-boot-args.py", [], ("pre",), False),
+    ("early-boot-patches", "check-early-boot-patches.py", [], ("pre",), False),
     ("config", "check-selected-config.py", [], ("post",), True),
 ]
 
