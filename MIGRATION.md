@@ -5590,3 +5590,50 @@ links it`. Three mutations under `work/tmp/archives_linked_negatives.py` are
 caught: an undeclared component archive put back, a dead script archive put
 back, and a demanded archive losing its entry — the last keeps the forward rule
 honest while the reverse rule is added.
+
+## The reset after `arm_vm_init` never fired
+
+The stage 4 probe answered its question: with the reset placed after
+`PE_init_platform` returns, in `_arm_init`, the handset ran a ten-second loop --
+3 s menu countdown, 6 s cave, PSCI reset -- which means the kernel entered
+`_arm_init`, ran the KASLR rebase and the platform init, and came back out.
+
+Stage 5 moved the same cave one call later, to the return from `_arm_vm_init`,
+and on 2026-12-01 the handset did not loop. After `fastboot flash boot_b` with
+the format 1 boot image and `fastboot flash system_a` with the stage 5 payload,
+`fastboot --set-active=b` and a reboot, the device enumerated as
+`Qualcomm HS-USB Diagnostics 900E (COM3)` and stayed there for thirteen minutes:
+no fastboot, no adb, no reset. That is CrashDump Mode, the same screen the
+unpatched payload produces.
+
+The two observations together put the failure between the two cave sites. The
+kernel survives `PE_init_platform`; it does not survive to the end of
+`arm_vm_init`, whose return the cave would have turned into a reset. Everything
+between the two -- `configure_timer_apple_regs`, `wfe_timeout_configure`,
+`wfe_timeout_init`, `configure_misc_apple_boot_args`, `configure_misc_apple_regs`,
+the `SecureDTLookupEntry`/`SecureDTGetProperty` pair for `chosen`/`dram-base`/
+`dram-size`, and `arm_vm_init` itself -- is now the suspect list, and
+`arm_init.c`'s own `panic()` sites (`Unable to find 'chosen' DT node` at two
+places, and the `dram-base`/`dram-size` pair) are the first ones to rule out
+because they are plain text in a panic message the device never showed.
+
+What the run did not establish: whether the failure is a panic inside
+`arm_vm_init` or a hang, and whether the panic message reached the console. The
+`serial=3` console needs a USB serial cable that is not attached, the pstore and
+ramoops this TWRP carries are both empty, and the bootloader's `minidump` is a
+60-entry Qualcomm segment table with no XNU strings in it. So the next probe has
+to make the device report on its own.
+
+Two changes are owed before the next attempt:
+
+  * the cave has to survive a crash, not only a return. A panic parks the SoC in
+    CrashDump Mode instead of resetting it, which is why this run ended with the
+    phone waiting for a human and the slot retry counter untouched. A variant
+    that patches the panic funnel to issue the same PSCI reset would turn a
+    panic into an ordinary failed boot, and the bootloader's slot retry counter
+    would eventually fall back to `boot_a`;
+  * the slot has to be switched back before anything is left alone. This run
+    ended with `current-slot: b` and a kernel that crashes, so a power cycle
+    re-enters CrashDump until someone holds power for ten seconds and then
+    presses volume-down and power. `boot_a` still holds TWRP and was never
+    written, which is the only reason the handset is recoverable at all.
