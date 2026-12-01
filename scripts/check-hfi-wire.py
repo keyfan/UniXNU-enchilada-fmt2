@@ -28,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / "kits" / "AdrenoFirmware"
 HFI = KIT / "AdrenoHfi.c"
+KIT_TEST = KIT / "test_hfi.c"
 DOUBLE = ROOT / "package" / "test_sdm845gmu_hfi.c"
 GMU = ROOT / "package" / "Sdm845Gmu.c"
 BOARD = ROOT / "package" / "Sdm845GmuBoardConfig.h"
@@ -171,6 +172,45 @@ def queue_writes(text, label, indices):
         fail(f"{label}: the queue loop does not stop at the two queues a6xx_hfi_init publishes")
 
 
+def queue_padding(text, test, label):
+    """a6xx_hfi_queue_write/_read pad and four-align the index ONLY for a modern GMU.
+
+    A legacy (a630) producer writes the packet and advances by its own length, so the transport that
+    aligned every family would step four words past a reply whose length is not a multiple of four --
+    and would quarantine the unaligned index its own firmware is entitled to leave behind.
+    """
+    # The send path's consumed length is the family's, not always the padded one.
+    if not re.search(r"padded\s*=\s*h->legacy\s*\?\s*count\s*:\s*\(\(count\s*\+\s*3\)\s*&\s*~3u\)", text):
+        fail(
+            f"{label}: the write index is padded for every GMU, but a6xx_hfi_queue_write pads only "
+            "when `!gmu->legacy`"
+        )
+    # The poison fill must be inside the modern branch.
+    fill = re.search(
+        r"if\s*\(\s*!\s*h->legacy\s*\)\s*for\s*\(\s*unsigned\s+i\s*=\s*count;\s*i\s*<\s*padded;", text
+    )
+    if not fill:
+        fail(f"{label}: the 0xfafafafa tail fill is not gated on a modern GMU")
+    if not re.search(r"consumed\s*=\s*h->legacy\s*\?\s*count\s*:\s*\(\(count\s*\+\s*3\)\s*&\s*~3u\)", text):
+        fail(
+            f"{label}: the read index consumes the padded length for every GMU, but "
+            "a6xx_hfi_queue_read aligns only when `!gmu->legacy`"
+        )
+    # Both advances -- the skipped reply and the matched one -- move by the family's length.
+    if text.count("(read+consumed)") != 2:
+        fail(f"{label}: the read index still advances by the padded length")
+    # An unaligned index is legal on a legacy ring, so the alignment guard has to be family-gated too.
+    guard = re.search(r"\(\s*!\s*h->legacy\s*&&\s*\(\s*\(\s*\*read\s*&\s*3\s*\)", text)
+    if not guard:
+        fail(
+            f"{label}: an unaligned index is refused for every GMU, but only a modern ring is required "
+            "to hold four-word-aligned indices"
+        )
+    # The software producer in the kit's own test has to advance the way its family would.
+    if not re.search(r"unsigned padded=h\.legacy\?\(words\+1\):\(\(words\+4\)&~3u\);", test):
+        fail(f"{label}: the test's legacy write-index pin is not the family's")
+
+
 def report(label, path_):
     print(f"ok    {label} ({path_.relative_to(ROOT)})")
 
@@ -224,6 +264,7 @@ def main():
     args = parser.parse_args()
 
     kit_text = read(HFI, "the HFI transport")
+    kit_test = read(KIT_TEST, "the kit's HFI test")
     double_text = read(DOUBLE, "the host HFI double")
     gmu_text = read(GMU, "the GMU module")
     board_text = read(BOARD, "the board configuration header")
@@ -243,6 +284,7 @@ def main():
 
     queue_writes(kit_text, "kits/AdrenoFirmware/AdrenoHfi.c", True)
     queue_writes(double_text, "package/test_sdm845gmu_hfi.c", False)
+    queue_padding(kit_text, kit_test, "kits/AdrenoFirmware/AdrenoHfi.c")
     if not re.search(r"bytes\s*!=\s*" + str(EXTENT_BYTES), kit_text):
         fail(f"the transport does not refuse a shared extent other than {EXTENT_BYTES} bytes")
     if not re.search(r"4096", kit_text):
@@ -289,7 +331,8 @@ def main():
         "ok: the HFI transport compiles for little-endian AArch64, still refuses the host target, "
         f"and both copies carry the {TABLE_BYTES}-byte / {TABLE_WORDS}-word / {QUEUE_COUNT}-queue header "
         f"whose response queue is 0x{QUEUE_TYPE_BASE | RESPONSE_ID_LEGACY:03x} on a legacy GMU and "
-        f"0x{QUEUE_TYPE_BASE | RESPONSE_ID_MODERN:03x} on a modern one"
+        f"0x{QUEUE_TYPE_BASE | RESPONSE_ID_MODERN:03x} on a modern one, and whose indices are padded and "
+        "four-word-aligned only for the family that pads them"
     )
     return 0
 

@@ -37,7 +37,11 @@ static AdrenoHfiStatus valid(AdrenoHfi *h,unsigned q,volatile uint32_t **header,
     if(v[0]!=1 || v[1]!=h->iova+(q+1)*QUEUE_STRIDE || v[2]!=queue_type(h->legacy,q) ||
         v[3]!=WORDS || v[4]!=0)return poison(h,AdrenoHfiCorrupt);
     *read=v[10];*write=v[11];acquire();
-    if(*read>=WORDS || *write>=WORDS || (*read&3) || (*write&3))return poison(h,AdrenoHfiCorrupt);
+    /* a6xx_hfi_queue_read (a6xx_hfi.c:26-62) advances the read index by the packet's own size and only does
+     * `index = ALIGN(index, 4)` when `!gmu->legacy`. A legacy ring therefore holds unaligned indices by design,
+     * and requiring them here would quarantine a queue that is behaving exactly as its firmware was written to. */
+    if(*read>=WORDS || *write>=WORDS || (!h->legacy && ((*read&3) || (*write&3))))
+        return poison(h,AdrenoHfiCorrupt);
     *header=v;*data=m+(q+1)*WORDS;return AdrenoHfiSuccess;
 }
 AdrenoHfiStatus AdrenoHfiInitializeStopped(AdrenoHfi *h,volatile uint32_t *shared,
@@ -66,13 +70,18 @@ AdrenoHfiStatus AdrenoHfiSend(AdrenoHfi *h,unsigned id,const uint32_t *payload,
     AdrenoHfiStatus status=valid(h,0,&v,&data,&read,&write);
     if(status!=AdrenoHfiSuccess)return status;
     if(h->pending_header)return AdrenoHfiBusy;
-    unsigned count=(unsigned)words+1,padded=(count+3)&~3u;
+    unsigned count=(unsigned)words+1;
+    /* a6xx_hfi_queue_write (a6xx_hfi.c:64-97) "cookifies" the tail of the write buffer with 0xfafafafa only when
+     * `!gmu->legacy`, and only then does it round the write index up to a four-word boundary. An a630 is legacy:
+     * it writes the packet and nothing else, so the next header sits at write+count and the GMU sees no words it
+     * did not ask for. Padding there would also make the transport refuse a ring the firmware considers full. */
+    unsigned padded=h->legacy?count:((count+3)&~3u);
     if(((read-write-1)&(WORDS-1))<padded)return AdrenoHfiNoSpace;
     uint32_t sequence=(h->sequence+1)%4095;
     uint32_t header=(sequence<<20)|(count<<8)|id;
     data[write]=header;
     for(unsigned i=0;i<words;++i)data[(write+1+i)&(WORDS-1)]=payload[i];
-    for(unsigned i=count;i<padded;++i)data[(write+i)&(WORDS-1)]=UINT32_C(0xfafafafa);
+    if(!h->legacy)for(unsigned i=count;i<padded;++i)data[(write+i)&(WORDS-1)]=UINT32_C(0xfafafafa);
     publish();v[11]=(write+padded)&(WORDS-1);publish();
     h->pending_header=header;h->sequence=sequence;*wire_header=header;
     if(h->notify(h->cookie))return poison(h,AdrenoHfiNotifyError);
@@ -91,8 +100,10 @@ AdrenoHfiStatus AdrenoHfiPoll(AdrenoHfi *h,uint32_t *payload,size_t capacity,
     for(unsigned pass=0;pass<WORDS/4;++pass) {
         if(read==write) {v[8]=1;publish();return AdrenoHfiEmpty;}
         uint32_t packet[19];uint32_t header=data[read];unsigned count=(header>>8)&255;
-        unsigned available=(write-read)&(WORDS-1),padded=(count+3)&~3u;
-        if(!count || count>19 || padded>available)return poison(h,AdrenoHfiCorrupt);
+        /* The read index follows the same rule as the write index: a6xx_hfi_queue_read consumes HFI_HEADER_SIZE
+         * words and aligns only for a modern GMU, so on a legacy ring the next packet begins at read+count. */
+        unsigned available=(write-read)&(WORDS-1),consumed=h->legacy?count:((count+3)&~3u);
+        if(!count || count>19 || consumed>available)return poison(h,AdrenoHfiCorrupt);
         for(unsigned i=0;i<count;++i)packet[i]=data[(read+i)&(WORDS-1)];
         complete();
         const int firmware_error=(header&255)==100;
@@ -100,14 +111,14 @@ AdrenoHfiStatus AdrenoHfiPoll(AdrenoHfi *h,uint32_t *payload,size_t capacity,
         if(!match) {
             if(count<2)return poison(h,AdrenoHfiCorrupt);
             if(!h->skipped++) {h->skipped_header=header;h->skipped_ret=packet[1];h->skipped_code=count>2?packet[2]:0;}
-            read=(read+padded)&(WORDS-1);v[10]=read;publish();
+            read=(read+consumed)&(WORDS-1);v[10]=read;publish();
             continue;
         }
         if(packet[2]) {*error=packet[2];return poison(h,AdrenoHfiFirmwareError);}
         /* Copy only the checked matching response, never padding. This is not
          * cryptographic authentication of firmware or its response. */
         for(unsigned i=3;i<count;++i)payload[i-3]=packet[i];
-        complete();v[10]=(read+padded)&(WORDS-1);publish();
+        complete();v[10]=(read+consumed)&(WORDS-1);publish();
         h->pending_header=0;*payload_words=count-3;return AdrenoHfiSuccess;
     }
     return poison(h,AdrenoHfiCorrupt);

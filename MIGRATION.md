@@ -2382,9 +2382,9 @@ object and not a copy.
 
 `kits/AdrenoFirmware/AdrenoHfi.c` is the only executable statement of the HFI wire facts this port
 has: a 120-byte table header, two queues of 1024 words, the initialise-stopped descriptor
-`(1, iova + (q + 1) * 4096, 0xa00 | id, 1024, 0)` at word `6 + 12q`, four-word-aligned read and write
-indices at `v[10]`/`v[11]`, and the message header `(sequence << 20) | (count << 8) | id` with
-`sequence` taken modulo 4095 and a `0xfafafafa` pad. It also opens with
+`(1, iova + (q + 1) * 4096, 0xa00 | id, 1024, 0)` at word `6 + 12q`, read and write indices at
+`v[10]`/`v[11]`, and the message header `(sequence << 20) | (count << 8) | id` with `sequence` taken
+modulo 4095. It also opens with
 
 ```c
 #if !defined(__aarch64__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
@@ -2414,13 +2414,14 @@ The check prints
     ok    both copies carry the 120-byte / 6-word / 2-queue header (kits\AdrenoFirmware\AdrenoHfi.c)
     ok    all 4 kit objects compile for aarch64-unknown-none-elf (kits\AdrenoFirmware\AdrenoHfi.c)
     ok    the transport still refuses x86_64-pc-windows-msvc (kits\AdrenoFirmware\AdrenoHfi.c)
-    ok: the HFI transport compiles for little-endian AArch64, still refuses the host target, and both copies carry the 120-byte / 6-word / 2-queue header whose response queue is 0xa04 on a legacy GMU and 0xa01 on a modern one
+    ok: the HFI transport compiles for little-endian AArch64, still refuses the host target, and both copies carry the 120-byte / 6-word / 2-queue header whose response queue is 0xa04 on a legacy GMU and 0xa01 on a modern one, and whose indices are padded and four-word-aligned only for the family that pads them
 
-Ten mutations in `work/tmp/hfi_wire_negatives.py` confirm it fails for the right reasons: a 160-byte
-table seed in the transport, a 168-byte one in the double, a `QUEUE_COUNT` of three in the transport,
-a dropped `v[6] = 1` enable word, a `v[2] = 0xa00 | q` loop index in the double, a legacy response id
-of 1, a `0x2000` HFI extent in the board header, an `0x8000` extent check in `Sdm845Gmu.c`, a `16383`
-shared-extent limit in the transport, and a transport with the `#error` deleted.
+Seventeen mutations in `work/tmp/hfi_wire_negatives.py` confirm it fails for the right reasons: a
+160-byte table seed in the transport, a 168-byte one in the double, a `QUEUE_COUNT` of three in the
+transport, a dropped `v[6] = 1` enable word, a `v[2] = 0xa00 | q` loop index in the double, a legacy
+response id of 1, a `0x2000` HFI extent in the board header, an `0x8000` extent check in
+`Sdm845Gmu.c`, a `16383` shared-extent limit in the transport, a transport with the `#error` deleted,
+and the seven padding mutations below.
 
 The first version of this check resolved a table word by substituting *its own* `QUEUE_COUNT`, so
 raising the transport's `QUEUE_COUNT` to 3 changed `shared[4]` and `shared[5]` in the source while the
@@ -2453,6 +2454,41 @@ read. `package/Sdm845Gmu.c` and `package/A650Gmu.c` pass `c->legacy ? 1u : 0u`; 
 kit tests carry the same two-queue table, and `test_hfi.c`'s `families()` case proves the split in one
 run: a modern table is `0xa01`, the same table rebuilt legacy is `0xa04`, and a hand-corrupted `0xa01`
 inside a legacy handle makes `AdrenoHfiSend` return `Corrupt`.
+
+### Only the family that pads gets padded
+
+The same flag governs three more rules, and the transport applied all three to both families.
+`a6xx_hfi_queue_write()` (`a6xx_hfi.c:64-97`, vendor tree `:26-100`, byte-identical) writes the packet
+and then, **only when `!gmu->legacy`**, "cookifies" the tail — `for (; index % 4; index = (index + 1) %
+header->size) queue->data[index] = 0xfafafafa;` — before storing `write_index`. `a6xx_hfi_queue_read()`
+(`:26-62`) copies `HFI_HEADER_SIZE(hdr)` words and then, again only when `!gmu->legacy`, does
+`index = ALIGN(index, 4) % header->size`. And the space test is `CIRC_SPACE(write_index, read_index,
+size) < dwords` against the packet's own length, not its rounded-up length.
+
+This port padded with `0xfafafafa` and advanced by the padded length for every family, and `valid()`
+required both indices to be four-word aligned. On an a630 that is wrong in three ways at once: the
+firmware writes an unpadded reply and advances by its own length, so the transport's read index would
+land four words past the real one for any reply whose length is not a multiple of four — and a legacy
+ring holding the unaligned index its own firmware is entitled to leave would be quarantined as
+`Corrupt` before the reply was ever read. The five startup messages are small enough that the first
+divergence would show up as a handshake that stalls rather than as a decode error.
+
+`AdrenoHfiSend` now computes `padded = h->legacy ? count : ((count + 3) & ~3u)` and fills the tail only
+inside `if (!h->legacy)`; `AdrenoHfiPoll` consumes `h->legacy ? count : ((count + 3) & ~3u)` on both its
+skip and its match paths; and `valid()` refuses an unaligned index only when `!h->legacy`. The kit's own
+`test_hfi.c` now runs its whole 510-case sweep twice — `reset_family(0)` and `reset_family(1)` — and its
+software producer advances the way the family would, so a legacy ring is pinned to hold no `0xfafafafa`
+at all and to report `shared[17] == at + words + 1`, while the modern one keeps the old pins. Two new
+cases state the consequence directly: a legacy ring whose producer leaves index 1 is read without
+poisoning, and the same ring has room for a one-word packet that the padded arithmetic refuses.
+
+`scripts/check-hfi-wire.py` gained `queue_padding()`: the two family-gated length expressions, the
+`if (!h->legacy)` fill, both advances moving by `consumed` (counted, not just searched, because the
+skip path and the match path each carry one), the family-gated alignment guard, and the test's own
+`unsigned padded=h.legacy?(words+1):((words+4)&~3u);` pin. Seven mutations cover it, including the one
+that first slipped through: mutating the *skip* path's advance alone left the *match* path correct, and
+a plain `re.search` for a wrong expression found nothing to complain about — the count is what makes a
+single drifted path fail.
 
 ## The a630 legacy load path
 

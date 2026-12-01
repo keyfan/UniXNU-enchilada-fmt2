@@ -21,7 +21,9 @@ static void response(unsigned count,unsigned id,uint32_t ret,uint32_t error)
     shared[2048+at]=(1u<<16)|(count<<8)|id;
     if(count>1)shared[2048+((at+1)&1023)]=ret;
     if(count>2)shared[2048+((at+2)&1023)]=error;
-    v[11]=(at+((count+3)&~3u))&1023;
+    /* The producer advances the way its own firmware would: a6xx_hfi_queue_write aligns the index to four words
+     * only for a modern GMU, and an a630 is legacy. */
+    v[11]=(at+(h.legacy?count:((count+3)&~3u)))&1023;
 }
 static int notify(void *cookie)
 {
@@ -33,15 +35,15 @@ static int wait_once(void *cookie)
 {CHECK(cookie==&h);if(++waits==reply_at)response(4,126,h.pending_header,0);return 0;}
 static int failed_wait(void *cookie)
 {CHECK(cookie==&h);++waits;return 1;}
-static void reset(void)
+static void reset_family(unsigned legacy)
 {
     notified=notify_fail=auto_reply=waits=reply_at=0;
     memset(&h,0,sizeof(h));memset(shared,0xa5,sizeof(shared));
-    CHECK(AdrenoHfiInitializeStopped(&h,shared,sizeof(shared),0x60000000,1,&h,notify)==AdrenoHfiSuccess);
+    CHECK(AdrenoHfiInitializeStopped(&h,shared,sizeof(shared),0x60000000,legacy,&h,notify)==AdrenoHfiSuccess);
     CHECK(shared[1]==120 && shared[2]==6 && shared[3]==12 && shared[4]==2 && shared[5]==2);
     for(unsigned q=0;q<2;++q) {
         uint32_t *v=shared+6+12*q;
-        CHECK(v[0]==1 && v[1]==0x60000000+(q+1)*4096 && v[2]==(0xa00|(q?4:0)) && v[3]==1024);
+        CHECK(v[0]==1 && v[1]==0x60000000+(q+1)*4096 && v[2]==(0xa00|(q?(legacy?4:0):0)) && v[3]==1024);
         CHECK(v[4]==0 && v[5]==0 && v[6]==1 && v[7]==1 && v[8]==1 && v[9]==0 && !v[10] && !v[11]);
     }
 #ifdef SOURCE_ORACLE
@@ -49,6 +51,7 @@ static void reset(void)
     CHECK(!memcmp(shared,reference,sizeof(shared)));
 #endif
 }
+static void reset(void) {reset_family(1);}
 /* The two families differ in exactly one word: the response queue's id, which a6xx_hfi_init writes as
  * `gmu->legacy ? 4 : 1`. An a630 is legacy, so the queue its firmware polls is 0xa04 and not 0xa01. */
 static void families(void)
@@ -69,15 +72,23 @@ int main(void)
 {
     for(unsigned i=0;i<254;++i)input[i]=0xabcdef00+i;
     size_t count;uint32_t error,header;unsigned cases=0;
-    for(unsigned wrap=0;wrap<2;++wrap)for(unsigned words=0;words<255;++words) {
-        reset();unsigned at=wrap?1020:0;shared[16]=shared[17]=at;
+    for(unsigned family=0;family<2;++family)for(unsigned wrap=0;wrap<2;++wrap)for(unsigned words=0;words<255;++words) {
+        reset_family(family);unsigned at=wrap?1020:0;shared[16]=shared[17]=at;
         CHECK(AdrenoHfiSend(&h,14,input,words,&header)==AdrenoHfiSuccess && notified==1);
         CHECK(header==((1u<<20)|((words+1)<<8)|14) && h.pending_header==header);
         CHECK(shared[1024+at]==header);
         for(unsigned i=0;i<words;++i)CHECK(shared[1024+((at+1+i)&1023)]==input[i]);
-        unsigned padded=(words+4)&~3u;
-        for(unsigned i=words+1;i<padded;++i)CHECK(shared[1024+((at+i)&1023)]==0xfafafafa);
+        /* A modern GMU pads the tail of the packet to a four-word boundary with 0xfafafafa and moves the write
+         * index past it; an a630 is legacy and does neither, so the next header sits at at+words+1. */
+        unsigned padded=h.legacy?(words+1):((words+4)&~3u);
+        const unsigned unpad=((words+4)&~3u);
+        if(h.legacy) {
+            for(unsigned i=words+1;i<unpad;++i)CHECK(shared[1024+((at+i)&1023)]==0xa5a5a5a5);
+        } else {
+            for(unsigned i=words+1;i<padded;++i)CHECK(shared[1024+((at+i)&1023)]==0xfafafafa);
+        }
         CHECK(shared[17]==((at+padded)&1023));
+        if(!h.legacy)CHECK(!(shared[17]&3));
 #ifdef SOURCE_ORACLE
         reference[16]=reference[17]=at;
         uint32_t message[255];message[0]=header;for(unsigned i=0;i<words;++i)message[i+1]=input[i];
@@ -93,13 +104,27 @@ int main(void)
         for(unsigned i=returned;i<16;++i)CHECK(output[i]==0x5a5a5a5a);
         CHECK(shared[28]==shared[29]);++cases;
     }
-    reset();shared[16]=4;memcpy(before,shared,sizeof(shared));
+    /* An unaligned index is what a legacy producer leaves behind, and the transport must accept it: only a modern
+     * ring is required to hold four-word-aligned indices. */
+    reset();shared[16]=shared[17]=0;
+    CHECK(AdrenoHfiSend(&h,14,NULL,0,&header)==AdrenoHfiSuccess && shared[17]==1);
+    response(3,126,header,0);
+    CHECK(shared[29]==1);
+    CHECK(AdrenoHfiPoll(&h,output,16,&count,&error)==AdrenoHfiSuccess && !count && !h.poisoned);
+    reset_family(0);shared[16]=shared[17]=0;
+    CHECK(AdrenoHfiSend(&h,14,NULL,0,&header)==AdrenoHfiSuccess && shared[17]==4);
+    reset_family(0);shared[16]=4;memcpy(before,shared,sizeof(shared));
     /* Reserve the complete four-word packet including padding and sentinel. */
     CHECK(AdrenoHfiSend(&h,10,NULL,0,&header)==AdrenoHfiNoSpace);
     CHECK(!memcmp(before,shared,sizeof(shared)) && !notified && !h.pending_header);
+    reset();shared[16]=1;memcpy(before,shared,sizeof(shared));
+    /* A legacy packet reserves one word, so the same ring still has room for it. */
+    CHECK(AdrenoHfiSend(&h,10,NULL,0,&header)==AdrenoHfiSuccess && shared[17]==2);
+    reset();shared[16]=shared[17]=0;
+    CHECK(AdrenoHfiSend(&h,14,NULL,0,&header)==AdrenoHfiSuccess);
     reset();notify_fail=1;
     CHECK(AdrenoHfiSend(&h,14,NULL,0,&header)==AdrenoHfiNotifyError);
-    CHECK(h.poisoned && h.pending_header && shared[17]==4);
+    CHECK(h.poisoned && h.pending_header && shared[17]==1);
     CHECK(AdrenoHfiSend(&h,14,NULL,0,&header)==AdrenoHfiPoisoned && notified==1);
     for(unsigned fault=0;fault<11;++fault) {
         reset();CHECK(AdrenoHfiSend(&h,14,NULL,0,&header)==AdrenoHfiSuccess);
@@ -108,7 +133,7 @@ int main(void)
         switch(fault) {
             case 0:shared[2048]&=~0xff00u;break; /* zero length */
             case 1:shared[2048]=(20u<<8)|126;break;
-            case 2:shared[29]=2;break; /* unaligned producer */
+            case 2:shared[29]=2;break; /* a write index behind the packet it claims */
             case 3:shared[28]=1024;break;
             case 4:shared[21]=2048;break; /* untrusted ring size */
             case 5:shared[2048]=(1u<<8)|100;break; /* error message without a code */
