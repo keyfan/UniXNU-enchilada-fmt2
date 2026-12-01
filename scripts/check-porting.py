@@ -43,7 +43,7 @@ REQUIRED = ("id", "status", "components", "paths", "inputs", "configuration", "p
             "findings", "completion", "limits", "next_action", "evidence")
 LIST_KEYS = ("paths", "inputs", "procedure", "findings", "completion", "limits", "next_action",
              "evidence")
-STATUSES = ("implemented", "planned", "partial", "blocked")
+STATUSES = ("planned", "implemented", "host-verified", "device-verified", "not-applicable")
 KINDS = ("source", "host", "device")
 # A reference is treated as a path in this checkout when its first segment names
 # something the repository has at the top level.  Anything else ("unixnu

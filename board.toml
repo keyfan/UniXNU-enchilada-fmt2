@@ -400,6 +400,18 @@ packed_data_ramdisk = true
 persistent_data = true
 chip_id = "207"
 unique_chip_id = "required"
+# A panic log the kernel can write before the root volume is mounted -- on this board
+# the one stretch of boot that fails with no trace at all: no console (serial=3 wants
+# a UART this handset does not wire), no pstore (the ramoops node is no-map and
+# nothing arms it), and the sweetlog ring lives in the root volume's last blocks, so
+# it cannot be written before bsd_init mounts the store.
+# pe_init.c's check_for_panic_log() takes the length from /chosen
+# embedded-panic-log-size and the range from a root node "pram", but only when
+# XNU_DT_PANIC_REGION is on (patches/xnu/native-dt-panic-region.patch) -- that is what
+# replaces the Apple PLATFORM_PANIC_LOG_PADDR this board has no address for.  The
+# range is the ramoops carve-out the live FDT declares, which nothing else here uses.
+# Set it to "" to leave both the property and the pram node out.
+panic_log = "0xac300000:0x400000"
 
 # Early SWEET pe_fiq uses /arm-io/gic; late ArmCpu uses /arm-io/intc.
 # This register-only view is excluded from platform nubs by SWEET createNubs.

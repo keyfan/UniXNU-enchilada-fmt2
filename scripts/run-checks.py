@@ -115,6 +115,7 @@ CHECKS = [
     ("bootstrap-pool", "check-bootstrap-pool.py", [], ("pre",), False),
     ("probe-knobs", "check-probe-knobs.py", [], ("pre",), False),
     ("adt-topology", "check-adt-topology.py", [], ("pre",), False),
+    ("panic-log", "check-panic-log.py", [], ("pre",), False),
     ("config", "check-selected-config.py", [], ("post",), True),
 ]
 

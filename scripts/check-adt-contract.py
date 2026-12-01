@@ -113,9 +113,21 @@ def check_root(tree, problems):
     for key in ('#address-cells', '#size-cells'):
         if key in tree.properties and tree.u32(key) != 2:
             problems.append(f'root: {key} is {tree.u32(key)}, XNU maps cell pairs as two')
-    names = tuple(sorted(child.name for child in tree.children))
+    # `pram` is optional: pe_init.c's check_for_panic_log() returns without it and the
+    # kernel boots, so an ADT generated before panic_log existed is not a contract
+    # violation.  When it is there, the range has to be the pair pe_init.c expects, and
+    # the length has to be in /chosen -- the two halves are useless apart.
+    names = tuple(sorted(child.name for child in tree.children if child.name != 'pram'))
     if names != ROOT_CHILDREN:
         problems.append(f'root: children are {names}, expected {ROOT_CHILDREN}')
+    pram = tree.child('pram')
+    if pram is not None:
+        reg = pram.properties.get('reg')
+        if reg is None or len(reg) != 16:
+            problems.append(f'pram: reg is {0 if reg is None else len(reg)} bytes, pe_init.c reads two 64-bit cells')
+        elif 'embedded-panic-log-size' not in chosen.properties:
+            problems.append('pram: the node is there but /chosen has no embedded-panic-log-size, '
+                            'so pe_init.c never looks at it')
 
 
 def check_chosen(tree, dram_size, problems):

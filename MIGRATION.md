@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: sixty-nine checks in the table, `all-checks True` over
-the seventy-one rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: seventy checks in the table, `all-checks True` over
+the seventy-two rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -5637,3 +5637,51 @@ Two changes are owed before the next attempt:
     re-enters CrashDump until someone holds power for ten seconds and then
     presses volume-down and power. `boot_a` still holds TWRP and was never
     written, which is the only reason the handset is recoverable at all.
+
+## A panic had nowhere to write
+
+`CONFIG_XNU_DT_PANIC_REGION` is what replaces the Apple `PLATFORM_PANIC_LOG_PADDR`
+this board has no address for: `pe_init.c`'s `check_for_panic_log()`
+(`pexpert/arm/pe_init.c:103`) takes the buffer out of the device tree instead. It is
+called from `PE_init_platform` itself (`:526`), so from the moment platform init
+returns, every panic has somewhere to go -- but only if two things exist: a root node
+`pram`, whose `reg` is the range, and `/chosen`'s `embedded-panic-log-size`, whose
+value is the length. Either one alone is useless: a range with no length is never
+mapped, and a length with no range is a size over nothing.
+
+The format-2 generator emitted neither. `scripts/unixnu/devicetree.py` had no reader
+for the key and no `pram` child, so the first `SecureDTLookupEntry` returned,
+`gPanicBase` stayed NULL, and a panic between `PE_init_platform` and `bsd_init` wrote
+nowhere. That is the shape the handset presents: a custom payload reaches the firmware
+menu, counts down, hands over to the kernel, and parks in `QUALCOMM CrashDump Mode`
+with nothing to read -- no console (`serial=3` wants a UART this board does not wire),
+no pstore, and the sweetlog ring living in the root volume's last blocks, which cannot
+be written before the store is mounted. Measured on 2026-12-01: 16 MiB of logdump all
+zero, 60 Qualcomm minidump segments, and not one XNU string in any of them. A crash
+report that cannot report is worse than none, because it looks like a hang.
+
+The board now states the range explicitly: `[payload.adt] panic_log =
+"0xac300000:0x400000"`, the `ramoops` carve-out the live FDT already declares and
+nothing else on this board uses. The generator refuses anything that is not a whole
+number of 4 KiB pages between 4 KiB and 4 MiB, refuses a range past the DRAM fold, and
+emits both halves -- `embedded-panic-log-size` as a 32-bit length in `/chosen`, and
+`pram` with a two-cell 64-bit `reg`, which is exactly the `2 * sizeof(uintptr_t)` that
+`check_for_panic_log()` insists on.
+
+`scripts/check-panic-log.py` holds the three files to each other: the board's range, the
+DTS node with its `no-map`, and the generator's two writes, plus
+`CONFIG_XNU_DT_PANIC_REGION=y` in the defconfig. Its measured line:
+
+    ok: the panic log is 0x400000 bytes at 0xac300000 (4096 KiB), the ramoops
+    carve-out the live FDT declares, wired through embedded-panic-log-size and a
+    two-cell pram node into a kernel built with CONFIG_XNU_DT_PANIC_REGION
+
+Nine mutations each exit 1 (`work/tmp/panic_log_negatives.py`): an unaligned base, a
+size below a page, a size larger than the carve-out, a range past the DRAM fold, a range
+that is not the ramoops node, a ramoops node that stops being `no-map`, the generator
+dropping the `/chosen` length, the generator dropping the `pram` node, and the kernel
+turning `CONFIG_XNU_DT_PANIC_REGION` off.
+
+The honest limit: this only covers panics from `PE_init_platform` onward. A fault
+before that call -- or an exception that never reaches `panic()` -- still leaves nothing
+behind, which is why the probe's reset cave remains the other half of the story.

@@ -444,18 +444,53 @@ evidence = [{ kind = "source", reference = "scripts/check-porting.py", result = 
 
 [[area]]
 id = "diagnostics"
-status = "planned"
-components = []
-paths = ["MIGRATION.md", "scripts/check-early-boot-patches.py", "scripts/check-probe-knobs.py", "board.toml"]
-inputs = ["Format-1 boot-log emitter (U/G/C/S/L/B/W rows) and the probe-window reader.", "The framework's patch-xnu-entry-probe.py, which patches a COPY of the kernel and is not part of the build."]
-configuration = ["Diagnostics stay in the board package and are enabled from the payload command line.", "The entry probe repaints three frame-buffer squares from caves in the padding after __start; it is applied by hand to a kernel copy and never by the build."]
-procedure = ["Boot with the diagnostic log enabled and capture the boot log over the USB serial console.", "When no serial console is available, patch a kernel copy with the framework's patch-xnu-entry-probe.py --reset-delay N, wrap it into a payload volume, flash the volume to system_a and the format-1 boot-noramdisk.img to boot_a, and read the three squares off the menu screen."]
-findings = ["The format-1 workflow relied on a 32 MiB probe window read from the UFS partition because probe rows never reach dmesg.", "Nothing measured how far the kernel got: every hardware result stopped at the firmware menu and a CrashDump, which cannot tell a fault on the first instruction from a fault after the page tables are built. The screen-painting probe does: measured on 2026-12-01, the blue (entry) and magenta (before the MMU write) squares both appear, and stage 3's delayed reset fires, so the kernel builds its bootstrap page tables, executes `msr SCTLR_EL1, x0` and keeps running with translation on. The fault is after the MMU, not at the entry and not at the page tables. Stage 4 turns the same cave into a call-site probe: `--reset-after _PE_init_platform --in _arm_init` resets six seconds after that call returns, measured the same day, so `_arm_init` runs through the KASLR rebase, the kernel-collection fixups, `cpu_data_init` and `PE_init_platform(FALSE, args)` with translation on. The absence of the CrashDump screen is what makes the reset attributable: the same payload with no probe reaches `QUALCOMM CrashDump Mode`, so a quiet reset loop is the cave, not a fault.", "The probe's three stages are not interchangeable with the panic screen: `--reset-delay` and `--panic-screen` together push the 0xa1f-byte panic cave past the end of the padding (`panic screen is 0xa1f bytes at 0xfffffff00742d620, the padding ends at 0xfffffff00742dff0`), so the panic screen is the second tool, not a flag on the first.", "Stage 5 asked whether `_arm_vm_init` returns, and on 2026-12-01 the handset answered by not resetting: after flashing `work/tmp/payload-stage5.img` into `system_a` and the format 1 boot image into `boot_b`, `fastboot --set-active=b` and a reboot left the device on `Qualcomm HS-USB Diagnostics 900E (COM3)` for thirteen minutes with no fastboot, no adb and no reset. Stage 4 (reset after `_PE_init_platform` returns) had looped at ten seconds on the same handset, so the failure lies between the two cave sites: the kernel survives platform init and does not survive to the end of `arm_vm_init`. A panic parks the SoC in CrashDump Mode instead of resetting, so the probe cannot report a crash and cannot free the device by itself -- the next variant has to patch the panic funnel into the same PSCI reset, and every probe run has to switch the slot back to `boot_a` before it is left alone."]
-completion = ["A boot log is captured with the expected diagnostic rows, or the screen probe pins the fault to a function that the panic screen can then name."]
-limits = ["No diagnostic tooling has been ported to the format-2 tree; the entry probe lives in the framework checkout because it patches the kernel the firmware loads, and it has no console of its own -- it reports through three pixels."]
-next_action = ["Port the boot-log emitter and the window reader into package/ and a host-side script, and use the framework's entry probe with --reset-after SYMBOL --in _arm_init to bisect the calls that follow the MMU write."]
+status = "implemented"
+components = [
+]
+paths = [
+  "MIGRATION.md",
+  "board.toml",
+  "configs/enchilada_defconfig",
+  "dts/enchilada.dts",
+  "scripts/check-early-boot-patches.py",
+  "scripts/check-panic-log.py",
+  "scripts/check-probe-knobs.py",
+]
+inputs = [
+  "Format-1 boot-log emitter (U/G/C/S/L/B/W rows) and the probe-window reader.",
+  "The framework's patch-xnu-entry-probe.py, which patches a COPY of the kernel and is not part of the build.",
+]
+configuration = [
+  "Diagnostics stay in the board package and are enabled from the payload command line.",
+  "The entry probe repaints three frame-buffer squares from caves in the padding after __start; it is applied by hand to a kernel copy and never by the build.",
+]
+procedure = [
+  "Boot with the diagnostic log enabled and capture the boot log over the USB serial console.",
+  "When no serial console is available, patch a kernel copy with the framework's patch-xnu-entry-probe.py --reset-delay N, wrap it into a payload volume, flash the volume to system_a and the format-1 boot-noramdisk.img to boot_a, and read the three squares off the menu screen.",
+  "Build the kernel with CONFIG_XNU_DT_PANIC_REGION, let the generator write embedded-panic-log-size and the pram node, and read the panic text back out of the ramoops carve-out -- a warm reboot does not clear it, so the range survives the CrashDump the panic caused.",
+]
+findings = [
+  "The format-1 workflow relied on a 32 MiB probe window read from the UFS partition because probe rows never reach dmesg.",
+  "Nothing measured how far the kernel got: every hardware result stopped at the firmware menu and a CrashDump, which cannot tell a fault on the first instruction from a fault after the page tables are built. The screen-painting probe does: measured on 2026-12-01, the blue (entry) and magenta (before the MMU write) squares both appear, and stage 3's delayed reset fires, so the kernel builds its bootstrap page tables, executes `msr SCTLR_EL1, x0` and keeps running with translation on. The fault is after the MMU, not at the entry and not at the page tables. Stage 4 turns the same cave into a call-site probe: `--reset-after _PE_init_platform --in _arm_init` resets six seconds after that call returns, measured the same day, so `_arm_init` runs through the KASLR rebase, the kernel-collection fixups, `cpu_data_init` and `PE_init_platform(FALSE, args)` with translation on. The absence of the CrashDump screen is what makes the reset attributable: the same payload with no probe reaches `QUALCOMM CrashDump Mode`, so a quiet reset loop is the cave, not a fault.",
+  "The probe's three stages are not interchangeable with the panic screen: `--reset-delay` and `--panic-screen` together push the 0xa1f-byte panic cave past the end of the padding (`panic screen is 0xa1f bytes at 0xfffffff00742d620, the padding ends at 0xfffffff00742dff0`), so the panic screen is the second tool, not a flag on the first.",
+  "Stage 5 asked whether `_arm_vm_init` returns, and on 2026-12-01 the handset answered by not resetting: after flashing `work/tmp/payload-stage5.img` into `system_a` and the format 1 boot image into `boot_b`, `fastboot --set-active=b` and a reboot left the device on `Qualcomm HS-USB Diagnostics 900E (COM3)` for thirteen minutes with no fastboot, no adb and no reset. Stage 4 (reset after `_PE_init_platform` returns) had looped at ten seconds on the same handset, so the failure lies between the two cave sites: the kernel survives platform init and does not survive to the end of `arm_vm_init`. A panic parks the SoC in CrashDump Mode instead of resetting, so the probe cannot report a crash and cannot free the device by itself -- the next variant has to patch the panic funnel into the same PSCI reset, and every probe run has to switch the slot back to `boot_a` before it is left alone.",
+  "The panic log was never armed, and the ADT is why. pe_init.c's check_for_panic_log() (pexpert/arm/pe_init.c:103) looks up the root node \"pram\" and \"/chosen\"'s embedded-panic-log-size, and it only does so at all when CONFIG_XNU_DT_PANIC_REGION is on -- but the format-2 generator, scripts/unixnu/devicetree.py, emitted neither, so the first lookup returned and gPanicBase stayed NULL. Every panic between PE_init_platform and bsd_init then wrote nowhere: no console (serial=3 wants a UART this handset does not wire), no pstore (the ramoops node is no-map and nothing arms it), and the sweetlog ring lives in the root volume's last blocks, which cannot be written before the store is mounted. The measured symptom is a handset parked in QUALCOMM CrashDump Mode with 16 MiB of all-zero logdump, 60 Qualcomm minidump segments and not one XNU string anywhere -- a crash report that cannot report.",
+  "The two halves of the handoff are useless apart, which is why the check tests both: a pram node with no embedded-panic-log-size is a range the kernel never maps, and a size with no pram node is a length over no address. The range also has to be a carve-out the payload allocator never hands out -- it is bound to the ramoops node the live FDT declares at 0xac300000+0x400000, whose no-map is checked too.",
+]
+completion = [
+  "A boot log is captured with the expected diagnostic rows, or the screen probe pins the fault to a function that the panic screen can then name.",
+]
+limits = [
+  "No diagnostic tooling has been ported to the format-2 tree; the entry probe lives in the framework checkout because it patches the kernel the firmware loads, and it has no console of its own -- it reports through three pixels.",
+  "The panic log only covers panics from PE_init_platform onward: check_for_panic_log() is called from PE_init_platform itself, so a fault before it -- or one that never reaches panic() because the CPU takes an exception -- still leaves nothing behind.",
+]
+next_action = [
+  "Flash a payload whose panic funnel is patched to write the panic buffer and then take the PSCI reset, so a crash inside arm_vm_init both names itself and frees the handset.",
+  "Read 0xac300000 back through the delivered handset after the next boot and compare the text against the panic string XNU logged.",
+]
 evidence = [
   { kind = "source", reference = "MIGRATION.md", result = "Documents the probe-window workflow, the Linux-only build constraint, and the measured three-square result: stage 1 and stage 2 paint, stage 3 resets six seconds after the MMU write, so the fault is after translation is on." },
-    { kind = "source", reference = "scripts/check-early-boot-patches.py", result = "ok: the board's 8 XNU patches touch no file on the early-boot path, and the 9 shared patches that do are pinned by name and file -- so a hang between PE_init_platform and arm_vm_init is the arch profile's question, not this repository's" },
-    { kind = "source", reference = "scripts/check-probe-knobs.py", result = "Measured ok: the 6 entry-probe knobs reach the framework payload.py -- the probe is armed by panic_screen, entry_probe_reset_delay or entry_probe_reset_after, stage 4 is selected by the symbol alone, the delay is the fallback, and board.toml sets neither at the same time; seven mutations (the old double gate, the arming condition dropping the symbol, stage 4 selected by another key, both modes set, an unread key, a delay outside the parser range) each exit 1." },
+  { kind = "source", reference = "scripts/check-early-boot-patches.py", result = "ok: the board's 8 XNU patches touch no file on the early-boot path, and the 9 shared patches that do are pinned by name and file -- so a hang between PE_init_platform and arm_vm_init is the arch profile's question, not this repository's" },
+  { kind = "source", reference = "scripts/check-probe-knobs.py", result = "Measured ok: the 6 entry-probe knobs reach the framework payload.py -- the probe is armed by panic_screen, entry_probe_reset_delay or entry_probe_reset_after, stage 4 is selected by the symbol alone, the delay is the fallback, and board.toml sets neither at the same time; seven mutations (the old double gate, the arming condition dropping the symbol, stage 4 selected by another key, both modes set, an unread key, a delay outside the parser range) each exit 1." },
+  { kind = "source", reference = "scripts/check-panic-log.py", result = "ok: the panic log is 0x400000 bytes at 0xac300000 (4096 KiB), the ramoops carve-out the live FDT declares, wired through embedded-panic-log-size and a two-cell pram node into a kernel built with CONFIG_XNU_DT_PANIC_REGION; nine mutations each exit 1 (an unaligned base, a size below a page, a size larger than the carve-out, a range past the DRAM fold, a range that is not the ramoops node, a ramoops node that stops being no-map, the generator dropping the /chosen length, the generator dropping the pram node, the kernel turning CONFIG_XNU_DT_PANIC_REGION off)" },
 ]
