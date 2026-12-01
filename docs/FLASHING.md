@@ -9,8 +9,8 @@ from the recovery shell (`uid=0(root)`).
 
 | name | block device | size | contents |
 | --- | --- | --- | --- |
-| `boot_a` | `/dev/block/sde11` | 64 MiB (131,072 x 512 B) | `boot.img`, only if it must be flashed; the first boots use `fastboot boot`, which writes nothing |
-| `boot_b` | `/dev/block/sde39` | 64 MiB (131,072 x 512 B) | untouched |
+| `boot_a` | `/dev/block/sde11` | 64 MiB (131,072 x 512 B) | `boot.img`. This is the only way to start the port: the ABL refuses `fastboot boot` for every image (measured, below) |
+| `boot_b` | `/dev/block/sde39` | 64 MiB (131,072 x 512 B) | untouched; it holds the same TWRP image `boot_a` was restored with |
 | `system_a` | `/dev/block/sda13` | 2.79 GiB (5,857,280 x 512 B) | `payload-gpu-off.img` (first boot) or `payload-gpu-on.img` (after the console) at offset 0: the 144 MiB `ENCHILADAESP` FAT32 volume |
 | `system_b` | `/dev/block/sda14` | 2.79 GiB (5,857,280 x 512 B) | untouched; it was the never-booted slot as of 2026-10-28 (`slot-successful:b:no`, `slot-retry-count:b:0`), and `system_a` is the one that already carries this volume |
 
@@ -63,23 +63,52 @@ These are exactly the values in `board.toml` `[bootimg]` (`pagesize = 4096`,
 and `[bootimg.image]` (`header_version = 1`, `base = 0x0`). The bootloader that
 must load this port's image is the one that loaded that image.
 
-## The same steps, executed
+## The ABL refuses `fastboot boot`
 
-The three commands above are also a program, so the guards are checked rather
-than remembered:
+Measured on 2026-12-01, from the bootloader of this phone:
 
 ```
-python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img --dry-run
-python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img
+Sending 'boot.img' (1012 KB)                     OKAY [  0.031s]
+Booting                                          FAILED (remote: 'Failed to load/authenticate boot image: Load Error')
+```
+
+The same line came back for every image tried: this port's `boot.img`
+(header v1, no ramdisk), the format-1 `boot-noramdisk.img` (header v0), a
+variant with a 1 MiB ramdisk, a hand-edited header v0, and a header-v0 image
+with the trailing FDT stripped. The refusal therefore belongs to the
+bootloader, not to the image bytes: `unlocked: yes` and `secure: yes` are both
+true, and this ABL will not `boot` an image it cannot authenticate. What it
+does accept is the same image written to `boot_a`:
+
+```
+fastboot flash boot_a boot.img
+fastboot reboot
+```
+
+That boot reached the UniXNU firmware menu (title `enchilada first boot: XNU to
+console`, `timeout = 3` seconds) and then entered
+`QUALCOMM CrashDump Mode` when the countdown handed over to the payload. So the
+firmware stage runs from `boot_a`, and `boot_a` is a write the rollback plan
+must cover.
+
+The same steps are a program, so the guards are checked rather than
+remembered:
+
+```
+python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img \
+    --rollback ../device-backup/boot_a.stock.img --dry-run
+python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img \
+    --rollback ../device-backup/boot_a.stock.img
 ```
 
 It refuses before writing anything unless there is exactly one fastboot
-device, `current-slot` is `a`,
-`max-download-size` can hold 144 MiB in one transfer, the payload is exactly
-the volume size, and the boot image is `ANDROID!` with 4096-byte pages,
-header version 1 and no ramdisk. `--selftest` exercises every refusal against
-a fake fastboot; `scripts/check-flash-plan.py` runs that selftest on every
-check pass.
+device, `current-slot` is `a`, `max-download-size` can hold 144 MiB in one
+transfer, the payload is exactly the volume size, the boot image is `ANDROID!`
+with 4096-byte pages, header version 1 and no ramdisk, and `--rollback` is the
+stock `boot_a` measured off this handset (64 MiB, sha256 `8b6b62d6...`) -- a
+plan that writes `boot_a` without the file that undoes the write is refused.
+`--selftest` exercises every refusal against a fake fastboot;
+`scripts/check-flash-plan.py` runs that selftest on every check pass.
 
 Two of the guards exist because of what this phone did. `--settle SECONDS`
 waits for a device instead of refusing at once: the runbook expects the phone
@@ -87,13 +116,17 @@ to be power-cycled by hand, and a tool that refuses the moment it looks finds
 nothing every time. If nothing appears it refuses with the key combination
 (hold Power + Volume Down for about ten seconds; if that does nothing, hold
 Power alone for fifteen seconds, then Power + Volume Down again).
-`--watch SECONDS` watches where the phone goes after `fastboot boot`, which is
-the only verdict a host reaches without a cable: on 2026-12-01
-`fastboot reboot recovery` answered `Rebooting into recovery OKAY` and the
-phone then stopped enumerating entirely until it was power-cycled by hand, so
-"the command returned" says nothing. A phone that comes back to fastboot did
-not reach a console; a phone that stays off the bus for the whole window is
-the shape of a boot that did.
+`--watch SECONDS` watches where the phone goes after the reboot, which is the
+only verdict a host reaches without a cable: on 2026-12-01 `fastboot reboot
+recovery` answered `Rebooting into recovery OKAY` and the phone then stopped
+enumerating entirely until it was power-cycled by hand, so "the command
+returned" says nothing. A phone that comes back to fastboot did not reach a
+console; a phone that stays off the bus for the whole window is the shape of a
+boot that did.
+
+fastboot can print `FAILED` and still exit 0 -- the refusal above was reported
+that way once, and the tool's first version called it a success. The tool now
+treats a `FAILED` line as the verdict and the exit code as corroboration.
 
 Read on the phone on 2026-12-01, in the bootloader: `product: sdm845`,
 `current-slot: a`, `slot-successful:a: no`, `slot-successful:b: no`,
@@ -131,34 +164,39 @@ adb shell 'sha256sum /dev/block/by-name/boot_a'     # 8b6b62d6...
 
 ## The first boot
 
-Nothing is written to `boot_a` to get the first boot: `fastboot boot` loads the
-image into memory and the partition keeps its stock image, so a failed boot needs
-no rollback at all.
+The first boot writes `boot_a`, because `fastboot boot` is refused here (see
+above), so the saved stock image is part of the plan rather than advice.
 
 1. `adb reboot bootloader`, then `fastboot getvar current-slot` (expect `a`) and
    `fastboot getvar slot-successful:a` / `:b`. If `a` is not the successful slot,
    stop: the payload step below assumes `system_a` is the slot this phone does
    not boot.
-2. `fastboot flash system_a payload-gpu-off.img` -- the one partition write, and
-   the only step that changes the phone. The image job builds two volumes from
-   the same kernel: `payload-gpu-off.img` carries `gpu-bringup=0` and is the one
-   that belongs to the first boot, because a collapsed GX rail or a wrong SMMU
-   bank takes the phone off the bus without a console line; `payload-gpu-on.img`
-   is the second boot, after the console has proved the kernel gets that far.
-3. `fastboot boot boot.img` -- no write. The firmware volume is in the kernel
+2. `fastboot flash system_a payload-gpu-off.img` -- the volume write. The image
+   job builds two volumes from the same kernel: `payload-gpu-off.img` carries
+   `gpu-bringup=0` and is the one that belongs to the first boot, because a
+   collapsed GX rail or a wrong SMMU bank takes the phone off the bus without a
+   console line; `payload-gpu-on.img` is the second boot, after the console has
+   proved the kernel gets that far.
+3. `fastboot flash boot_a boot.img` -- the firmware volume is in the kernel
    field and the ramdisk is empty by policy (see above).
-4. Capture the console from the serial output and the log ring.
-5. For the GPU attempt, flash `payload-gpu-on.img` to `system_a` and
-   `fastboot boot boot.img` again -- the same boot image, a different payload.
-
-`boot_a` is written only after a `fastboot boot` has reached the console, and
-only as a later step; the saved stock image restores it byte for byte (the exact
-sequence is under "Rollback baseline" above).
+4. `fastboot reboot`. The boot reaches the UniXNU menu and hands over after its
+   three-second countdown. Capture the console from the serial output and the
+   log ring.
+5. If it does not reach a console, put the stock image back:
+   `fastboot flash boot_a ../device-backup/boot_a.stock.img` (sha256
+   `8b6b62d6...`), then `fastboot reboot`. TWRP comes back and `adb` works.
+6. For the GPU attempt, flash `payload-gpu-on.img` to `system_a` and reboot
+   again -- the same boot image, a different payload.
 
 
 ## What this file does not claim
 
-No `boot.img` built from this tree has been flashed yet, and none exists until
-the image job runs in CI (`unixnu build payload`, then `unixnu bootimg`). This
-file fixes the targets, the rollback and the parameters the checker holds that
-build to.
+The `boot.img` built by the image job was flashed to `boot_a` and reached the
+firmware menu; it has not reached a console. The CrashDump after the countdown
+is where the hand-off dies, and nothing here explains it yet. The serial
+console the payload expects is `serial=3` on the SoC's debug UART; no USB
+serial adapter was connected during the attempt, so the payload had no line to
+print to and the next attempt needs one.
+
+This file fixes the targets, the rollback and the parameters the checker holds
+that build to.

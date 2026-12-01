@@ -4841,10 +4841,11 @@ The handset answers `adb devices` as `27f4f45d recovery` and its shell is `uid=0
 - `boot_a` is `/dev/block/sde11`, 131,072 sectors of 512 bytes (64 MiB), and `boot_b` is `sde39` at the same size. The stock `boot_a` header parses as `ANDROID!` with kernel 13,436,699 B at `0x8000`, ramdisk 18,376,167 B at `0x1000000`, tags `0x100`, page size 4096 and header version 1 -- which is `[bootimg]` and `[bootimg.image]` field for field. The bootloader that loaded that header is the one that has to parse this port's image, and it asks for the same layout.
 - `system_a` (`sda13`, 5,857,280 sectors = 2.79 GiB) already carries the volume this port builds: its boot sector reports `total sectors = 294,912` (= 144 MiB / 512) and its root directory carries the label field `ENCHILADAES`, which is what `mformat -v ENCHILADAESP` leaves in an eleven-character field, plus one `EFI` directory. That is the same volume `payload.py` writes (`sectors = size_mib * 2048`), so the flash target and the build target agree by measurement rather than by convention.
 - Both stock boot images were pulled off the phone and hashed on it and again on the host, and the two hashes agree: `boot_a` `8b6b62d619122a4a5ecf8cf18a068b017ec06a6cd2a89f0ea26167db6523beff`, `boot_b` `81845a81da542db512de6d0c6736e4e7fd65d84486c633df9c9f4297d8b795b7`; `dtbo_a` `34c44c67b498af5bdafcb71c9ed5854f5b186d2cceb6ebbc23b064bb38007159` was hashed without being written. Both images are 67,108,864 bytes -- the whole partition, zeros at the tail -- and live outside the repository under `oneplus6-ios/work/device-backup/`. `docs/FLASHING.md` carries the restore command.
-- `boot_a` is written only after a `fastboot boot` has reached the console. The first boot writes exactly one partition -- `fastboot flash system_a payload.img` -- and then loads `boot.img` with `fastboot boot`, which keeps the image in memory and leaves `boot_a` untouched, so a failed first boot needs no rollback at all.
+- The first boot writes `boot_a`. That was measured the hard way on 2026-12-01: `fastboot boot boot.img` answered `Booting FAILED (remote: 'Failed to load/authenticate boot image: Load Error')`, and the same line came back for the format-1 `boot-noramdisk.img` (header v0), a variant with a 1 MiB ramdisk, a hand-edited header v0 and a header-v0 image with the trailing FDT stripped. `unlocked: yes` and `secure: yes` are both true, and this ABL will not `boot` an image it cannot authenticate. `fastboot flash boot_a boot.img` followed by `fastboot reboot`, however, reached the **UniXNU firmware menu** (`timeout = 3`, entry `enchilada first boot: XNU to console`) and entered `QUALCOMM CrashDump Mode` when the countdown handed over -- the furthest this port has run on hardware. So the plan writes two partitions, and the saved stock `boot_a` is a required argument of the tool, not advice.
+- The volume on the phone is the volume the image job built: `dd` read the first 144 MiB of `system_a` back off the phone and its sha256, `945ed224fcd42a5295599e9a3fbbd0daccd84732be19ffbebad90ea2b903fb6a`, is the artifact's. Its FAT32 root holds `EFI/UNIXNU/UNIXNU.TOM`, `EFI/UNIXNU/PAYLOADS/KERNEL.ADT` and `KERNEL.MACHO`; `UNIXNU.TOM` is `version = 1`, `[boot] timeout = 3`, `default = "xnu"`, and the `xnu` entry names `Payloads/kernel.macho` with the same `gpu-bringup=0` argument list the payload JSON carries.
 - The boot image carries **no ramdisk**: `board.toml [payload] in_boot_image = false`, and `scripts/unixnu/cli.py cmd_bootimg()` is what reads it. The reason is a window, not a transfer size: the firmware's own DEBUG line is `ENCHILADAMEM: initrd 0x8454D000-0x856FEF79 mapped as reserved Success` -- 0x11b1f79 = 17.7 MiB -- while the ABL accepted a 203 MiB boot image. Measured on this handset: a 16 MiB zero-filled ramdisk reached the firmware menu, a 32 MiB one took the SoC into EDL, and the 144 MiB payload volume came back to fastboot after `Booting OKAY`. Without the key the release would attach that volume as the ramdisk, eight times the mapped window.
 
-The checker's eleven mutations move one thing each -- page size, header version, payload size, label, a stock hash, a device node, the rollback command, the write order, the `in_boot_image` key, the initrd window, and a `fastboot flash boot_a` -- and every one is caught. It reads files only, so it runs on a host with no phone attached.
+The checker's mutations move one thing each -- page size, header version, payload size, label, a stock hash, a device node, the rollback command, the write order, the `in_boot_image` key, the initrd window, a document that still claims the first boot writes no `boot_a`, a missing rollback write, and a tool that stopped reading `FAILED` -- and every one is caught. It reads files only, so it runs on a host with no phone attached.
 
 ## The CPUs never told XNU what the timebase was
 
@@ -4888,7 +4889,7 @@ So the tool has two waits and both exist because of measured behaviour:
   Down for about ten seconds; if that does nothing, Power alone for fifteen
   seconds, then Power + Volume Down again). A tool that refuses the moment it
   looks finds nothing every time, so it can never be the thing that runs.
-- `--watch SECONDS` watches where the phone goes after `fastboot boot`. This is
+- `--watch SECONDS` watches where the phone goes after the reboot. This is
   the only verdict a host reaches without a cable: a phone that comes back to
   fastboot did not reach a console, and a phone that stays off the bus for the
   whole window is the shape of a boot that did. The command returning says
@@ -4906,12 +4907,13 @@ non-watching tool it was meant to catch.
 ## The first boot is a program, not a paragraph
 
 `docs/FLASHING.md` says what the first boot is: write the payload volume to
-`system_a`, boot the image, never touch `boot_a`.  A document cannot refuse,
+`system_a`, write the boot image to `boot_a`, reboot.  A document cannot refuse,
 so `scripts/flash-first-boot.py` is the same runbook with the guards in code:
-exactly one fastboot device, `current-slot` = a, `slot-successful:a` = yes, a
-`max-download-size` that holds 144 MiB in one transfer, a payload of exactly
-the volume's size, and a boot image that is `ANDROID!` with 4096-byte pages,
-header version 1 and no ramdisk.  Anything else stops before the first write.
+exactly one fastboot device, `current-slot` = a, a `max-download-size` that holds
+144 MiB in one transfer, a payload of exactly the volume's size, a boot image
+that is `ANDROID!` with 4096-byte pages, header version 1 and no ramdisk, and a
+`--rollback` file that is 64 MiB and hashes to the stock `boot_a` measured off
+this handset.  Anything else stops before the first write.
 
 Its `selftest()` runs every refusal against a fake fastboot once inside the
 program and again on every `scripts/check-flash-plan.py` pass, so a guard that
@@ -4926,10 +4928,17 @@ The first version also refused a phone whose `slot-successful:a` was not
 2026-12-01, this phone answers `no` -- the format-1 builds wrote
 `system_a` and the slot stopped being marked successful -- so the tool
 refused the very phone the runbook was measured on.  The flag is now a
-warning: the first boot is a `fastboot boot` and never reads `boot_a`,
-so the flag gates nothing in this plan, while `current-slot` still must
-be `a` and `max-download-size` (805306368 bytes measured) still must hold
-the 144 MiB transfer.
+warning: the first boot writes `boot_a` on a slot nothing has marked
+successful, so the flag gates nothing in this plan, while `current-slot`
+still must be `a` and `max-download-size` (805306368 bytes measured) still
+must hold the 144 MiB transfer.
+
+A later defect was worse because it hid a refusal: fastboot printed
+`Booting FAILED (remote: 'Failed to load/authenticate boot image: Load Error')`
+and exited 0, and the tool's first version trusted the exit status and
+reported "the phone came back to fastboot after 0 s" as a success.  It now
+treats a `FAILED` line as the verdict and the exit code as corroboration, and
+its selftest pins that case.
 
 The checker briefly read a stale `__pycache__` entry for the tool: a
 same-size edit inside the same second leaves a `.pyc` the import system

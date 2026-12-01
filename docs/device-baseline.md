@@ -48,9 +48,12 @@ Read with `fastboot getvar` on `27f4f45d`, in the bootloader:
 | `is-userspace` | not found (ABL fastboot, not fastbootd) |
 
 The 2026-10-28 read had `slot-successful:a: yes`; the format-1 builds wrote
-`system_a`, and slot a has not been marked successful since. The first boot
-does not read `boot_a` -- it is a `fastboot boot` -- so the flag does not gate
-the plan, but it does mean the phone will not fall back to Android on its own.
+`system_a`, and slot a has not been marked successful since. The flag does not
+gate the plan, but it does mean the phone will not fall back to Android on its
+own. The first boot writes `boot_a`: on 2026-12-01 this ABL refused
+`fastboot boot` with `Failed to load/authenticate boot image: Load Error` for
+this port's image, the format-1 image and three re-packed variants, while the
+same image written to `boot_a` reached the UniXNU firmware menu.
 
 ## Boot partition baseline (2026-12-01)
 

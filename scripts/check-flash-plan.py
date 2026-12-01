@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Hold the flash plan to the partition table and boot header the phone has.
 
-The first boot writes one partition and boots one image from memory:
-`payload-gpu-off.img` into the start of `system_a`, then `fastboot boot boot.img`,
-which leaves `boot_a` untouched.  Every number in the plan is a property of the
-handset, not of a reference board: the size of each partition, the geometry of
-the FAT32 volume `system_a` already carries, the header fields of the stock
-`boot_a` image, the initrd window the firmware maps, and the sha256 of each stock
-partition kept for a rollback.  Those numbers were read from serial 27f4f45d on
-2026-12-01 through a root recovery shell; this script holds `board.toml` and the
-two documents to them, so a change that would flash the wrong offset, the wrong
-volume size or a boot image the bootloader does not parse fails here instead of
-on the phone.
+The first boot writes two partitions: `payload-gpu-off.img` into the start of
+`system_a`, then `boot.img` into `boot_a`, because this ABL refuses
+`fastboot boot` for every image measured on 2026-12-01 (including the format-1
+image and three re-packed variants of this one), while the same image written
+to `boot_a` reaches the UniXNU firmware menu.  Every number in the plan is a
+property of the handset, not of a reference board: the size of each partition,
+the geometry of the FAT32 volume `system_a` already carries, the header fields
+of the stock `boot_a` image, the initrd window the firmware maps, and the
+sha256 of each stock partition kept for a rollback.  Those numbers were read
+from serial 27f4f45d on 2026-12-01 through a root recovery shell; this script
+holds `board.toml` and the two documents to them, so a change that would flash
+the wrong offset, the wrong volume size or a boot image the bootloader does not
+parse fails here instead of on the phone.
 
 It reads files only: no device is needed to run it, and a host without the phone
 attached can still prove the plan did not drift from the measurements.
@@ -134,18 +136,23 @@ def check_flash_doc(text, problems):
     # the boot that has no console yet.
     payload_write = "fastboot flash system_a payload-gpu-off.img"
     payload_gpu_on = "payload-gpu-on.img"
-    boot_boot = "fastboot boot boot.img"
+    boot_write = "fastboot flash boot_a boot.img"
     need(text, payload_write, "docs/FLASHING.md", problems)
     need(text, payload_gpu_on, "docs/FLASHING.md", problems)
-    need(text, boot_boot, "docs/FLASHING.md", problems)
+    need(text, boot_write, "docs/FLASHING.md", problems)
     first = text.split("## The first boot", 1)[-1]
-    if payload_write in first and boot_boot in first and first.index(boot_boot) < first.index(payload_write):
-        problems.append("docs/FLASHING.md boots the image before writing system_a; the payload has to be there first")
+    if payload_write in first and boot_write in first and first.index(boot_write) < first.index(payload_write):
+        problems.append("docs/FLASHING.md writes boot_a before writing system_a; the payload has to be there first")
     if "dd if=/sdcard/boot_a.stock.img of=/dev/block/by-name/boot_a" not in text:
         problems.append("docs/FLASHING.md has no rollback command that writes the saved boot_a image back")
-    # The first boot must not write boot_a: fastboot boot leaves the partition alone.
-    if re.search(r"fastboot flash boot_a", text):
-        problems.append("docs/FLASHING.md flashes boot_a, but the first boot is a fastboot boot")
+    # The measured refusal is the reason the plan writes boot_a, so a document
+    # that stopped recording it would be describing a plan nobody can run.
+    for needle in ("Failed to load/authenticate boot image", "fastboot boot", "boot_a"):
+        need(text, needle, "docs/FLASHING.md", problems)
+    if re.search(r"Nothing is written to `boot_a`", text):
+        problems.append("docs/FLASHING.md still claims the first boot writes no boot_a, which this ABL makes impossible")
+    if not re.search(r"fastboot flash boot_a ../device-backup/boot_a\.stock\.img", text):
+        problems.append("docs/FLASHING.md does not show the rollback write that puts the stock boot_a back")
 
 
 def check_baseline(text, problems):
@@ -185,7 +192,11 @@ def check_tool(problems):
     for label, value, wanted in (
             ("the tool writes the payload volume's size", getattr(module, "PAYLOAD_BYTES", None), 144 * 1024 * 1024),
             ("the tool writes system_a", getattr(module, "FLASH_TARGET", None), "system_a"),
+            ("the tool writes boot_a", getattr(module, "BOOT_TARGET", None), "boot_a"),
             ("the tool boots the slot the plan assumes", getattr(module, "BOOT_SLOT", None), "a"),
+            ("the tool knows the boot partition's size", getattr(module, "BOOT_PARTITION_BYTES", None), 64 * 1024 * 1024),
+            ("the tool holds the stock boot_a it restores", getattr(module, "STOCK_BOOT_A", None),
+             STOCK["boot_a"]),
     ):
         if value != wanted:
             problems.append(f"{label}: {value!r}, not {wanted!r}")
@@ -194,7 +205,19 @@ def check_tool(problems):
             problems.append(f"scripts/flash-first-boot.py has no {name}(): a tool that refuses the moment the "
                             "phone is absent fails the one time it is needed, and a boot nobody watches has no "
                             "verdict at all")
-    for problem in module.selftest():
+    # fastboot reports a refusal in its text, not only in its exit status; the
+    # first version of this tool trusted the status and called a refused boot a
+    # success, so the pattern that reads the text is part of the plan.
+    failed = getattr(module, "FAILED", None)
+    if failed is None or not failed.search("Booting FAILED (remote: 'nope')"):
+        problems.append("scripts/flash-first-boot.py does not read a FAILED line as a failure")
+    # The selftest narrates the plans it checks; a gate prints verdicts, so its
+    # runs are silenced the same way the tool's own --selftest silences them.
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()):
+        selftest = module.selftest()
+    for problem in selftest:
         problems.append(f"scripts/flash-first-boot.py: {problem}")
 
 
@@ -222,12 +245,14 @@ def main():
           "step writes, the stock boot header is ANDROID! / 4096-byte pages / header version 1 with kernel at "
           "0x8000 and ramdisk at 0x1000000, [bootimg] matches it field for field, the payload is kept out of "
           "the boot image because the firmware maps only 0x8454D000-0x856FEF79 (17.7 MiB) of initrd, the "
-          "first boot writes system_a and then boots the image without touching boot_a, every partition "
+          "first boot writes system_a and then boot_a (this ABL refuses fastboot boot with 'Failed to "
+          "load/authenticate boot image: Load Error' for every image measured on 2026-12-01), every partition "
           "this plan does write has its stock copy saved and hashed, and scripts/flash-first-boot.py refuses "
-          "what the prose refuses: a b-slot phone, a transfer limit below the payload, "
-          "and a boot image that is v0, carries a ramdisk or carries no kernel; it waits for a phone that is being "
-          "power-cycled by hand and reports where the phone went after the boot; slot-successful:a is a warning "
-          "because this phone measured it at no and the first boot never reads boot_a)")
+          "what the prose refuses: a b-slot phone, a transfer limit below the payload, a boot image that is v0, "
+          "carries a ramdisk or carries no kernel, a rollback image that is missing, the wrong size or not the "
+          "stock boot_a, and a FAILED line even when fastboot exits 0; it waits for a phone that is being "
+          "power-cycled by hand and reports where the phone went after the reboot; slot-successful:a is a "
+          "warning because this phone measured it at no)")
     return 0
 
 

@@ -2,11 +2,10 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Run the first boot the way docs/FLASHING.md describes it.
 
-The runbook has three steps that matter and four that must not happen by
-accident: the payload goes to system_a, the boot image is booted rather than
-flashed, and nothing is written to boot_a.  A person reading a document at
-2 a.m. can skip a line; this program cannot, so it checks the phone first and
-refuses before it writes anything:
+The runbook has three steps that matter: the payload goes to system_a, the
+boot image goes to boot_a, and the phone is rebooted into it.  A person
+reading a document at 2 a.m. can skip a line; this program cannot, so it
+checks the phone first and refuses before it writes anything:
 
   * exactly one fastboot device,
   * current-slot is a and slot a is marked successful -- the partition this
@@ -16,7 +15,17 @@ refuses before it writes anything:
   * the payload is exactly the volume size board.toml says (144 MiB),
   * the boot image is ANDROID! / header version 1 / 4096-byte pages / no
     ramdisk -- a v0 image is a format-1 leftover and a v1 image with a
-    ramdisk is one that would be read past the window the firmware maps.
+    ramdisk is one that would be read past the window the firmware maps,
+  * the saved stock boot_a image is present and hashes to the measurement,
+    so a boot that does not reach a console has a way back.
+
+`--boot` used to mean `fastboot boot`, which writes nothing.  Measured on
+2026-12-01, this ABL refuses that command for every image tried -- the
+format-2 image, the format-1 image and three re-laid-out variants -- with
+`Failed to load/authenticate boot image: Load Error`, while
+`fastboot flash boot_a` of the same image boots.  The tool therefore plans
+the write the phone actually needs, and its `--watch` verdict is about where
+the phone went after `fastboot reboot`.
 
 `--dry-run` performs every check and prints the commands without running the
 two that write or boot.  `selftest()` exercises the refusals against a fake
@@ -36,7 +45,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
+import re
 import struct
 import subprocess
 import sys
@@ -47,9 +58,15 @@ PAYLOAD_BYTES = 144 * 1024 * 1024
 PAGESIZE = 4096
 HEADER_VERSION = 1
 FLASH_TARGET = 'system_a'
+BOOT_TARGET = 'boot_a'
 BOOT_SLOT = 'a'
+BOOT_PARTITION_BYTES = 64 * 1024 * 1024
+# The stock boot_a pulled off serial 27f4f45d, hashed on the phone and again on
+# the host: the file a failed boot is undone with.
+STOCK_BOOT_A = '8b6b62d619122a4a5ecf8cf18a068b017ec06a6cd2a89f0ea26167db6523beff'
 MIN_DOWNLOAD_BYTES = PAYLOAD_BYTES
 POLL_SECONDS = 2.0
+FAILED = re.compile(r'\bFAILED\b|Failed to load/authenticate|error:')
 RECOVERY_HINT = ('hold Power + Volume Down for about ten seconds: the phone enters fastboot.  '
                  'If that does nothing, hold Power alone for fifteen seconds to force a power cycle, '
                  'then Power + Volume Down again')
@@ -123,29 +140,44 @@ def watch_return(run, fastboot: str, budget: float, sleep=time.sleep):
     return None
 
 
-def first_boot(fastboot: str, payload: Path, boot: Path, run=None, dry_run=False,
-               settle_seconds=0.0, watch_seconds=0.0, sleep=time.sleep) -> list[list[str]]:
+def first_boot(fastboot: str, payload: Path, boot: Path, rollback: Path | None = None,
+               run=None, dry_run=False, settle_seconds=0.0, watch_seconds=0.0,
+               sleep=time.sleep) -> list[list[str]]:
     run = run or _run
     if not payload.is_file():
         raise Refused(f'payload {payload} does not exist')
     if payload.stat().st_size != PAYLOAD_BYTES:
         raise Refused(f'payload {payload} is {payload.stat().st_size} bytes, the volume is {PAYLOAD_BYTES}')
     header(boot)
+    # This plan writes the only boot partition the phone has a working slot on,
+    # so it requires the stock image that undoes the write, and requires it to
+    # be the file measured off this handset rather than any 64 MiB block.
+    if rollback is None:
+        raise Refused('no --rollback image: this plan writes boot_a, so it needs the saved stock image to '
+                      'put back when the boot does not reach a console')
+    if not rollback.is_file():
+        raise Refused(f'rollback image {rollback} does not exist')
+    size = rollback.stat().st_size
+    if size != BOOT_PARTITION_BYTES:
+        raise Refused(f'rollback image {rollback} is {size} bytes, the boot partition is {BOOT_PARTITION_BYTES}')
+    digest = sha256_file(rollback)
+    if digest != STOCK_BOOT_A:
+        raise Refused(f'rollback image {rollback} hashes to {digest}, not the stock boot_a {STOCK_BOOT_A} '
+                      'measured on this handset')
 
     settle(run, fastboot, settle_seconds, sleep)
 
     slot = getvar(run, fastboot, 'current-slot')
     if slot != BOOT_SLOT:
-        raise Refused(f'current-slot is {slot}, this plan writes {FLASH_TARGET} which belongs to slot {BOOT_SLOT}')
+        raise Refused(f'current-slot is {slot}, this plan writes {FLASH_TARGET} and {BOOT_TARGET} which belong to slot {BOOT_SLOT}')
     successful = getvar(run, fastboot, 'slot-successful:' + BOOT_SLOT)
     if successful != 'yes':
         # Measured on this phone on 2026-12-01: slot-successful:a is "no",
         # because the format-1 builds flashed system_a and the slot stopped
-        # being marked successful.  The first boot does not read boot_a -- it
-        # is a fastboot boot -- so the flag is a warning, not a refusal; a
-        # refusal here would reject the very phone the runbook was measured
-        # on.
-        print(f'warning: slot {BOOT_SLOT} is not marked successful ({successful}); the first boot does not read boot_a')
+        # being marked successful.  It is a warning, not a refusal: a refusal
+        # here would reject the very phone the runbook was measured on.
+        print(f'warning: slot {BOOT_SLOT} is not marked successful ({successful}); '
+              'the phone still boots the slot the bootloader is told to boot')
     limit = getvar(run, fastboot, 'max-download-size')
     try:
         limit_bytes = int(limit, 0)
@@ -156,24 +188,37 @@ def first_boot(fastboot: str, payload: Path, boot: Path, run=None, dry_run=False
 
     commands = [
         [fastboot, 'flash', FLASH_TARGET, str(payload)],
-        [fastboot, 'boot', str(boot)],
+        [fastboot, 'flash', BOOT_TARGET, str(boot)],
+        [fastboot, 'reboot'],
     ]
     for command in commands:
         print(' '.join(command))
         if dry_run:
             continue
         code, out = run(command)
-        if code != 0:
-            raise Refused(f'{command[1]} failed: {out.strip()}')
-        if command[1] == 'boot' and watch_seconds:
+        # fastboot prints "FAILED (remote: ...)" and can still exit 0 on some
+        # host builds; the measured refusal of `fastboot boot` on this phone
+        # was reported that way, so the text is the verdict and the exit code
+        # is only corroboration.
+        if code != 0 or FAILED.search(out):
+            raise Refused(f'{command[1]} failed (exit {code}): {out.strip()}')
+        if command[1] == 'reboot' and watch_seconds:
             back = watch_return(run, fastboot, watch_seconds, sleep)
             if back is None:
                 print(f'the phone stayed off the bus for {watch_seconds:.0f} s: it did not come back to fastboot, '
                       'which is what a boot that reaches a console looks like from here.  Read the screen.')
             else:
                 print(f'the phone came back to fastboot after {back:.0f} s: the boot did not reach a console.  '
-                      'The screen shows how far it got.')
+                      f'Put the stock image back with: {fastboot} flash {BOOT_TARGET} {rollback}')
     return commands
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as handle:
+        for block in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def _run(argv):
@@ -190,17 +235,18 @@ def selftest() -> list[str]:
 
     class Fake:
         def __init__(self, slot='a', successful='yes', limit=str(PAYLOAD_BYTES), write_code=0,
-                     appear_after=0, return_after=None):
+                     appear_after=0, return_after=None, flash_output=''):
             self.slot, self.successful, self.limit, self.write_code = slot, successful, limit, write_code
             self.appear_after, self.return_after = appear_after, return_after
+            self.flash_output = flash_output
             self.calls: list[list[str]] = []
             self.polls = 0
-            self.booted = False
+            self.rebooted = False
 
         def __call__(self, argv):
             self.calls.append(argv)
             if argv[1] == 'devices':
-                if self.booted:
+                if self.rebooted:
                     self.polls += 1
                     if self.return_after is None:
                         return 0, ''
@@ -219,27 +265,37 @@ def selftest() -> list[str]:
                 if name == 'max-download-size':
                     return 0, f'max-download-size: {self.limit}\n'
             if argv[1] == 'flash':
-                return self.write_code, ''
-            if argv[1] == 'boot':
-                self.booted = True
+                return self.write_code, self.flash_output
+            if argv[1] == 'reboot':
+                self.rebooted = True
                 self.polls = 0
-                return self.write_code, ''
+                return self.write_code, self.flash_output
             return 1, 'unknown'
 
     payload = Path('payload-gpu-off.img')
     boot = Path('boot.img')
+    rollback = Path('boot_a.stock.img')
     real_isfile = Path.is_file
     real_stat = Path.stat
+    real_sha = globals()['sha256_file']
 
     def fake_isfile(self):
-        return self.name in (payload.name, boot.name)
+        return self.name in (payload.name, boot.name, rollback.name)
 
     def fake_stat(self):
-        size = PAYLOAD_BYTES if self.name == payload.name else PAGESIZE
+        if self.name == payload.name:
+            size = PAYLOAD_BYTES
+        elif self.name == rollback.name:
+            size = BOOT_PARTITION_BYTES
+        else:
+            size = PAGESIZE
 
         class FakeStat:
             st_size = size
         return FakeStat()
+
+    def fake_sha(path):
+        return STOCK_BOOT_A if path.name == rollback.name else '0' * 64
 
     header_bytes = bytearray(PAGESIZE)
     header_bytes[:8] = b'ANDROID!'
@@ -253,26 +309,43 @@ def selftest() -> list[str]:
     Path.is_file = fake_isfile
     Path.stat = fake_stat
     Path.read_bytes = lambda self: bytes(header_bytes) if self.name == boot.name else b''
+    globals()['sha256_file'] = fake_sha
     try:
         fake = Fake()
-        commands = first_boot('fastboot', payload, boot, fake, dry_run=True)
-        check('a good phone plans exactly the payload write and the boot',
-              [c[1] for c in commands] == ['flash', 'boot'])
-        check('the plan flashes system_a', commands[0][2] == FLASH_TARGET)
-        check('a dry run writes nothing', all(c[1] not in ('flash', 'boot') for c in fake.calls))
-        tolerated = first_boot('fastboot', payload, boot, Fake(successful='no'), dry_run=True)
-        check('an unsuccessful slot is only a warning', [c[1] for c in tolerated] == ['flash', 'boot'])
+        commands = first_boot('fastboot', payload, boot, rollback, fake, dry_run=True)
+        check('a good phone plans the payload write, the boot write and the reboot',
+              [c[1] for c in commands] == ['flash', 'flash', 'reboot'])
+        check('the plan writes the payload into system_a', commands[0][2] == FLASH_TARGET)
+        check('the plan writes the boot image into boot_a', commands[1][2] == BOOT_TARGET)
+        check('a dry run writes nothing', all(c[1] not in ('flash', 'reboot') for c in fake.calls))
+        tolerated = first_boot('fastboot', payload, boot, rollback, Fake(successful='no'), dry_run=True)
+        check('an unsuccessful slot is only a warning',
+              [c[1] for c in tolerated] == ['flash', 'flash', 'reboot'])
+
+        # The plan writes the only boot partition the phone boots, so the stock
+        # image that undoes it is part of the plan, not advice.
+        for label, kwargs, needle in (
+                ('a plan without a rollback image is refused', {'rollback': None}, 'no --rollback image'),
+                ('a rollback image of the wrong size is refused', {'rollback': boot}, 'is 4096 bytes'),
+        ):
+            try:
+                first_boot('fastboot', payload, boot, kwargs['rollback'], Fake(), dry_run=True)
+                check(label, False)
+            except Refused as refused:
+                check(label + f' ({refused})', needle in str(refused))
 
         # A phone that appears on the third poll is a phone that was being
         # power-cycled by hand, which is exactly the case this waits for.
         ticks.clear()
         late = Fake(appear_after=2)
-        commands = first_boot('fastboot', payload, boot, late, dry_run=True, settle_seconds=60, sleep=fake_sleep)
-        check('a phone that appears late is still accepted', [c[1] for c in commands] == ['flash', 'boot'])
+        commands = first_boot('fastboot', payload, boot, rollback, late, dry_run=True, settle_seconds=60, sleep=fake_sleep)
+        check('a phone that appears late is still accepted',
+              [c[1] for c in commands] == ['flash', 'flash', 'reboot'])
         check('waiting for the phone costs two sleeps', len(ticks) == 2)
 
         try:
-            first_boot('fastboot', payload, boot, Fake(appear_after=10 ** 6), dry_run=True, settle_seconds=6, sleep=fake_sleep)
+            first_boot('fastboot', payload, boot, rollback, Fake(appear_after=10 ** 6), dry_run=True,
+                       settle_seconds=6, sleep=fake_sleep)
             check('a phone that never appears is refused', False)
         except Refused as refused:
             check('a phone that never appears is refused with the key combination', 'Power + Volume Down' in str(refused))
@@ -282,7 +355,7 @@ def selftest() -> list[str]:
                 ('a small download limit is refused', {'limit': '1048576'}, 'max-download-size is 1048576'),
         ):
             try:
-                first_boot('fastboot', payload, boot, Fake(**kwargs), dry_run=True)
+                first_boot('fastboot', payload, boot, rollback, Fake(**kwargs), dry_run=True)
                 check(label, False)
             except Refused as refused:
                 check(label + f' ({refused})', needle in str(refused))
@@ -297,55 +370,77 @@ def selftest() -> list[str]:
             struct.pack_into('<10I', header_bytes, 8, 4096, 0x8000, 0, 0, 0, 0, 0x100, PAGESIZE, HEADER_VERSION, 0)
             mutate(header_bytes)
             try:
-                first_boot('fastboot', payload, boot, Fake(), dry_run=True)
+                first_boot('fastboot', payload, boot, rollback, Fake(), dry_run=True)
                 check(label, False)
             except Refused:
                 check(label, True)
 
-        # The loop above left the header mutated by its last case; a watch
-        # that inherited a kernel-less header would be refused before it ran.
+        # The loop above left the header mutated by its last case; every later
+        # case needs a boot image that passes the header guards.
         header_bytes[:] = bytearray(PAGESIZE)
         header_bytes[:8] = b'ANDROID!'
         struct.pack_into('<10I', header_bytes, 8, 4096, 0x8000, 0, 0, 0, 0, 0x100, PAGESIZE, HEADER_VERSION, 0)
 
+        # A rollback image that hashes to something else is not the file this
+        # phone was measured to hold, whatever its size says.
+        globals()['sha256_file'] = lambda path: '1' * 64
+        try:
+            first_boot('fastboot', payload, boot, rollback, Fake(), dry_run=True)
+            check('a rollback image that is not the stock boot_a is refused', False)
+        except Refused as refused:
+            check('a rollback image that is not the stock boot_a is refused',
+                  'hashes to' in str(refused) and STOCK_BOOT_A[:12] in str(refused))
+        globals()['sha256_file'] = fake_sha
+
+        # fastboot can print FAILED and still exit 0 -- that is how this phone
+        # reported `fastboot boot`, and a tool that trusts the exit code alone
+        # called that boot a success.
+        try:
+            first_boot('fastboot', payload, boot, rollback,
+                       Fake(flash_output="Sending 'boot_a' (1012 KB) OKAY\nBooting FAILED (remote: 'nope')\n"),
+                       watch_seconds=4, sleep=fake_sleep)
+            check('a FAILED line is a failure even when fastboot exits 0', False)
+        except Refused as refused:
+            check('a FAILED line is a failure even when fastboot exits 0', 'FAILED' in str(refused))
+
         # The watch is the only verdict a host reaches without a cable: a
         # phone that is back in fastboot did not reach a console.  What is
-        # asserted is that the watch ASKED -- a tool that boots and never looks
-        # again reports nothing, and `booted` alone would still be true.
-        # The selftest asks about verdicts, not about prose: the two runs below
-        # print what they conclude, and a passing check pass should not.
+        # asserted is that the watch ASKED -- a tool that reboots and never
+        # looks again reports nothing, and `rebooted` alone would still be true.
         ticks.clear()
         back = Fake(return_after=1)
         with contextlib.redirect_stdout(io.StringIO()):
-            first_boot('fastboot', payload, boot, back, watch_seconds=30, sleep=fake_sleep)
+            first_boot('fastboot', payload, boot, rollback, back, watch_seconds=30, sleep=fake_sleep)
         check('a phone that returns to fastboot is reported as not reaching a console',
-              any(c[1] == 'boot' for c in back.calls) and back.polls >= 2)
+              any(c[1] == 'reboot' for c in back.calls) and back.polls >= 2)
         ticks.clear()
         quiet = Fake(return_after=None)
         with contextlib.redirect_stdout(io.StringIO()):
-            first_boot('fastboot', payload, boot, quiet, watch_seconds=4, sleep=fake_sleep)
+            first_boot('fastboot', payload, boot, rollback, quiet, watch_seconds=4, sleep=fake_sleep)
         check('a phone that stays off the bus is reported as gone', quiet.polls >= 2 and len(ticks) >= 2)
     finally:
         Path.is_file = real_isfile
         Path.stat = real_stat
         Path.read_bytes = real_read_bytes
+        globals()['sha256_file'] = real_sha
     return problems
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Flash the payload volume and boot the boot image, with the guards the runbook states.')
+    parser = argparse.ArgumentParser(description='Flash the payload volume and the boot image, and reboot into the first boot, with the guards the runbook states.')
     parser.add_argument('--fastboot', default='fastboot')
     parser.add_argument('--payload', help='the payload volume to write to system_a')
-    parser.add_argument('--boot', help='the boot image to boot (not flash)')
+    parser.add_argument('--boot', help='the boot image to write to boot_a (this ABL refuses to fastboot boot any image)')
+    parser.add_argument('--rollback', help='the saved stock boot_a the plan writes back when the boot does not reach a console')
     parser.add_argument('--settle', type=float, default=0.0, metavar='SECONDS',
                         help='wait this long for the phone to answer fastboot instead of refusing at once')
     parser.add_argument('--watch', type=float, default=0.0, metavar='SECONDS',
-                        help='after booting, watch this long for the phone to come back to fastboot')
+                        help='after rebooting, watch this long for the phone to come back to fastboot')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--selftest', action='store_true')
     args = parser.parse_args(argv)
-    if not args.selftest and (not args.payload or not args.boot):
-        parser.error('--payload and --boot are required unless --selftest is given')
+    if not args.selftest and (not args.payload or not args.boot or not args.rollback):
+        parser.error('--payload, --boot and --rollback are required unless --selftest is given')
     if args.selftest:
         # The tool narrates what it plans and concludes; a selftest reports
         # verdicts, so its runs are silenced and only the summary is printed.
@@ -354,13 +449,14 @@ def main(argv=None):
         for problem in problems:
             print('FAIL: ' + problem)
         print('ok: the first-boot tool refuses a b-slot phone, a transfer limit below the payload and a boot image that is v0, '
-              'ramdisk-carrying or kernel-less, waits for a phone that is being power-cycled by hand, reports where the phone '
-              'went after the boot, and plans only the system_a write and the boot'
+              'ramdisk-carrying or kernel-less, requires the saved stock boot_a the plan writes over and refuses any other file, '
+              'treats a FAILED line as a failure even when fastboot exits 0, waits for a phone that is being power-cycled by hand, '
+              'reports where the phone went after the reboot, and plans the system_a write, the boot_a write and the reboot'
               if not problems else f'{len(problems)} problem(s)')
         return 1 if problems else 0
     try:
-        first_boot(args.fastboot, Path(args.payload), Path(args.boot), dry_run=args.dry_run,
-                   settle_seconds=args.settle, watch_seconds=args.watch)
+        first_boot(args.fastboot, Path(args.payload), Path(args.boot), Path(args.rollback),
+                   dry_run=args.dry_run, settle_seconds=args.settle, watch_seconds=args.watch)
     except Refused as refused:
         print(f'refused: {refused}', file=sys.stderr)
         return 1
