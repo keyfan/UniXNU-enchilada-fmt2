@@ -155,6 +155,10 @@ def check_baseline(text, problems):
             problems.append(f"docs/device-baseline.md does not name {name} beside its hash")
     for field in ("13,436,699", "18,376,167", "0x8000", "0x1000000"):
         need(text, field, "docs/device-baseline.md", problems)
+    for field in ("sdm845", "current-slot", "slot-successful:a", "805306368"):
+        need(text, field, "docs/device-baseline.md", problems)
+    if "slot-successful:a" in text and "| `slot-successful:a` | `no` |" not in text:
+        problems.append("docs/device-baseline.md does not record that slot a is marked unsuccessful")
 
 
 def check_tool(problems):
@@ -165,14 +169,18 @@ def check_tool(problems):
     this imports the file the way a caller would, so a syntax error or a guard
     that stopped refusing is a failure here rather than at the phone.
     """
-    import importlib.util
+    import types
     path = ROOT / "scripts" / "flash-first-boot.py"
-    spec = importlib.util.spec_from_file_location("flash_first_boot", path)
-    module = importlib.util.module_from_spec(spec)
+    # Compile the source here instead of importing the file: a same-size edit
+    # within the same second can leave a __pycache__ entry that the import
+    # system still considers valid, and a checker that reads bytecode it did
+    # not compile is a checker agreeing with itself.  This reads the text.
+    module = types.ModuleType("flash_first_boot")
+    module.__file__ = str(path)
     try:
-        spec.loader.exec_module(module)
+        exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), module.__dict__)
     except Exception as error:  # noqa: BLE001 - any import failure is the finding
-        problems.append(f"scripts/flash-first-boot.py does not import: {error}")
+        problems.append(f"scripts/flash-first-boot.py does not compile: {error}")
         return
     for label, value, wanted in (
             ("the tool writes the payload volume's size", getattr(module, "PAYLOAD_BYTES", None), 144 * 1024 * 1024),
@@ -211,8 +219,9 @@ def main():
           "the boot image because the firmware maps only 0x8454D000-0x856FEF79 (17.7 MiB) of initrd, the "
           "first boot writes system_a and then boots the image without touching boot_a, every partition "
           "this plan does write has its stock copy saved and hashed, and scripts/flash-first-boot.py refuses "
-          "what the prose refuses: a b-slot phone, an unsuccessful slot, a transfer limit below the payload, "
-          "and a boot image that is v0, carries a ramdisk or carries no kernel")
+          "what the prose refuses: a b-slot phone, a transfer limit below the payload, "
+          "and a boot image that is v0, carries a ramdisk or carries no kernel; slot-successful:a is a warning "
+          "because this phone measured it at no and the first boot never reads boot_a)")
     return 0
 
 

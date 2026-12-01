@@ -94,7 +94,13 @@ def first_boot(fastboot: str, payload: Path, boot: Path, run=None, dry_run=False
         raise Refused(f'current-slot is {slot}, this plan writes {FLASH_TARGET} which belongs to slot {BOOT_SLOT}')
     successful = getvar(run, fastboot, 'slot-successful:' + BOOT_SLOT)
     if successful != 'yes':
-        raise Refused(f'slot {BOOT_SLOT} is not marked successful ({successful}); the runbook assumes the slot Android is running from')
+        # Measured on this phone on 2026-12-01: slot-successful:a is "no",
+        # because the format-1 builds flashed system_a and the slot stopped
+        # being marked successful.  The first boot does not read boot_a -- it
+        # is a fastboot boot -- so the flag is a warning, not a refusal; a
+        # refusal here would reject the very phone the runbook was measured
+        # on.
+        print(f'warning: slot {BOOT_SLOT} is not marked successful ({successful}); the first boot does not read boot_a')
     limit = getvar(run, fastboot, 'max-download-size')
     try:
         limit_bytes = int(limit, 0)
@@ -180,10 +186,11 @@ def selftest() -> list[str]:
               [c[1] for c in commands] == ['flash', 'boot'])
         check('the plan flashes system_a', commands[0][2] == FLASH_TARGET)
         check('a dry run writes nothing', all(c[1] not in ('flash', 'boot') for c in fake.calls))
+        tolerated = first_boot('fastboot', payload, boot, Fake(successful='no'), dry_run=True)
+        check('an unsuccessful slot is only a warning', [c[1] for c in tolerated] == ['flash', 'boot'])
 
         for label, kwargs, needle in (
                 ('a b-slot phone is refused', {'slot': 'b'}, 'current-slot is b'),
-                ('an unsuccessful slot is refused', {'successful': 'no'}, 'is not marked successful'),
                 ('a small download limit is refused', {'limit': '1048576'}, 'max-download-size is 1048576'),
         ):
             try:
@@ -227,7 +234,7 @@ def main(argv=None):
         problems = selftest()
         for problem in problems:
             print('FAIL: ' + problem)
-        print('ok: the first-boot tool refuses a b-slot phone, an unsuccessful slot, a transfer limit below the payload and a boot image that is v0, ramdisk-carrying or kernel-less, and plans only the system_a write and the boot'
+        print('ok: the first-boot tool refuses a b-slot phone, a transfer limit below the payload and a boot image that is v0, ramdisk-carrying or kernel-less, and plans only the system_a write and the boot'
               if not problems else f'{len(problems)} problem(s)')
         return 1 if problems else 0
     try:

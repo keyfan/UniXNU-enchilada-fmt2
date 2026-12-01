@@ -34,6 +34,24 @@ started on hardware", and this document exists so that sentence cannot be
 confused with a claim that this phone has never run XNU — it has.
 
 
+## Bootloader variables (2026-12-01)
+
+Read with `fastboot getvar` on `27f4f45d`, in the bootloader:
+
+| variable | value |
+| --- | --- |
+| `product` | `sdm845` |
+| `current-slot` | `a` |
+| `slot-successful:a` | `no` |
+| `slot-successful:b` | `no` |
+| `max-download-size` | `805306368` (768 MiB) |
+| `is-userspace` | not found (ABL fastboot, not fastbootd) |
+
+The 2026-10-28 read had `slot-successful:a: yes`; the format-1 builds wrote
+`system_a`, and slot a has not been marked successful since. The first boot
+does not read `boot_a` -- it is a `fastboot boot` -- so the flag does not gate
+the plan, but it does mean the phone will not fall back to Android on its own.
+
 ## Boot partition baseline (2026-12-01)
 
 Read from the phone in recovery with a root shell, serial `27f4f45d`, slot `_a`:

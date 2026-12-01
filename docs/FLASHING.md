@@ -74,12 +74,20 @@ python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img
 ```
 
 It refuses before writing anything unless there is exactly one fastboot
-device, `current-slot` is `a`, `slot-successful:a` is `yes`,
+device, `current-slot` is `a`,
 `max-download-size` can hold 144 MiB in one transfer, the payload is exactly
 the volume size, and the boot image is `ANDROID!` with 4096-byte pages,
 header version 1 and no ramdisk. `--selftest` exercises every refusal against
 a fake fastboot; `scripts/check-flash-plan.py` runs that selftest on every
 check pass.
+
+Read on the phone on 2026-12-01, in the bootloader: `product: sdm845`,
+`current-slot: a`, `slot-successful:a: no`, `slot-successful:b: no`,
+`max-download-size: 805306368` (768 MiB, enough for the 144 MiB payload in
+one transfer). Slot a stopped being marked successful when the format-1
+builds wrote `system_a`; the first boot does not read `boot_a`, so the tool
+warns about the flag instead of refusing, and refuses a `current-slot` that
+is not `a`.
 
 ## Rollback baseline
 

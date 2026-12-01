@@ -74,7 +74,12 @@ def check_job(text, board, problems):
         ('only runs when dispatched', "if: github.event_name == 'workflow_dispatch'"),
         ('builds the payload from the kernel artifact', 'unixnu build payload --kernel "$kernel"'),
         ('builds the firmware volume', 'unixnu build firmware --uefi ../uefi --edk2 ../uefi/Mu_Basecore --target RELEASE'),
-        ('makes the boot image without a ramdisk', 'unixnu bootimg --fd "$fd" --ramdisk none'),
+        # The boot image is assembled from the firmware volume and the shim the
+    # Mu-Silicium checkout builds, so the bootimg step needs the checkout by
+    # name exactly as the firmware step does: measured, the first run reached
+    # the payload and the firmware and then stopped at "the firmware needs a
+    # Mu-Silicium checkout: --uefi DIR (or UNIXNU_UEFI)".
+    ('makes the boot image without a ramdisk from the checkout', 'unixnu bootimg --fd "$fd" --uefi ../uefi --ramdisk none'),
         ('downloads the kernel the kernel job built', 'name: kernel-macho'),
         ('uploads the images', 'name: boot-images'),
         ('treats a missing image as an error', 'if-no-files-found: error'),

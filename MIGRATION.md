@@ -4890,6 +4890,21 @@ returned `a: yes` because the parser split on the first colon in the variable
 name, and the v0 mutation wrote into the os_version word instead of the
 header-version word.  Both were invisible until something exercised them.
 
+The first version also refused a phone whose `slot-successful:a` was not
+`yes`, which was the runbook's rule.  Measured in the bootloader on
+2026-12-01, this phone answers `no` -- the format-1 builds wrote
+`system_a` and the slot stopped being marked successful -- so the tool
+refused the very phone the runbook was measured on.  The flag is now a
+warning: the first boot is a `fastboot boot` and never reads `boot_a`,
+so the flag gates nothing in this plan, while `current-slot` still must
+be `a` and `max-download-size` (805306368 bytes measured) still must hold
+the 144 MiB transfer.
+
+The checker briefly read a stale `__pycache__` entry for the tool: a
+same-size edit inside the same second leaves a `.pyc` the import system
+still trusts, and the negative control caught the checker agreeing with
+old bytecode.  `check_tool()` now compiles the source text directly.
+
 ## The image job is the only step that makes something flashable
 
 The kernel job compiles a Mach-O and uploads it. Nothing in this repository
@@ -4965,6 +4980,15 @@ out after APRIORI index 31, six architectural protocols were never installed
 and DxeCore asserted at DxeMain.c(581).  The community
 `boot-enchilada-2301.1` image starts because it is a RELEASE build.  The image
 job now passes `--target RELEASE`, and the checker refuses a job that does not.
+
+The boot image step then stopped on `the firmware needs a Mu-Silicium
+checkout: --uefi DIR (or UNIXNU_UEFI)`: `cmd_bootimg()` assembles the
+volume from the checkout's `BootShim/BootShim.S` and
+`Resources/Scripts/mkbootimg.py`, so it needs the same `--uefi ../uefi`
+the firmware step already had.  Three steps, three of them needing the
+checkout, and only one of them named it -- which is the kind of gap a
+chain of separate commands hides and a single `unixnu release` would
+not have.
 
 ### One kernel, two volumes
 
