@@ -5174,3 +5174,48 @@ and stage 3 pushes that start past the end of the padding
 (`panic screen is 0xa1f bytes at 0xfffffff00742d620, the padding ends at
 0xfffffff00742dff0`). That is the constraint, not a bug: use stage 3 to
 bisect, and the panic screen alone once the fault is pinned to a function.
+
+### Where it stops, one call at a time
+
+Stage 3 says the MMU is on; it cannot say what ran after it. Stage 4 is the
+same cave driven by a call site instead: `--reset-after SYMBOL --in FUNCTION`
+finds the `bl` to `SYMBOL` inside `FUNCTION` and redirects it to the cave,
+which waits and then resets. A reset therefore means "this call executed and
+returned"; the phone coming back to the menu without one means the fault is at
+or before it.
+
+`_arm_init` (`0xfffffff007a27234`) is the first C code the kernel runs, and its
+calls are a ladder:
+
+| # | call | address |
+| --- | --- | --- |
+| 1 | `_arm_set_kernel_tbi` | `0xfffffff007a27270` |
+| 2 | `_PE_set_kc_header` | `0xfffffff007a27768` |
+| 3 | `_kernel_collection_adjust_mh_addrs` | `0xfffffff007a277a0` |
+| 4 | `_memmove` | `0xfffffff007a277c4` |
+| 5 | `_cpu_data_init` | `0xfffffff007a277dc` |
+| 6 | `_PE_init_platform` | `0xfffffff007a277e8` |
+| 7 | `_configure_timer_apple_regs` | `0xfffffff007a277ec` |
+| 8 | `_wfe_timeout_configure` / `_wfe_timeout_init` | `0xfffffff007a277f0` / `0xfffffff007a277f4` |
+| 9 | `_configure_misc_apple_boot_args` / `_configure_misc_apple_regs` | `0xfffffff007a277f8` / `0xfffffff007a27800` |
+| 10 | `_SecureDTLookupEntry` / `_SecureDTGetProperty` | `0xfffffff007a27818` / `0xfffffff007a27838` |
+| 11 | `_ml_parse_cpu_topology` | `0xfffffff007a27880` |
+
+Measured on the handset on 2026-12-01, `--reset-after _PE_init_platform --in
+_arm_init`: the blue and magenta squares appear and the phone resets six
+seconds later, once per ~10 s cycle. So `_arm_init` runs, the KASLR rebase and
+the kernel-collection fixups complete, `cpu_data_init` runs, and
+**`PE_init_platform(FALSE, args)` returns** -- with translation on throughout.
+
+That moves the search past everything the earlier sections could see. The next
+rung on the ladder is `_arm_vm_init`, which is where the kernel builds its own
+pmap over the memory the device tree declares; a fault there would be the first
+one after platform init.
+
+One thing made that result unambiguous. A kernel that hard-faults before the
+probe site does not loop quietly: the same payload without any probe reached
+`QUALCOMM CrashDump Mode` after the countdown, and that screen is the
+bootloader reacting to a fault. The stage-4 run never showed it -- the phone
+reset and came back to the menu, over and over -- so the reset was the cave's
+`PSCI SYSTEM_RESET`, not a fault handler. Without that contrast a reboot loop
+would be indistinguishable from the failure it is supposed to bisect.
