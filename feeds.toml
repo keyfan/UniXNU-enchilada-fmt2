@@ -8,7 +8,7 @@
 name = "sdm845"
 kind = "soc"
 git = "https://github.com/keyfan/UniXNU-sdm845-common.git"
-commit = "ac5812bd59bf63a3696798ffc4b0666cd1ffc1de"
+commit = "c2f383c2e45df783d7f49c4b328ffad4be6215c8"
 # Kept for offline work: the resolver prefers this checkout when it exists, and
 # `scripts/check-manifests.py` requires it to exist while the pin above is a
 # placeholder. Once published the pin is authoritative; the path is the same

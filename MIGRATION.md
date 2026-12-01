@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: sixty checks in the table, `all-checks True` over
-the sixty-two rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: sixty-one checks in the table, `all-checks True` over
+the sixty-three rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -4845,6 +4845,32 @@ The handset answers `adb devices` as `27f4f45d recovery` and its shell is `uid=0
 - The boot image carries **no ramdisk**: `board.toml [payload] in_boot_image = false`, and `scripts/unixnu/cli.py cmd_bootimg()` is what reads it. The reason is a window, not a transfer size: the firmware's own DEBUG line is `ENCHILADAMEM: initrd 0x8454D000-0x856FEF79 mapped as reserved Success` -- 0x11b1f79 = 17.7 MiB -- while the ABL accepted a 203 MiB boot image. Measured on this handset: a 16 MiB zero-filled ramdisk reached the firmware menu, a 32 MiB one took the SoC into EDL, and the 144 MiB payload volume came back to fastboot after `Booting OKAY`. Without the key the release would attach that volume as the ramdisk, eight times the mapped window.
 
 The checker's eleven mutations move one thing each -- page size, header version, payload size, label, a stock hash, a device node, the rollback command, the write order, the `in_boot_image` key, the initrd window, and a `fastboot flash boot_a` -- and every one is caught. It reads files only, so it runs on a host with no phone attached.
+
+## The CPUs never told XNU what the timebase was
+
+The SoC layer's `/cpus` node listed eight `cpu@N` children and nothing else.
+The vendor FDT does not carry a `timebase-frequency` under `/cpus` either --
+Linux reads `/soc/timer`'s `clock-frequency` (the live FDT says `0x124f800`,
+19.2 MHz) -- so nothing on the Linux side noticed, and every check this port
+had was happy with the node.
+
+The ADT generator is not the Linux side.
+`scripts/unixnu/devicetree.py:388-404` builds one `cpuN` node per enabled CPU
+and copies `/cpus`'s `timebase-frequency` into each one; XNU reads its timebase
+from that property.  The first dispatched run of the image job stopped the
+payload step with `unixnu: cpus: timebase-frequency requires one cell`, which
+is the generator refusing to invent a number.
+
+`dts/sdm845.dtsi` (SoC layer) now declares `timebase-frequency = <19200000>;`
+in `/cpus`.  The value is not a choice: it is the same 19.2 MHz the architected
+timer runs at, and `scripts/check-cpus.py` compares the two rather than pinning
+a number with nothing behind it.  The checker also holds the nodes the ADT
+generator depends on: `cpu@0`..`cpu@7` in order, their `reg` values the eight
+MPIDR affinities `0x000`..`0x700`, and a `/psci` node with a `method`.  Eight
+mutations under `work/tmp/cpus_negatives.py` are all caught: the timebase
+removed, the timebase disagreeing with the timer, `cpu@7` removed, `cpu@3`
+pointing at another core, a CPU without `reg`, the PSCI method removed, and a
+board `/cpus` override.
 
 ## The image job is the only step that makes something flashable
 

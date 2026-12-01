@@ -55,16 +55,17 @@ evidence = [
 id = "cpu"
 status = "planned"
 components = ["ArmCpu"]
-paths = ["configs/enchilada_defconfig", "patches/xnu/series"]
+paths = ["configs/enchilada_defconfig", "patches/xnu/series", "scripts/check-cpus.py"]
 inputs = ["Format-1 drivers/ArmCpu and its per-CPU start-up patches.", "SDM845 CPU frequency tables from the format-1 cpufreq recipe."]
 configuration = ["[kernel] config_fragments keeps arch:configs/common.config and soc:configs/sdm845.config.", "Device patch series is resolved from patches/xnu/series."]
-procedure = ["Boot with cpus=8 on the kernel command line.", "Check that all eight CPUs come online and that the boot log reports the expected CPU count."]
-findings = ["The format-1 tree carried 67 composed XNU patches; the format-2 draft carries the 10 board patches and relies on XnuPrelink/arch for the rest."]
+procedure = ["Boot with cpus=8 on the kernel command line.", "Check that all eight CPUs come online and that the boot log reports the expected CPU count.", "scripts/check-cpus.py holds /cpus to the eight MPIDR affinities, PSCI and the 19.2 MHz architected timer before any payload is built."]
+findings = ["The format-1 tree carried 67 composed XNU patches; the format-2 draft carries the 10 board patches and relies on XnuPrelink/arch for the rest.", "The SoC layer's /cpus carried no timebase-frequency at all: the vendor FDT does not have one (Linux reads /soc/timer), and the ADT generator copies the CPU property into every cpuN node, so the payload step the image job added could not build. The CPUs also booted from a node with eight MPIDR affinities 0x000..0x700 that nothing compared against."]
 completion = ["All eight CPUs start and the scheduler runs under load."]
 limits = ["The ArmCpu component has not been rebuilt from this tree yet."]
 next_action = ["Move the format-1 cpufreq probe into a board archive recipe and verify per-CPU start-up on hardware."]
 evidence = [
   { kind = "source", reference = "patches/xnu/series", result = "Ordered device patch series resolved by `unixnu status` as patches 04..13." },
+  { kind = "source", reference = "scripts/check-cpus.py", result = "ok: /cpus declares the eight MPIDR affinities 0x000..0x700 over PSCI and a 19200000 Hz timebase-frequency, which is what the ADT generator copies into every cpuN node and what /soc/timer runs at; eight mutations in work/tmp/cpus_negatives.py are all caught" },
 ]
 
 [[area]]

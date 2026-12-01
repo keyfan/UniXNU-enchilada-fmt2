@@ -57,6 +57,7 @@ CHECKS = [
     ("cp-sqe-enable", "check-cp-sqe-enable.py", [], ("pre",), False),
     ("gpu-boot-args", "check-gpu-boot-args.py", [], ("pre",), False),
     ("interrupt-cells", "check-interrupts.py", [], ("pre",), True),
+    ("cpus", "check-cpus.py", [], ("pre",), False),
     ("regulators", "check-regulators.py", [], ("pre",), True),
     ("display-rsc", "check-display-rsc.py", [], ("pre",), True),
     ("display-opps", "check-display-opps.py", [], ("pre",), True),
