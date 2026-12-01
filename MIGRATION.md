@@ -5996,14 +5996,25 @@ Measured ok line:
     output profile rooted in the caller's pool, and the leaves select the write-back
     index Sdm845GmuSmmuConfiguration's MAIR0 describes
 
-Fourteen mutations fail it, under `work/tmp/smmu_table_negatives.py`: a second walker
+Fifteen mutations fail it, under `work/tmp/smmu_table_negatives.py`: a second walker
 appearing in the source, the kit call renamed, the leaves losing write or outer sharing,
 `mair0` re-encoded, the root check dropped, the attribute index turned non-cacheable, the
 pool floor dropping to one page, the identity rule dropped, an empty config building a
 root, the recipe forgetting the module, the runner dropping the kit include, the context
-describing another attribute, and the test no longer reading the descriptor's attribute
-index.
+describing another attribute, the recipe dropping the kit include, and the test no longer
+reading the descriptor's attribute index.
 
+One of those fifteen was not in the first commit. The round landed with the module, the
+test and the checker green, and CI's kernel job then failed at the compile:
+`Sdm845GmuSmmuTable.c:24:10: fatal error: 'ArmSmmu4K.h' file not found`. The
+kernel build runs `scripts/build-enchilada-gmu.py` from the assembled tree, where
+the package appears as `kits/enchilada` and each kit keeps its own directory
+(`scripts/unixnu/tree.py` links them that way), while the host build that had just
+passed gets one `-I` per test from `run-board-tests.py`. So the recipe's `EXTRA`
+list is the only place both builds agree, and it held the AdrenoFirmware include
+because every earlier board header included only that kit. The fix adds
+`-I <root>/kits/ArmSmmu4K`, and the checker now refuses a recipe without it,
+because the failure it produces is a compile error only the kernel job can see.
 What this does not do: it produces the value, it does not install it. Nothing on the
 device calls it yet, because the GPU chain has no in-kernel entry -- `Sdm845GpuProbe`,
 `Sdm845GpuBoot` and `Sdm845GpuStart` are reached only from host tests, and

@@ -106,7 +106,14 @@ SOURCES = [
     (PACKAGE / 'Sdm845KernelHooks.c', OUT / 'Sdm845KernelHooks.o'),
 ]
 
+# Every kit header a board source includes has to name its directory here.  The kernel
+# build runs this recipe from the assembled tree, where the package appears as
+# kits/enchilada and each kit keeps its own name, so a missing entry is a "file not found"
+# that only the kernel job can see (the host build gets -I per test from
+# run-board-tests.py).  Sdm845GmuSmmuTable.h is the first board header that includes a kit
+# other than AdrenoFirmware: kits/ArmSmmu4K/ArmSmmu4K.h.
 EXTRA = ['-I', str(PACKAGE), '-I', str(OUT), '-I', str(ROOT / 'kits/AdrenoFirmware'),
+         '-I', str(ROOT / 'kits/ArmSmmu4K'),
          '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unknown-warning-option']
 
 # The XNU record is the Objective-C++ compile of IOPlatformExpert.cpp: it names `-xc++`,

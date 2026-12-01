@@ -155,6 +155,14 @@ def check_test(text: str, problems: list[str]) -> None:
 def check_recipe(recipe: str, runner: str, problems: list[str]) -> None:
     if "(PACKAGE / 'Sdm845GmuSmmuTable.c', OUT / 'Sdm845GmuSmmuTable.o')," not in squeeze(recipe):
         problems.append("scripts/build-enchilada-gmu.py: Sdm845GmuSmmuTable.c is not in SOURCES")
+    # The kernel build runs this recipe from the assembled tree, where the package is
+    # kits/enchilada and the kit is kits/ArmSmmu4K.  A missing include directory fails only
+    # there: the host build passes -I per test and never sees it.
+    if "'-I', str(ROOT / 'kits/ArmSmmu4K')," not in squeeze(recipe):
+        problems.append(
+            "scripts/build-enchilada-gmu.py: EXTRA has no '-I', str(ROOT / 'kits/ArmSmmu4K'), "
+            "so the kernel build cannot see ArmSmmu4K.h that Sdm845GmuSmmuTable.h includes"
+        )
     body = squeeze(runner)
     if "'test_sdm845gmusmmutable': WITH_KITS + ['-I', 'kits/ArmSmmu4K'" not in body:
         problems.append(
