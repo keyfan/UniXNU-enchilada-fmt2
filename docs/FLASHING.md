@@ -183,7 +183,19 @@ measured on 2026-12-01, is **the key chord and not a fastboot command**:
 2. `fastboot --set-active=a` is accepted (`OKAY`), and `current-slot` reads
    `a` afterwards -- but `fastboot reboot` from that state looped for ninety
    seconds without reaching TWRP.
-3. Entering TWRP with the key chord works.
+3. `adb reboot bootloader` and `adb reboot recovery` loop the same way: the
+   command reaches the phone, the phone resets, and it comes back without
+   either fastboot or recovery on USB.
+4. Entering TWRP with the key chord works, and so does **TWRP's own Reboot
+   menu** -- Reboot to Bootloader and Reboot to Recovery both land where they
+   say.
+
+The pattern in 2 and 3 against 4 is the bootloader's path, not its target: an
+`adb`/`fastboot` reboot asks the bootloader to pick a slot through the ordinary
+chain, while TWRP's menu writes a boot-control command first, so the
+bootloader takes the explicit target instead of consulting the chain. That is
+also why the `misc` dump below is all zeros after the fact: the bootloader
+consumes and clears the command it was given.
 
 So the runbook does not promise that a fastboot switch restores the phone. It
 promises that `boot_a` still holds the recovery image, and that a power cycle
