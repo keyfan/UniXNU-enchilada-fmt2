@@ -231,27 +231,31 @@ header_version = 1
 base = 0x0
 
 [payload]
-# Route 2: the linked kernel is ~120 MiB, far more than any initrd window can
-# carry, so the payload ships in system_b and the boot image carries no ramdisk.
+# The payload is a FAT volume that lives in its own partition, not in the boot
+# image's ramdisk.  Two measured windows say why, and they are not the same
+# window: the live FDT of this handset reports the ramdisk Android's own
+# bootloader passed as /chosen linux,initrd-start=0x841c9000 and
+# linux,initrd-end=0x856fe8cb (0x15358cb = 22,239,435 B = 21.21 MiB, larger
+# than boot_a's ramdisk_size 18,376,167 because the bootloader reserves a
+# window, not just the bytes it passes), while the firmware's EnchiladaBootMemoryDxe
+# maps the range the *fastboot* bootloader reserves, and printed it:
+#   ENCHILADAMEM: initrd 0x8454D000-0x856FEF79 mapped as reserved Success
+# which is 0x11b1f79 = 17.7 MiB.  A 16 MiB zero-filled ramdisk reached the
+# firmware menu from that path; a 32 MiB one took the SoC into EDL; the 144 MiB
+# payload volume came back to fastboot after "Booting OKAY".  The ceiling is the
+# initrd window, not the boot image size (the ABL accepted a 203 MiB image).
 #
-# The community bring-up measures a ~18 MiB initrd window and reports that
-# Android's own ramdisk already sits at 0x8454D000-0x856FEF79.  The live FDT of
-# THIS device contradicts that as an upper bound: /chosen gives
-# linux,initrd-start=0x841c9000 and linux,initrd-end=0x856fe8cb, i.e. the window
-# actually used is 0x15358cb = 22,239,435 B = 21.21 MiB, byte-identical to the
-# ramdisk_size field of the boot_a header.  The real ceiling has never been
-# measured here, so this file does not rely on the 18 MiB figure for anything.
-# [LOCAL] this port ships the payload in the ESP slot pair the format-1
-# pipeline already flashes (system_a + system_b, 144 MiB each); the reference
-# skeleton's 20 MiB system_b route is not used by this board yet.
+# [LOCAL] so this board flashes the volume into the ESP-style system slot and
+# boots an image with no ramdisk.  system_a and system_b are 2.79 GiB each; the
+# format-1 pipeline already wrote this volume shape into system_a (measured
+# 2026-12-01: total sectors 294,912 = 144 MiB / 512, label field ENCHILADAES).
 volume = "ENCHILADAESP"
-# The payload is the boot image ramdisk on the official route (UniXNURamDiskDxe
-# publishes the FAT volume from the FDT initrd), so it must fit the window the
-# bootloader actually maps.  The live FDT measures 0x841c9000-0x856fe8cb =
-# 21.21 MiB for the ramdisk THIS device boots; kernel.macho is 16,056,816 B and
-# the ADT 14,432 B, so 20 MiB holds both with room for the FAT itself.  The old
-# 144 MiB was sized for the community Route 2 payload, whose linked kernel was
-# ~120 MiB and shipped in system_b instead of the ramdisk.
+# in_boot_image = false is read by scripts/unixnu/cli.py cmd_bootimg(): the
+# release packs an empty ramdisk and the payload is flashed separately.  Without
+# this key the pack step would attach the 144 MiB volume as the boot ramdisk --
+# 8x the window the firmware maps -- and the phone would reset into EDL before
+# any of this port's code ran.  An explicit --ramdisk FILE still overrides it.
+in_boot_image = false
 size_mib = 144
 loader = "firmware"
 title = "enchilada first boot: XNU to console"

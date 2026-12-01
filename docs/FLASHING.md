@@ -9,10 +9,31 @@ from the recovery shell (`uid=0(root)`).
 
 | name | block device | size | contents |
 | --- | --- | --- | --- |
-| `boot_a` | `/dev/block/sde11` | 64 MiB (131,072 x 512 B) | `boot.img`: the UEFI firmware volume in the kernel field, no ramdisk |
-| `boot_b` | `/dev/block/sde39` | 64 MiB (131,072 x 512 B) | untouched - the second stock image |
+| `boot_a` | `/dev/block/sde11` | 64 MiB (131,072 x 512 B) | `boot.img`, only if it must be flashed; the first boots use `fastboot boot`, which writes nothing |
+| `boot_b` | `/dev/block/sde39` | 64 MiB (131,072 x 512 B) | untouched |
 | `system_a` | `/dev/block/sda13` | 2.79 GiB (5,857,280 x 512 B) | `payload.img` at offset 0: the 144 MiB `ENCHILADAESP` FAT32 volume |
-| `system_b` | `/dev/block/sda14` | 2.79 GiB (5,857,280 x 512 B) | untouched |
+| `system_b` | `/dev/block/sda14` | 2.79 GiB (5,857,280 x 512 B) | untouched; it was the never-booted slot as of 2026-10-28 (`slot-successful:b:no`, `slot-retry-count:b:0`), and `system_a` is the one that already carries this volume |
+
+## Why the boot image carries no ramdisk
+
+`board.toml` `[payload] in_boot_image = false`, and the number behind it is the
+initrd window the firmware maps, not the boot image size:
+
+- the firmware's own DEBUG line is `ENCHILADAMEM: initrd 0x8454D000-0x856FEF79
+mapped as reserved Success` -- 0x11b1f79 = **17.7 MiB**;
+- the live FDT's `/chosen` reports the window Android's bootloader passes
+  (`0x841c9000`-`0x856fe8cb` = 21.21 MiB, larger than boot_a's `ramdisk_size`
+  18,376,167 because it is a reserved window, not the image it carries), which
+  is a different reservation and not the one `fastboot boot` gets;
+- measured on this handset: a 16 MiB zero-filled ramdisk reached the firmware
+  menu; a 32 MiB one took the SoC into EDL; the 144 MiB payload volume returned
+  to fastboot after `Booting OKAY`.
+
+The ABL itself accepted a 203 MiB boot image, so the limit is not transfer size.
+The payload is 144 MiB, eight times the mapped window, so it is flashed to a
+partition and the boot image carries an empty ramdisk (`unixnu bootimg --ramdisk
+none`, which is also what `in_boot_image = false` makes the release do).
+
 
 `system_a` already holds the volume this port builds. Its boot sector reports
 `total sectors = 294,912`, which is `144 MiB / 512`, and its root directory
@@ -65,15 +86,26 @@ adb shell 'dd if=/sdcard/boot_a.stock.img of=/dev/block/by-name/boot_a bs=104857
 adb shell 'sha256sum /dev/block/by-name/boot_a'     # 8b6b62d6...
 ```
 
-## The flash order
+## The first boot
 
-1. `adb push payload.img /sdcard/payload.img`; `adb shell 'dd if=/sdcard/payload.img of=/dev/block/by-name/system_a bs=1048576'`.
-2. `adb push boot.img /sdcard/boot.img`; `adb shell 'dd if=/sdcard/boot.img of=/dev/block/by-name/boot_a bs=1048576'`.
-3. `adb reboot` and capture the console from the phone's serial output and log ring.
+Nothing is written to `boot_a` to get the first boot: `fastboot boot` loads the
+image into memory and the partition keeps its stock image, so a failed boot needs
+no rollback at all.
 
-`boot_a` is written last so a phone that dies between the two steps still has
-its stock kernel: it boots the old system with the new payload volume, which the
-old firmware ignores.
+1. `adb reboot bootloader`, then `fastboot getvar current-slot` (expect `a`) and
+   `fastboot getvar slot-successful:a` / `:b`. If `a` is not the successful slot,
+   stop: the payload step below assumes `system_a` is the slot this phone does
+   not boot.
+2. `fastboot flash system_a payload.img` -- the one partition write, and the only
+   step that changes the phone.
+3. `fastboot boot boot.img` -- no write. The firmware volume is in the kernel
+   field and the ramdisk is empty by policy (see above).
+4. Capture the console from the serial output and the log ring.
+
+`boot_a` is written only after a `fastboot boot` has reached the console, and
+only as a later step; the saved stock image restores it byte for byte (the exact
+sequence is under "Rollback baseline" above).
+
 
 ## What this file does not claim
 

@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Hold the flash plan to the partition table and boot header the phone has.
 
-The flash plan is two writes: `boot.img` into `boot_a` and `payload.img` into the
-start of `system_a`.  Every number in it is a property of the handset, not of a
-reference board: the size of each partition, the geometry of the FAT32 volume
-`system_a` already carries, the header fields of the stock `boot_a` image, and
-the sha256 of each stock partition kept for a rollback.  Those numbers were read
-from serial 27f4f45d on 2026-12-01 through a root recovery shell; this script
-holds `board.toml` and the two documents to them, so a change that would flash
-the wrong offset, the wrong volume size or a boot image the bootloader does not
-parse fails here instead of on the phone.
+The first boot writes one partition and boots one image from memory:
+`payload.img` into the start of `system_a`, then `fastboot boot boot.img`, which
+leaves `boot_a` untouched.  Every number in the plan is a property of the
+handset, not of a reference board: the size of each partition, the geometry of
+the FAT32 volume `system_a` already carries, the header fields of the stock
+`boot_a` image, the initrd window the firmware maps, and the sha256 of each stock
+partition kept for a rollback.  Those numbers were read from serial 27f4f45d on
+2026-12-01 through a root recovery shell; this script holds `board.toml` and the
+two documents to them, so a change that would flash the wrong offset, the wrong
+volume size or a boot image the bootloader does not parse fails here instead of
+on the phone.
 
 It reads files only: no device is needed to run it, and a host without the phone
 attached can still prove the plan did not drift from the measurements.
@@ -103,6 +105,12 @@ def check_payload(payload, problems):
     if volume != PAYLOAD["volume"]:
         problems.append(
             f"board.toml [payload] volume is {volume!r}; the phone's volume was written as {PAYLOAD['volume']!r}")
+    # 144 MiB against an 17.7 MiB initrd window: the volume cannot ride the boot
+    # image, and cmd_bootimg only knows that from this key.
+    if payload.get("in_boot_image") is not False:
+        problems.append(
+            "board.toml [payload] does not say in_boot_image = false; the firmware maps only "
+            "0x8454D000-0x856FEF79 (17.7 MiB) of initrd and the payload is 144 MiB")
 
 
 def check_flash_doc(text, problems):
@@ -117,15 +125,22 @@ def check_flash_doc(text, problems):
         need(text, digest, "docs/FLASHING.md", problems)
         if name not in text:
             problems.append(f"docs/FLASHING.md does not name {name} beside its hash")
-    payload_write = "of=/dev/block/by-name/system_a"
-    boot_write = "of=/dev/block/by-name/boot_a"
+    # The measured initrd window, and the three ramdisk sizes that bracket it.
+    for needle in ("0x8454D000", "0x856FEF79", "17.7 MiB", "16 MiB", "32 MiB", "EDL"):
+        need(text, needle, "docs/FLASHING.md", problems)
+    need(text, "in_boot_image = false", "docs/FLASHING.md", problems)
+    payload_write = "fastboot flash system_a payload.img"
+    boot_boot = "fastboot boot boot.img"
     need(text, payload_write, "docs/FLASHING.md", problems)
-    need(text, boot_write, "docs/FLASHING.md", problems)
-    order = text.split("## The flash order", 1)[-1]
-    if payload_write in order and boot_write in order and order.index(boot_write) < order.index(payload_write):
-        problems.append("docs/FLASHING.md writes boot_a before system_a; the stock kernel must be the last copy replaced")
+    need(text, boot_boot, "docs/FLASHING.md", problems)
+    first = text.split("## The first boot", 1)[-1]
+    if payload_write in first and boot_boot in first and first.index(boot_boot) < first.index(payload_write):
+        problems.append("docs/FLASHING.md boots the image before writing system_a; the payload has to be there first")
     if "dd if=/sdcard/boot_a.stock.img of=/dev/block/by-name/boot_a" not in text:
         problems.append("docs/FLASHING.md has no rollback command that writes the saved boot_a image back")
+    # The first boot must not write boot_a: fastboot boot leaves the partition alone.
+    if re.search(r"fastboot flash boot_a", text):
+        problems.append("docs/FLASHING.md flashes boot_a, but the first boot is a fastboot boot")
 
 
 def check_baseline(text, problems):
@@ -156,10 +171,12 @@ def main():
     if problems:
         return 1
     print("ok: the flash plan holds the phone's own numbers: boot_a is 131,072 sectors of 512 bytes, "
-          "system_a already carries the 144 MiB FAT32 volume (294,912 sectors, label field ENCHILADAES) "
-          "the payload step writes, the stock boot header is ANDROID! / 4096-byte pages / header version 1 "
-          "with kernel at 0x8000 and ramdisk at 0x1000000, [bootimg] matches it field for field, and every "
-          "image is written to a partition whose stock copy is saved and hashed")
+          "system_a carries the 144 MiB FAT32 volume (294,912 sectors, label field ENCHILADAES) the payload "
+          "step writes, the stock boot header is ANDROID! / 4096-byte pages / header version 1 with kernel at "
+          "0x8000 and ramdisk at 0x1000000, [bootimg] matches it field for field, the payload is kept out of "
+          "the boot image because the firmware maps only 0x8454D000-0x856FEF79 (17.7 MiB) of initrd, the "
+          "first boot writes system_a and then boots the image without touching boot_a, and every partition "
+          "this plan does write has its stock copy saved and hashed")
     return 0
 
 
