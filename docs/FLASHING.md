@@ -81,6 +81,20 @@ header version 1 and no ramdisk. `--selftest` exercises every refusal against
 a fake fastboot; `scripts/check-flash-plan.py` runs that selftest on every
 check pass.
 
+Two of the guards exist because of what this phone did. `--settle SECONDS`
+waits for a device instead of refusing at once: the runbook expects the phone
+to be power-cycled by hand, and a tool that refuses the moment it looks finds
+nothing every time. If nothing appears it refuses with the key combination
+(hold Power + Volume Down for about ten seconds; if that does nothing, hold
+Power alone for fifteen seconds, then Power + Volume Down again).
+`--watch SECONDS` watches where the phone goes after `fastboot boot`, which is
+the only verdict a host reaches without a cable: on 2026-12-01
+`fastboot reboot recovery` answered `Rebooting into recovery OKAY` and the
+phone then stopped enumerating entirely until it was power-cycled by hand, so
+"the command returned" says nothing. A phone that comes back to fastboot did
+not reach a console; a phone that stays off the bus for the whole window is
+the shape of a boot that did.
+
 Read on the phone on 2026-12-01, in the bootloader: `product: sdm845`,
 `current-slot: a`, `slot-successful:a: no`, `slot-successful:b: no`,
 `max-download-size: 805306368` (768 MiB, enough for the 144 MiB payload in

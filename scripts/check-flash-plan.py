@@ -189,6 +189,11 @@ def check_tool(problems):
     ):
         if value != wanted:
             problems.append(f"{label}: {value!r}, not {wanted!r}")
+    for name in ("settle", "watch_return", "RECOVERY_HINT"):
+        if not hasattr(module, name):
+            problems.append(f"scripts/flash-first-boot.py has no {name}(): a tool that refuses the moment the "
+                            "phone is absent fails the one time it is needed, and a boot nobody watches has no "
+                            "verdict at all")
     for problem in module.selftest():
         problems.append(f"scripts/flash-first-boot.py: {problem}")
 
@@ -220,7 +225,8 @@ def main():
           "first boot writes system_a and then boots the image without touching boot_a, every partition "
           "this plan does write has its stock copy saved and hashed, and scripts/flash-first-boot.py refuses "
           "what the prose refuses: a b-slot phone, a transfer limit below the payload, "
-          "and a boot image that is v0, carries a ramdisk or carries no kernel; slot-successful:a is a warning "
+          "and a boot image that is v0, carries a ramdisk or carries no kernel; it waits for a phone that is being "
+          "power-cycled by hand and reports where the phone went after the boot; slot-successful:a is a warning "
           "because this phone measured it at no and the first boot never reads boot_a)")
     return 0
 

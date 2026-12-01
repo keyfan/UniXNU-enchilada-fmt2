@@ -21,14 +21,26 @@ refuses before it writes anything:
 `--dry-run` performs every check and prints the commands without running the
 two that write or boot.  `selftest()` exercises the refusals against a fake
 fastboot, because a guard nobody has seen refuse is a comment.
+
+`--settle SECONDS` waits for the phone instead of refusing the moment it is
+absent: measured on 2026-12-01, `fastboot reboot recovery` printed OKAY and the
+phone then stopped enumerating until it was power-cycled by hand, so a tool
+that gives up in the first second is a tool that fails the one time it is
+needed.  `--watch SECONDS` then watches where the phone goes after
+`fastboot boot`: a phone that comes back to fastboot in under two minutes did
+not reach a console, which is the only verdict a host can reach without a
+cable on the UART.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 PAYLOAD_BYTES = 144 * 1024 * 1024
@@ -37,6 +49,10 @@ HEADER_VERSION = 1
 FLASH_TARGET = 'system_a'
 BOOT_SLOT = 'a'
 MIN_DOWNLOAD_BYTES = PAYLOAD_BYTES
+POLL_SECONDS = 2.0
+RECOVERY_HINT = ('hold Power + Volume Down for about ten seconds: the phone enters fastboot.  '
+                 'If that does nothing, hold Power alone for fifteen seconds to force a power cycle, '
+                 'then Power + Volume Down again')
 
 
 class Refused(Exception):
@@ -74,7 +90,41 @@ def getvar(run, fastboot: str, name: str) -> str:
     return text
 
 
-def first_boot(fastboot: str, payload: Path, boot: Path, run=None, dry_run=False) -> list[list[str]]:
+def devices(run, fastboot: str) -> list[str]:
+    code, out = run([fastboot, 'devices'])
+    if code != 0:
+        raise Refused(f'fastboot devices failed: {out.strip()}')
+    return [line.split()[0] for line in out.splitlines() if line.strip()]
+
+
+def settle(run, fastboot: str, budget: float, sleep=time.sleep) -> str:
+    """Wait for exactly one fastboot device, then return its serial."""
+    waited = 0.0
+    while True:
+        found = devices(run, fastboot)
+        if len(found) == 1:
+            return found[0]
+        if len(found) > 1:
+            raise Refused(f'expected one fastboot device, found {len(found)}: {found}')
+        if waited >= budget:
+            raise Refused(f'no fastboot device answered in {budget:.0f} s; {RECOVERY_HINT}')
+        sleep(POLL_SECONDS)
+        waited += POLL_SECONDS
+
+
+def watch_return(run, fastboot: str, budget: float, sleep=time.sleep):
+    """Return how long the phone took to come back to fastboot, or None."""
+    waited = 0.0
+    while waited < budget:
+        if devices(run, fastboot):
+            return waited
+        sleep(POLL_SECONDS)
+        waited += POLL_SECONDS
+    return None
+
+
+def first_boot(fastboot: str, payload: Path, boot: Path, run=None, dry_run=False,
+               settle_seconds=0.0, watch_seconds=0.0, sleep=time.sleep) -> list[list[str]]:
     run = run or _run
     if not payload.is_file():
         raise Refused(f'payload {payload} does not exist')
@@ -82,12 +132,7 @@ def first_boot(fastboot: str, payload: Path, boot: Path, run=None, dry_run=False
         raise Refused(f'payload {payload} is {payload.stat().st_size} bytes, the volume is {PAYLOAD_BYTES}')
     header(boot)
 
-    code, out = run([fastboot, 'devices'])
-    if code != 0:
-        raise Refused(f'fastboot devices failed: {out.strip()}')
-    devices = [line.split()[0] for line in out.splitlines() if line.strip()]
-    if len(devices) != 1:
-        raise Refused(f'expected one fastboot device, found {len(devices)}: {devices}')
+    settle(run, fastboot, settle_seconds, sleep)
 
     slot = getvar(run, fastboot, 'current-slot')
     if slot != BOOT_SLOT:
@@ -120,6 +165,14 @@ def first_boot(fastboot: str, payload: Path, boot: Path, run=None, dry_run=False
         code, out = run(command)
         if code != 0:
             raise Refused(f'{command[1]} failed: {out.strip()}')
+        if command[1] == 'boot' and watch_seconds:
+            back = watch_return(run, fastboot, watch_seconds, sleep)
+            if back is None:
+                print(f'the phone stayed off the bus for {watch_seconds:.0f} s: it did not come back to fastboot, '
+                      'which is what a boot that reaches a console looks like from here.  Read the screen.')
+            else:
+                print(f'the phone came back to fastboot after {back:.0f} s: the boot did not reach a console.  '
+                      'The screen shows how far it got.')
     return commands
 
 
@@ -136,13 +189,26 @@ def selftest() -> list[str]:
             problems.append(label)
 
     class Fake:
-        def __init__(self, slot='a', successful='yes', limit=str(PAYLOAD_BYTES), write_code=0):
+        def __init__(self, slot='a', successful='yes', limit=str(PAYLOAD_BYTES), write_code=0,
+                     appear_after=0, return_after=None):
             self.slot, self.successful, self.limit, self.write_code = slot, successful, limit, write_code
+            self.appear_after, self.return_after = appear_after, return_after
             self.calls: list[list[str]] = []
+            self.polls = 0
+            self.booted = False
 
         def __call__(self, argv):
             self.calls.append(argv)
             if argv[1] == 'devices':
+                if self.booted:
+                    self.polls += 1
+                    if self.return_after is None:
+                        return 0, ''
+                    return (0, '27f4f45d\tfastboot\n') if self.polls > self.return_after else (0, '')
+                if self.polls < self.appear_after:
+                    self.polls += 1
+                    return 0, ''
+                self.polls += 1
                 return 0, '27f4f45d\tfastboot\n'
             if argv[1] == 'getvar':
                 name = argv[2]
@@ -152,7 +218,11 @@ def selftest() -> list[str]:
                     return 0, f'{name}: {self.successful}\n'
                 if name == 'max-download-size':
                     return 0, f'max-download-size: {self.limit}\n'
-            if argv[1] in ('flash', 'boot'):
+            if argv[1] == 'flash':
+                return self.write_code, ''
+            if argv[1] == 'boot':
+                self.booted = True
+                self.polls = 0
                 return self.write_code, ''
             return 1, 'unknown'
 
@@ -175,6 +245,10 @@ def selftest() -> list[str]:
     header_bytes[:8] = b'ANDROID!'
     struct.pack_into('<10I', header_bytes, 8, 4096, 0x8000, 0, 0, 0, 0, 0x100, PAGESIZE, HEADER_VERSION, 0)
     real_read_bytes = Path.read_bytes
+    ticks = []
+
+    def fake_sleep(seconds):
+        ticks.append(seconds)
 
     Path.is_file = fake_isfile
     Path.stat = fake_stat
@@ -188,6 +262,20 @@ def selftest() -> list[str]:
         check('a dry run writes nothing', all(c[1] not in ('flash', 'boot') for c in fake.calls))
         tolerated = first_boot('fastboot', payload, boot, Fake(successful='no'), dry_run=True)
         check('an unsuccessful slot is only a warning', [c[1] for c in tolerated] == ['flash', 'boot'])
+
+        # A phone that appears on the third poll is a phone that was being
+        # power-cycled by hand, which is exactly the case this waits for.
+        ticks.clear()
+        late = Fake(appear_after=2)
+        commands = first_boot('fastboot', payload, boot, late, dry_run=True, settle_seconds=60, sleep=fake_sleep)
+        check('a phone that appears late is still accepted', [c[1] for c in commands] == ['flash', 'boot'])
+        check('waiting for the phone costs two sleeps', len(ticks) == 2)
+
+        try:
+            first_boot('fastboot', payload, boot, Fake(appear_after=10 ** 6), dry_run=True, settle_seconds=6, sleep=fake_sleep)
+            check('a phone that never appears is refused', False)
+        except Refused as refused:
+            check('a phone that never appears is refused with the key combination', 'Power + Volume Down' in str(refused))
 
         for label, kwargs, needle in (
                 ('a b-slot phone is refused', {'slot': 'b'}, 'current-slot is b'),
@@ -213,6 +301,30 @@ def selftest() -> list[str]:
                 check(label, False)
             except Refused:
                 check(label, True)
+
+        # The loop above left the header mutated by its last case; a watch
+        # that inherited a kernel-less header would be refused before it ran.
+        header_bytes[:] = bytearray(PAGESIZE)
+        header_bytes[:8] = b'ANDROID!'
+        struct.pack_into('<10I', header_bytes, 8, 4096, 0x8000, 0, 0, 0, 0, 0x100, PAGESIZE, HEADER_VERSION, 0)
+
+        # The watch is the only verdict a host reaches without a cable: a
+        # phone that is back in fastboot did not reach a console.  What is
+        # asserted is that the watch ASKED -- a tool that boots and never looks
+        # again reports nothing, and `booted` alone would still be true.
+        # The selftest asks about verdicts, not about prose: the two runs below
+        # print what they conclude, and a passing check pass should not.
+        ticks.clear()
+        back = Fake(return_after=1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            first_boot('fastboot', payload, boot, back, watch_seconds=30, sleep=fake_sleep)
+        check('a phone that returns to fastboot is reported as not reaching a console',
+              any(c[1] == 'boot' for c in back.calls) and back.polls >= 2)
+        ticks.clear()
+        quiet = Fake(return_after=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            first_boot('fastboot', payload, boot, quiet, watch_seconds=4, sleep=fake_sleep)
+        check('a phone that stays off the bus is reported as gone', quiet.polls >= 2 and len(ticks) >= 2)
     finally:
         Path.is_file = real_isfile
         Path.stat = real_stat
@@ -225,20 +337,30 @@ def main(argv=None):
     parser.add_argument('--fastboot', default='fastboot')
     parser.add_argument('--payload', help='the payload volume to write to system_a')
     parser.add_argument('--boot', help='the boot image to boot (not flash)')
+    parser.add_argument('--settle', type=float, default=0.0, metavar='SECONDS',
+                        help='wait this long for the phone to answer fastboot instead of refusing at once')
+    parser.add_argument('--watch', type=float, default=0.0, metavar='SECONDS',
+                        help='after booting, watch this long for the phone to come back to fastboot')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--selftest', action='store_true')
     args = parser.parse_args(argv)
     if not args.selftest and (not args.payload or not args.boot):
         parser.error('--payload and --boot are required unless --selftest is given')
     if args.selftest:
-        problems = selftest()
+        # The tool narrates what it plans and concludes; a selftest reports
+        # verdicts, so its runs are silenced and only the summary is printed.
+        with contextlib.redirect_stdout(io.StringIO()):
+            problems = selftest()
         for problem in problems:
             print('FAIL: ' + problem)
-        print('ok: the first-boot tool refuses a b-slot phone, a transfer limit below the payload and a boot image that is v0, ramdisk-carrying or kernel-less, and plans only the system_a write and the boot'
+        print('ok: the first-boot tool refuses a b-slot phone, a transfer limit below the payload and a boot image that is v0, '
+              'ramdisk-carrying or kernel-less, waits for a phone that is being power-cycled by hand, reports where the phone '
+              'went after the boot, and plans only the system_a write and the boot'
               if not problems else f'{len(problems)} problem(s)')
         return 1 if problems else 0
     try:
-        first_boot(args.fastboot, Path(args.payload), Path(args.boot), dry_run=args.dry_run)
+        first_boot(args.fastboot, Path(args.payload), Path(args.boot), dry_run=args.dry_run,
+                   settle_seconds=args.settle, watch_seconds=args.watch)
     except Refused as refused:
         print(f'refused: {refused}', file=sys.stderr)
         return 1

@@ -4872,6 +4872,37 @@ removed, the timebase disagreeing with the timer, `cpu@7` removed, `cpu@3`
 pointing at another core, a CPU without `reg`, the PSCI method removed, and a
 board `/cpus` override.
 
+## The first boot waits for a phone that is not there yet
+
+The first version of `scripts/flash-first-boot.py` refused the moment
+`fastboot devices` came back empty. That is the wrong default for this port,
+because the runbook it implements expects the operator to power-cycle the
+phone by hand -- the state the phone was in on 2026-12-01, when
+`fastboot reboot recovery` answered `Rebooting into recovery OKAY` and the
+phone then stopped enumerating entirely until it was power-cycled.
+
+So the tool has two waits and both exist because of measured behaviour:
+
+- `--settle SECONDS` polls for a device instead of refusing at once, and when
+  nothing appears it refuses with the key combination to use (Power + Volume
+  Down for about ten seconds; if that does nothing, Power alone for fifteen
+  seconds, then Power + Volume Down again). A tool that refuses the moment it
+  looks finds nothing every time, so it can never be the thing that runs.
+- `--watch SECONDS` watches where the phone goes after `fastboot boot`. This is
+  the only verdict a host reaches without a cable: a phone that comes back to
+  fastboot did not reach a console, and a phone that stays off the bus for the
+  whole window is the shape of a boot that did. The command returning says
+  nothing at all -- `fastboot reboot recovery` returned `OKAY` on a phone that
+  was about to disappear.
+
+The selftest asks about verdicts, not prose: a tool that boots and never looks
+again still reports `booted`, so the assertions count polls rather than trust a
+flag, and the selftest's own runs are silenced so a passing check pass prints
+one line. Two of the six negative controls for this tool were wrong before
+they were right -- mutating a function's *name* produces a traceback rather
+than a checker message, and an assertion on `booted` is satisfied by the
+non-watching tool it was meant to catch.
+
 ## The first boot is a program, not a paragraph
 
 `docs/FLASHING.md` says what the first boot is: write the payload volume to
