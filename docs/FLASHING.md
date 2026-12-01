@@ -204,6 +204,13 @@ explain failures that look like firmware bugs:
 --set-active=b` clears that mark along with the retry counter, so the next
 probe starts with the switch, not with the flash.
 
+The 4 KiB `misc` partition was dumped from TWRP after the loop and is all
+zeros, so this is not a stale boot-control block telling the bootloader to
+re-enter recovery: the loop is the slot chain itself. That is consistent with
+the slot table -- a bootloader that never saw a `slot-successful` mark has no
+reason to honour an ordinary reboot, while the key chord reaches recovery
+through the forced-entry path that does not consult it.
+
 The saved stock images stay on `/sdcard` as the last line of defence, and they
 can be written from TWRP's own shell with no fastboot at all:
 
