@@ -5661,9 +5661,9 @@ zero, 60 Qualcomm minidump segments, and not one XNU string in any of them. A cr
 report that cannot report is worse than none, because it looks like a hang.
 
 The board now states the range explicitly: `[payload.adt] panic_log =
-"0xac300000:0x400000"`, the `ramoops` carve-out the live FDT already declares and
+"0xac300000:0x100000"`, the `ramoops` carve-out the live FDT already declares and
 nothing else on this board uses. The generator refuses anything that is not a whole
-number of 4 KiB pages between 4 KiB and 4 MiB, refuses a range past the DRAM fold, and
+number of 4 KiB pages between 4 KiB and 1 MiB, refuses a range past the DRAM fold, and
 emits both halves -- `embedded-panic-log-size` as a 32-bit length in `/chosen`, and
 `pram` with a two-cell 64-bit `reg`, which is exactly the `2 * sizeof(uintptr_t)` that
 `check_for_panic_log()` insists on.
@@ -5672,7 +5672,7 @@ emits both halves -- `embedded-panic-log-size` as a 32-bit length in `/chosen`, 
 DTS node with its `no-map`, and the generator's two writes, plus
 `CONFIG_XNU_DT_PANIC_REGION=y` in the defconfig. Its measured line:
 
-    ok: the panic log is 0x400000 bytes at 0xac300000 (4096 KiB), the ramoops
+    ok: the panic log is 0x100000 bytes at 0xac300000 (1024 KiB), the ramoops
     carve-out the live FDT declares, wired through embedded-panic-log-size and a
     two-cell pram node into a kernel built with CONFIG_XNU_DT_PANIC_REGION
 

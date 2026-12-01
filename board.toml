@@ -409,9 +409,11 @@ unique_chip_id = "required"
 # embedded-panic-log-size and the range from a root node "pram", but only when
 # XNU_DT_PANIC_REGION is on (patches/xnu/native-dt-panic-region.patch) -- that is what
 # replaces the Apple PLATFORM_PANIC_LOG_PADDR this board has no address for.  The
-# range is the ramoops carve-out the live FDT declares, which nothing else here uses.
+# range is the head of the ramoops carve-out the live FDT declares (4 MiB at
+# 0xac300000); the kernel needs far less, and the generator refuses more than a
+# megabyte, which is the size the checker holds this key to.
 # Set it to "" to leave both the property and the pram node out.
-panic_log = "0xac300000:0x400000"
+panic_log = "0xac300000:0x100000"
 
 # Early SWEET pe_fiq uses /arm-io/gic; late ArmCpu uses /arm-io/intc.
 # This register-only view is excluded from platform nubs by SWEET createNubs.

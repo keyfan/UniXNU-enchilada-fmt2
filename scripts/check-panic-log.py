@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Check that the panic log the kernel is built to use has somewhere to live.
 
@@ -30,7 +30,7 @@ DRAM_BASE = 0x80000000
 DRAM_SIZE = 0x17D4A0000
 PAGE = 0x1000
 MIN_SIZE = 0x1000
-MAX_SIZE = 0x400000
+MAX_SIZE = 0x100000
 
 RAMOOPS = re.compile(r"ramoops@([0-9a-fA-F]+)\s*\{(?P<body>[^}]*)\}", re.S)
 REG = re.compile(r"reg\s*=\s*<\s*([^>]*?)\s*>", re.S)
@@ -65,7 +65,7 @@ def board_range(problems):
     if size % PAGE:
         problems.append(f"board.toml [payload.adt]: panic_log size {size:#x} is not a whole number of pages")
     if not MIN_SIZE <= size <= MAX_SIZE:
-        problems.append(f"board.toml [payload.adt]: panic_log size {size:#x} is outside 4 KiB..4 MiB")
+        problems.append(f"board.toml [payload.adt]: panic_log size {size:#x} is outside 4 KiB..1 MiB")
     if base + size > DRAM_BASE + DRAM_SIZE:
         problems.append(f"board.toml [payload.adt]: panic_log ends at {base + size:#x}, past the DRAM fold")
     return base, size
@@ -91,8 +91,10 @@ def dts_range(problems, wanted):
         problems.append("dts: the ramoops node is not no-map, so the payload allocator may hand the "
                         "panic log to XNU as general memory")
     if wanted and (base, size) != wanted:
-        problems.append(f"dts: ramoops is {base:#x}+{size:#x}, board.toml panic_log is "
-                        f"{wanted[0]:#x}+{wanted[1]:#x}")
+        inside = wanted[0] == base and size >= wanted[1]
+        if not inside:
+            problems.append(f"dts: ramoops is {base:#x}+{size:#x}, board.toml panic_log is "
+                            f"{wanted[0]:#x}+{wanted[1]:#x}")
     if not wanted:
         problems.append(f"dts: ramoops is declared at {base:#x}+{size:#x} but board.toml panic_log is "
                         "empty or missing, so the carve-out is reserved for nothing")
