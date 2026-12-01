@@ -386,12 +386,25 @@ jobs:
       # The volume is 144 MiB of FAT32 written with mformat/mcopy, which the
       # toolchain installs; the kernel is the artifact of the kernel job, and
       # the ADT is generated from board.toml against the compiled device tree.
+      #
+      # board.toml [payload.adt] unique_chip_id = "required" keeps the platform
+      # seed out of every repository.  The secret supplies it when it exists;
+      # without one a random 32-bit seed is used, which is what the format-1
+      # pipeline did -- the seed only has to be a seed, not this phone's.
       - name: Build the payload volume
         working-directory: device
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
         run: |
           set -euo pipefail
           kernel="$(find "$GITHUB_WORKSPACE/kernel" -name kernel.macho | head -1)"
           [ -n "$kernel" ] || { echo "::error::the kernel job produced no kernel.macho"; exit 1; }
+          seed="${UNIXNU_UNIQUE_CHIP_ID:-}"
+          if [ -z "$seed" ]; then
+            seed="$(python -c 'import secrets; print(secrets.token_hex(4))')"
+            echo "::warning::UNIXNU_UNIQUE_CHIP_ID is not set; the payload gets the random platform seed $seed"
+          fi
+          export UNIXNU_UNIQUE_CHIP_ID="$seed"
           python ../UniXNU-fmt2/unixnu build payload --kernel "$kernel" -D "$PWD"
 
       - name: Build the firmware volume
@@ -409,6 +422,20 @@ jobs:
           fd="$(find ../uefi/Build/enchiladaPkg -name SILICIUM_UEFI.fd | head -1)"
           [ -n "$fd" ] || { echo "::error::the firmware job produced no SILICIUM_UEFI.fd"; exit 1; }
           python ../UniXNU-fmt2/unixnu bootimg --fd "$fd" --ramdisk none -D "$PWD"
+
+      # Read the image back with the same checker that holds this job to the
+      # board.  The header is what the bootloader acts on before any of this
+      # code runs, and a reader that was never pointed at a real file is how a
+      # wrong field survives to the phone.  The stage exists so the image job
+      # still calls run-checks.py, never a checker by name.
+      - name: Read back the boot image header
+        working-directory: device
+        run: |
+          set -euo pipefail
+          image="$(find ../UniXNU-fmt2/out -name boot.img | head -1)"
+          [ -n "$image" ] || { echo "::error::the boot image step produced no boot.img"; exit 1; }
+          export UNIXNU_BOOT_IMAGE="$image"
+          python scripts/run-checks.py --stage image
 
       - name: Report the images
         run: |

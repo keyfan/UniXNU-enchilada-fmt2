@@ -4878,11 +4878,52 @@ commands, the pinned Mu-Silicium revision (which must equal
 `board.toml [firmware] revision`), the uploaded paths and the header fields --
 and with `--image` it reads a produced boot image and checks the magic, the
 header version, the kernel and tags addresses, that the ramdisk is empty and
-that the kernel fits. Eight mutations under `work/tmp/image_job_negatives.py`
+that the kernel fits. Eleven mutations under `work/tmp/image_job_negatives.py`
 are all caught: the job deleted, `--ramdisk none` dropped, the pinned revision
 changed, the page size halved in `board.toml`, `in_boot_image` turned back on,
 the boot image dropped from the upload, `if-no-files-found` relaxed to a
-warning, and the header version raised to 2.
+warning, the header version raised to 2, the read-back step removed, the
+original header unpack restored, and the platform seed dropped from the payload
+step.
+
+The first dispatched run of that job died at the payload step with
+`the platform seed is not stored in any repository: pass --unique-chip-id HEX
+(or UNIXNU_UNIQUE_CHIP_ID)`: `board.toml [payload.adt] unique_chip_id` is
+`"required"`, so the seed has to arrive from outside the tree. The job now
+takes `secrets.UNIXNU_UNIQUE_CHIP_ID` when the repository has one and
+otherwise generates a random 32-bit seed and warns, which is what the format-1
+pipeline did -- a seed only has to be a seed, not this phone's identity.
+
+### The boot image reader had never read a boot image
+
+`check_image()` unpacked `struct.unpack_from('<10I', data, 8)` into **eight**
+names. The header after the magic is kernel size, kernel address, ramdisk
+size, ramdisk address, second size, second address, tags address, page size,
+header version, os version -- so the eight-name form read the *page size* out
+of `tags_addr` and the *header version* out of `page_size`. Nothing noticed
+because `--image` had never been given a file: the checker's eight mutations
+all damaged the workflow text, not the reader.
+
+The first real file it was pointed at was `work/out/boot-noramdisk.img`, the
+1,732,608-byte boot image built by this same `mkbootimg.py` path in format 1
+(and the one that reached the firmware menu). It reported "page size 256 is
+not 4096", which is `tags_addr`; the correct read of that file is kernel
+1,725,666 bytes at 0x8000, no ramdisk, tags 0x100, page 4096, header version
+0. After the fix the same file fails on exactly one field -- it is a format-1
+v0 image, and this board's stock `boot_a` is v1 -- and a copy with the header
+version set to 1 passes completely. Nine mutations of a real image are all
+caught under `work/tmp/image_file_negatives.py`: page size, header version,
+kernel address, tags address, a ramdisk size, a ramdisk address, a kernel
+longer than the file, no kernel, and no magic.
+
+Two things came out of that. `selftest()` now builds a header with the board's
+own numbers and reads it back on every run, so the arithmetic that was wrong
+is exercised even when no image is passed; and the `image` job reads the image
+it just built back through `run-checks.py --stage image` (the path goes in
+`UNIXNU_BOOT_IMAGE`), before uploading it, so the reader is pointed at a real
+file in every run. That stage exists because the workflow never names a
+checker directly: `--verify-workflow` refuses a workflow that spells one out,
+so the read-back had to be a table entry like every other check.
 
 `unixnu bootimg` also gained a fallback for the device tree: the payload step
 is what compiles `device-tree/hardware.dtb` under the build's work directory,

@@ -89,7 +89,7 @@ CHECKS = [
     ("build-toolchain", "check-build-toolchain.py", [], ("pre",), False),
     ("prelink-kernel", "check-prelink-kernel.py", [], ("pre",), False),
     ("kernel-image", "check-kernel-image.py", [], ("pre",), False),
-    ("image-job", "check-image-job.py", [], ("pre",), False),
+    ("image-job", "check-image-job.py", [], ("pre", "image"), False),
     ("flash-plan", "check-flash-plan.py", [], ("pre",), False),
     ("kext-matching", "check-kext-matching.py", [], ("pre",), False),
     ("gpu-boot", "check-gpu-boot.py", [], ("pre",), False),
@@ -115,7 +115,7 @@ FRAMEWORK_CHECKS = [
     ("unixnu-status", ["unixnu", "status"], ()),
 ]
 
-STAGES = ("pre", "post", "local")
+STAGES = ("pre", "post", "local", "image")
 SCRIPT_PATTERN = re.compile(r"scripts/([\w.-]+\.py)")
 
 

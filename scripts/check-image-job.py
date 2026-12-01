@@ -22,6 +22,7 @@ that matter, so a job that uploaded the wrong file cannot pass silently.
 """
 
 import argparse
+import os
 import re
 import struct
 import sys
@@ -73,6 +74,8 @@ def check_job(text, board, problems):
         ('treats a missing image as an error', 'if-no-files-found: error'),
         ('uploads the payload volume', 'UniXNU-fmt2/out/**/payload/payload.img'),
         ('uploads the boot image', 'UniXNU-fmt2/out/**/boot/boot.img'),
+        ('reads the boot image back with this checker', 'run-checks.py --stage image'),
+        ('passes the payload the platform seed it needs', 'UNIXNU_UNIQUE_CHIP_ID'),
     ]
     for what, needle in required:
         if needle not in job:
@@ -112,7 +115,8 @@ def check_image(path, problems):
         problems.append(f'{path}: no ANDROID! magic')
         return
     fields = struct.unpack_from('<10I', data, 8)
-    kernel_size, kernel_addr, ramdisk_size, ramdisk_addr, _second, tags_addr, page_size, header_version = fields[:8]
+    (kernel_size, kernel_addr, ramdisk_size, ramdisk_addr, _second_size,
+     _second_addr, tags_addr, page_size, header_version, _os_version) = fields
     if page_size != BOOTIMG['pagesize']:
         problems.append(f'{path}: page size {page_size} is not {BOOTIMG["pagesize"]}')
     if header_version != IMAGE['header_version']:
@@ -124,20 +128,85 @@ def check_image(path, problems):
         problems.append(f'{path}: tags at {tags_addr:#x}, not {base + BOOTIMG["tags_offset"]:#x}')
     if ramdisk_size != 0:
         problems.append(f'{path}: carries a {ramdisk_size}-byte ramdisk, but the firmware maps only 17.7 MiB of initrd')
+    if ramdisk_addr != 0:
+        problems.append(f'{path}: ramdisk address {ramdisk_addr:#x} is set on an image that carries no ramdisk')
     if kernel_size == 0:
         problems.append(f'{path}: carries no kernel')
     if kernel_size and len(data) < 4096 + kernel_size:
         problems.append(f'{path}: {len(data)} bytes cannot hold the {kernel_size}-byte kernel')
 
 
+def selftest(problems):
+    """Read back an image this checker builds itself from the board's numbers.
+
+    The first version of check_image() unpacked ten header words into eight
+    names, so it read the page size out of tags_addr and the header version out
+    of page_size; nothing noticed until it was pointed at a real 1,732,608-byte
+    format-1 image (which reported "page size 256").  Building the header here
+    means every run of this checker exercises that arithmetic.
+    """
+    import tempfile
+
+    words = [0] * 10
+    words[0] = 4096 + 64          # kernel_size
+    words[1] = BOOTIMG['kernel_offset']
+    words[2] = 0                  # ramdisk_size
+    words[3] = 0                  # ramdisk_addr
+    words[4] = 0                  # second_size
+    words[5] = 0                  # second_addr
+    words[6] = BOOTIMG['tags_offset']
+    words[7] = BOOTIMG['pagesize']
+    words[8] = IMAGE['header_version']
+    words[9] = 0                  # os_version
+    header = b'ANDROID!' + struct.pack('<10I', *words)
+    image = bytearray(header + b'\0' * (4096 - len(header)) + b'\0' * (4096 + 64))
+    with tempfile.TemporaryDirectory(prefix='unixnu-image-selftest-') as scratch:
+        good = Path(scratch) / 'good.img'
+        good.write_bytes(bytes(image))
+        found = []
+        check_image(good, found)
+        problems.extend(f'selftest: {item}' for item in found)
+        broken = bytearray(image)
+        struct.pack_into('<I', broken, 8 + 8 * 4, IMAGE['header_version'] + 1)
+        bad = Path(scratch) / 'bad.img'
+        bad.write_bytes(bytes(broken))
+        found = []
+        check_image(bad, found)
+        if not any('header version' in item for item in found):
+            problems.append('selftest: a wrong header version was not reported')
+
+
+def default_image(problems):
+    """The boot image a build produced, if this checkout has one.
+
+    The image job runs `run-checks.py --stage image` after `unixnu bootimg`, and
+    that stage must point this checker at the file that was just built without
+    the workflow naming this script (the workflow only ever calls run-checks.py).
+    The job passes the path in UNIXNU_BOOT_IMAGE; a developer checkout that has
+    never built an image simply has none, and the check then covers the workflow
+    text and the header arithmetic alone.
+    """
+    explicit = os.environ.get('UNIXNU_BOOT_IMAGE')
+    if explicit:
+        path = Path(explicit)
+        if not path.is_file():
+            problems.append(f'UNIXNU_BOOT_IMAGE points at {path}, which does not exist')
+            return None
+        return path
+    out = Path(os.environ.get('UNIXNU_OUT') or (ROOT / 'out'))
+    found = sorted(out.glob('**/boot/boot.img'))
+    return found[0] if len(found) == 1 else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--workflow', type=Path, default=WORKFLOW)
     parser.add_argument('--board', type=Path, default=BOARD)
-    parser.add_argument('--image', type=Path, help='a produced boot.img to read as well')
+    parser.add_argument('--image', type=Path, help='a produced boot.img to read as well (default: the one in out/)')
     args = parser.parse_args()
 
     problems = []
+    selftest(problems)
     text = read(args.workflow, 'workflow', problems)
     try:
         board = tomllib.loads(read(args.board, 'board.toml', problems))
@@ -146,8 +215,9 @@ def main():
         board = {}
     if text:
         check_job(text, board, problems)
-    if args.image:
-        check_image(args.image, problems)
+    image = args.image or default_image(problems)
+    if image:
+        check_image(image, problems)
     for problem in problems:
         print(f'FAIL: {problem}')
     if problems:
@@ -155,8 +225,8 @@ def main():
     print('ok: the image job builds the payload from the kernel artifact, builds the firmware from the '
           f'Mu-Silicium checkout board.toml pins ({MU_SILICIUM[:12]}), and makes a boot image with no ramdisk '
           'whose header is the one the stock boot_a has: 4096-byte pages, kernel at 0x8000, tags at 0x100, header version 1')
-    if args.image:
-        print(f'ok: {args.image} is an ANDROID! image with header version 1, 4096-byte pages, no ramdisk and a kernel')
+    if image:
+        print(f'ok: {image} is an ANDROID! image with header version 1, 4096-byte pages, no ramdisk and a kernel')
     return 0
 
 
