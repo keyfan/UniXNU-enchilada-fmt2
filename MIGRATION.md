@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: sixty-three checks in the table, `all-checks True` over
-the sixty-five rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: sixty-four checks in the table, `all-checks True` over
+the sixty-six rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -5320,3 +5320,33 @@ remaining, still "port") are recomputed from the table and the array. Eight muta
 The point is not the arithmetic. It is that the seventeen rows still to port are the objective's
 "archive plan", and a plan whose own status column cannot be trusted is how a migration stalls
 without anyone noticing: the work looks done in the paragraph that describes it.
+
+## The command line is an interface with no compiler
+
+A boot argument is a name two files must agree on and nothing checks: a
+difference of one letter does not fail the build, it makes the read return
+zero and the code take its default. That is how the GPU path was skipped in
+silence -- `NativeAdrenoService.cpp` gates on `gpu-bringup`, `board.toml`'s
+`[payload] kernel_args` did not pass it, and the driver returned after
+powering the clock tree at `gpu-bringup`'s absence (round 94). Naming the two
+required arguments fixed that instance, not the class.
+
+`scripts/check-boot-args.py` reads both ends: every `PE_parse_boot_argn("...")`
+literal in the production sources under `drivers/Adreno650` and `package/`
+(host tests excluded), and every name in `[payload] kernel_args`. The rule is
+not equality, because a switch may legitimately have a compiled-in default and
+no business on the command line. It is: every name the sources read is either
+declared or listed in `OPTIONAL` with the reason it is not; no optional name is
+passed; every declared name is read by a driver or belongs to the framework's
+own command line; no name appears twice; and `REQUIRED` -- `gpu-bringup` and
+`gpu-asid` -- is present. Measured on this tree: sixteen names read, two
+required and passed, fourteen optional and deliberately not passed, twenty-six
+arguments on the command line.
+
+The framework half of that list is not decoration: `-noprogress` is a flag
+without a value and `nointr_consio` is read by the kernel's own PE, so a check
+that only understood `name=value` would call both of them unread. The
+`alioth-*` names are the other side of the same coin -- the Adreno driver is a
+fork of the alioth tree and kept its tuning switches; passing them would be a
+decision, not a default, so `OPTIONAL` records each one and the check refuses
+to let one appear on the command line by accident.
