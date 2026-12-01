@@ -5748,7 +5748,32 @@ Its measured line:
     ok: native-panic-reset.patch resets through PSCI SYSTEM_RESET on the three restart
     types at skip_to_haltRestart, is patch 21 of 57 in the arm64 series, behind
     native-dt-panic-region, and reaches both pe_init.o and IOPlatformExpert.cpo through
-    XNU_PANIC_RESET=y, armed by panic-reset=1
+    XNU_PANIC_RESET=y, armed by panic-reset=1 with a debug= value that leaves DB_NMI
+    clear so osfmk/kern/debug.c:1556 reaches the reboot
+
+### The reset is only reachable with the right debug bit
+
+A halt path that exists and is never called is the same as one that does not, and the
+command line this board has carried since bring-up (`debug=0xc`) sat on exactly that
+seam. `osfmk/kern/debug.c:348` binds the `debug` boot argument to `debug_boot_arg`
+through `TUNABLE`, and `:415-428` sets `panicDebugging = TRUE` whenever `DB_NMI` (`0x4`,
+`debug.h:522`) is present. Nine hundred lines later, `:1556` reads
+`if (!panicDebugging) { kdp_machine_reboot_type(...); }` -- so with `0x4` set the panic
+funnel skips the reboot call outright and lands in `panic_spin_forever()`, and
+`native-panic-reset.patch` would have been compiled in, linked, and unreachable.
+
+`0xc` is `0x8 | 0x4`: `DB_KPRT` is the bit that buys console output, and `DB_NMI` only
+adds a debugger connection this board cannot offer. The command line now says `debug=0x8`,
+and `scripts/check-panic-reset.py` grew a `debug_argument()` rule that refuses any
+`debug=` value with `0x4` set and any second `debug=` entry, with the message naming
+`osfmk/kern/debug.c:1556` so the next reader does not have to rediscover the chain. The
+two new mutations ("the command line sets DB_NMI again", "the command line passes debug
+twice") take the negative suite to fourteen cases, all caught.
+
+The same bit is why the probe's earlier runs never produced a reboot: the sequence that
+caves in at stage 5 did so inside `arm_vm_init`, before any panic funnel exists, so
+neither this patch nor the `debug=` value could have fired. Both halves matter -- a fault
+after `PE_create_console()` now resets the phone, and a fault before it still does not.
 
 The patch itself is dry-run against the pinned XNU revision with `git apply --check`
 after its predecessor, which is how the `a/`/`b/` prefixes and the LF endings were

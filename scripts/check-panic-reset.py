@@ -203,6 +203,37 @@ def kernel_args(problems):
     return armed
 
 
+def debug_argument(problems):
+    """Refuse a debug= value whose DB_NMI bit skips the halt path.
+
+    osfmk/kern/debug.c:415-428 sets panicDebugging when debug_boot_arg has
+    DB_NMI (0x4), and :1556 then skips kdp_machine_reboot_type() entirely:
+    the reset this checker pins would be compiled in and never called, and
+    every panic would end in panic_spin_forever().  DB_KPRT (0x8) is the bit
+    that actually buys console output.
+    """
+    if not BOARD.exists():
+        return
+    with BOARD.open("rb") as handle:
+        board = tomllib.load(handle)
+    args = [str(arg) for arg in board.get("payload", {}).get("kernel_args") or []]
+    values = [arg for arg in args if arg.startswith("debug")]
+    if not values:
+        return
+    if len(values) > 1:
+        problems.append("board.toml [payload] kernel_args: debug= is passed twice")
+    _, _, value = values[-1].partition("=")
+    try:
+        bits = int(value, 0)
+    except ValueError:
+        problems.append(f"board.toml [payload] kernel_args: {values[-1]!r} is not debug=<number>")
+        return
+    if bits & 0x4:
+        problems.append(f"board.toml [payload] kernel_args: {values[-1]!r} sets DB_NMI (0x4), which "
+                        "turns panicDebugging on and makes osfmk/kern/debug.c:1556 skip the reboot "
+                        "path, so the reset this checker pins is never reached; use 0x8")
+
+
 def main():
     problems = []
     patch_text(problems)
@@ -210,6 +241,7 @@ def main():
     build_script(problems)
     defconfig(problems)
     armed = kernel_args(problems)
+    debug_argument(problems)
     if problems:
         for problem in problems:
             print(f"error: {problem}", file=sys.stderr)
@@ -221,7 +253,8 @@ def main():
     )
     print("ok: native-panic-reset.patch resets through PSCI SYSTEM_RESET on the three restart types at "
           f"skip_to_haltRestart, {where}, and reaches both pe_init.o and IOPlatformExpert.cpo through "
-          f"XNU_PANIC_RESET=y, armed by panic-reset={armed}")
+          f"XNU_PANIC_RESET=y, armed by panic-reset={armed} with a debug= value that leaves DB_NMI clear "
+          "so osfmk/kern/debug.c:1556 reaches the reboot")
     return 0
 
 

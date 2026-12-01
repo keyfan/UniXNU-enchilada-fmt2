@@ -286,8 +286,11 @@ dram_size = "0x17d4a0000"
 # The kernel command line the payload volume hands to DarwinBoot (payload.py:117
 # reads this list, joins it with spaces and refuses anything not matching
 # [A-Za-z0-9_.-]+(=[A-Za-z0-9_.,/\-:=]+)?, max 1000 bytes).  These are the values
-# this handset was actually brought up with: debug=0xc turns on the serial and
-# console debug paths, rd=ufsroot0 names the store, sweetlog=1 keeps the 4 MiB
+# this handset was actually brought up with: debug=0x8 turns on the kernel
+# printf path (DB_KPRT) without DB_NMI -- 0x4 sets panicDebugging, and
+# osfmk/kern/debug.c:1556 skips kdp_machine_reboot_type() when that is true,
+# which would make the panic reset below unreachable and leave every panic in
+# panic_spin_forever().  rd=ufsroot0 names the store, sweetlog=1 keeps the 4 MiB
 # ring in userdata that the shim reads back, sweetfb_offy=156 is the framebuffer
 # offset that puts the home indicator inside the panel, and rpmhrsc/rpmhtcs give
 # the RPMh message/RCS windows.  Rebuilt payload without them boots with an empty
@@ -305,7 +308,7 @@ dram_size = "0x17d4a0000"
 # frozen; the driver treats a missing argument as armed, so this line only
 # documents the choice.
 kernel_args = [
-  "debug=0xc",
+  "debug=0x8",
   "serial=3",
   "cpus=8",
   "sweetsmp=1",
