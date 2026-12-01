@@ -13,10 +13,10 @@ and must be adapted to the format 2 tree layout; "drop" means the step is gone.
 | 4 | `build-arm-driver.py ArmCpu` | `component:ArmCpu` | in board.toml |
 | 5 | `build-arm-driver.py NativeAES` | `component:SoftwareAES` | needs `SoftwareAES` in `[components] include` |
 | 6 | `build-native-aes-bindings.py` | fold into the SoftwareAES component or port | port |
-| 7 | `build-mockfs-fixture.py` | keep (arch archive) | in board.toml |
+| 7 | `build-mockfs-fixture.py` | drop: the switch is off | not built (`CONFIG_XNU_SOURCE_MOCKFS=n`) |
 | 8 | `build-libpthread-kernel.py` | keep (OS archive) | port (verify path under format 2) |
 | 9 | `build-enchilada-storage.py` | port: UFS LUN/PHY constants | port |
-| 10 | `build-arm-driver.py NativeRamBlock` | `component:RamBlock` | in board.toml |
+| 10 | `build-arm-driver.py NativeRamBlock` | drop: the switch is off | not built (`CONFIG_XNU_NATIVE_RAM_BLOCK=n`) |
 | 11 | `build-native-virtio-bindings.py --component NativeRamBlock` | fold into `component:RamBlock` or port | port |
 | 12 | `build-enchilada-verified-root.py` | `component:VerifiedRoot` or port | port |
 | 13 | `build-arm-driver.py NativeUfs` | `component:ShengUfs` | needs `ShengUfs` in `[components] include` and a `feeds.toml` source |
@@ -90,8 +90,8 @@ if the corners, the MDP rate table, the request shape, the layout or the join
 drift.
 
 The count that matters for the resolver is the `[kernel] archives` array in
-`board.toml`; today it has 8 entries (4 components, 4 scripts). The
-remaining 17 are tracked here rather than silently added, because an archive
+`board.toml`; today it has 6 entries (3 components, 3 scripts). The
+remaining 19 are tracked here rather than silently added, because an archive
 entry that names a missing script fails the tree assembly rather than the
 resolution step. Row 25 covers two of the eight: the `Adreno650` component and
 the board GMU archive `build-enchilada-gmu.py`, which its plan cell names.

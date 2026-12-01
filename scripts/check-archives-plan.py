@@ -36,8 +36,7 @@ TWO_IN_ONE = {25: 'build-enchilada-gmu.py'}
 # The three "keep (arch archive)" rows do not name their script, because the format 1 entry
 # is the script itself and the plan cell is only the disposition. Their order is the format 1
 # list's, and the archive list keeps it.
-ARCH_ROWS = {1: 'build-corecrypto-14.py', 2: 'build-corecrypto-14.py --namespace',
-             7: 'build-mockfs-fixture.py'}
+ARCH_ROWS = {1: 'build-corecrypto-14.py', 2: 'build-corecrypto-14.py --namespace'}
 
 
 def rows(text):

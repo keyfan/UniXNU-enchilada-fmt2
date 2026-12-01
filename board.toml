@@ -73,13 +73,15 @@ config_fragments = ["arch:configs/common.config", "soc:configs/sdm845.config"]
 # This is the complete selected list, not an append. SWEET supplies pthread
 # inside XNU; do not build/force-load a second archive provider. NativeAES also
 # remains excluded until its real Apple dependency closure is qualified.
+# Two entries the format 1 list carried are gone on purpose: build-mockfs-fixture.py
+# and component:RamBlock.  CONFIG_XNU_SOURCE_MOCKFS and CONFIG_XNU_NATIVE_RAM_BLOCK
+# are both 'n' on this board, so the baseline script never links them -- an archive
+# nothing links is a file the build compiles and then discards.
 archives = [
   "build-corecrypto-14.py",
   "build-corecrypto-14.py --namespace",
   "component:ArmDTPlatform",
   "component:ArmCpu",
-  "build-mockfs-fixture.py",
-  "component:RamBlock",
   "component:Adreno650",
   "build-enchilada-gmu.py"
 ]

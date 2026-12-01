@@ -36,6 +36,12 @@ board can legitimately ask for, which recipe produces it and where that recipe r
   * `ci`        - a step that only the workflow runs (the verified-root signing chain needs the
                   IPSW, an RSA-3072 key pair and a host build of the kit).
 
+The guard also runs the other way. `build_archives()` runs every `[kernel] archives` entry, so
+an entry that no switch links compiles an archive the link then discards -- work with no effect,
+and a plan that claims more of the kernel than it builds. `ENTRY_SWITCH` says which switch has to
+be on for each entry's output to reach the link (or `None` when the entry is force-loaded
+unconditionally); an entry whose switch is off is a failure.
+
 Run: python scripts/check-archives-linked.py
 """
 import re
@@ -51,6 +57,7 @@ WORKFLOW = ROOT / '.github/workflows/format2.yml'
 # Link input -> (kind, recipe). `recipe` is the [kernel] archives entry for `archive`, the component
 # id for `component`, and the exact command a workflow step runs for `ci`.
 PRODUCERS = {
+    'build/corecrypto-2023/libcorecrypto_kernel_noasm.a': ('archive', 'build-corecrypto-14.py'),
     'build/corecrypto-2023/libcorecrypto_kernel_noasm-namespaced.a': ('archive', 'build-corecrypto-14.py --namespace'),
     'build/libpthread-kernel/libpthread_kernel.a': ('archive', 'build-libpthread-kernel.py'),
     'build/libpthread-kernel/source_pthread_bootstrap.o': ('archive', 'build-libpthread-kernel.py'),
@@ -91,6 +98,29 @@ SWITCH_ARCHIVES = {
 # selects through CONFIG_XNU_NATIVE_VIRTIO_BLOCK_ARCHIVE. Only the plain one is producible here.
 VIRTIO_VERIFIED = 'build/native-virtio-block-verified-bundle/libVirtioMmioBlock.a'
 
+# Archive entry -> the switch that has to be on for its output to reach the kernel link. A `None`
+# entry is consumed unconditionally (an arch archive the baseline always force-loads, or a board
+# archive named by CONFIG_XNU_EXTRA_LD_ARCHIVES). An entry missing here is reported as unchecked
+# rather than assumed good: PRODUCERS has to say what the recipe writes before this guard can ask
+# whether anything links it.
+ENTRY_SWITCH = {
+    'component:ArmDTPlatform': 'CONFIG_XNU_ARM_DT_PLATFORM',
+    'component:ArmCpu': 'CONFIG_XNU_ARMCPU',
+    'component:RamBlock': 'CONFIG_XNU_NATIVE_RAM_BLOCK',
+    'component:ShengUfs': 'CONFIG_XNU_NATIVE_UFS',
+    'component:SoftwareAES': 'CONFIG_XNU_NATIVE_AES',
+    'component:VirtioMmioBlock': 'CONFIG_XNU_NATIVE_VIRTIO_BLOCK',
+    'component:VerifiedRoot': 'CONFIG_XNU_VERIFIED_ROOT_PROBE',
+    'component:GopFramebuffer': 'CONFIG_XNU_NATIVE_MOBILE_DISPLAY',
+    'component:Adreno650': 'CONFIG_XNU_NATIVE_ADRENO',
+    'component:Adreno740': 'CONFIG_XNU_NATIVE_ADRENO',
+    'build-mockfs-fixture.py': 'CONFIG_XNU_SOURCE_MOCKFS',
+    'build-libpthread-kernel.py': 'CONFIG_XNU_SOURCE_PTHREAD',
+    'build-corecrypto-14.py --namespace': 'CONFIG_XNU_SOURCE_CORECRYPTO14',
+    # The plain corecrypto archive is force-loaded by the arch archive chain unconditionally.
+    'build-corecrypto-14.py': None,
+}
+
 
 def parse_config():
     config = {}
@@ -115,11 +145,53 @@ def workflow_text():
     return WORKFLOW.read_text(encoding='utf-8') if WORKFLOW.is_file() else ''
 
 
+def produced_paths(entry):
+    """The link inputs PRODUCERS attributes to this [kernel] archives entry."""
+    if entry.startswith('component:'):
+        ident = entry.split(':', 1)[1]
+        return [path for path, (kind, recipe) in PRODUCERS.items() if kind == 'component' and recipe == ident]
+    return [path for path, (kind, recipe) in PRODUCERS.items() if kind == 'archive' and recipe == entry]
+
+
+def check_consumed(config, archives, loads, problems):
+    """Every entry is built, so every entry has to be linked by something."""
+    forced = {relative[len('{tree}/'):] for relative in loads}
+    consumed = 0
+    unchecked = []
+    for entry in archives:
+        paths = produced_paths(entry)
+        if not paths:
+            unchecked.append(entry)
+            continue
+        switch = ENTRY_SWITCH.get(entry)
+        linked = [path for path in paths if path in forced]
+        if linked:
+            consumed += 1
+            continue
+        if switch is None:
+            if entry in ENTRY_SWITCH:
+                consumed += 1
+                continue
+            unchecked.append(entry)
+            continue
+        if config.get(switch) == 'y':
+            consumed += 1
+            continue
+        problems.append(f'{entry} is a [kernel] archives entry, so build_archives() runs it, but '
+                        f'{switch} is off and so is the only link input it produces '
+                        f'({", ".join(paths)}): the archive is compiled and discarded')
+    return consumed, unchecked
+
+
 def main():
     config = parse_config()
     archives = board_archives()
     components = selected_components()
     workflow = workflow_text()
+
+    loads = re.findall(r'-Wl,-force_load,([^\s]+)', config.get('CONFIG_XNU_EXTRA_LD_ARCHIVES', ''))
+    problems = []
+    consumed, unchecked = check_consumed(config, archives, loads, problems)
 
     def why_missing(path):
         """A one-line reason this link input has no producer, or None when it has one."""
@@ -144,8 +216,6 @@ def main():
                 return f'the workflow does not run: {recipe}'
         return None
 
-    problems = []
-    loads = re.findall(r'-Wl,-force_load,([^\s]+)', config.get('CONFIG_XNU_EXTRA_LD_ARCHIVES', ''))
     seen = set()
     for relative in loads:
         if not relative.startswith('{tree}/'):
@@ -197,7 +267,7 @@ def main():
     if problems:
         for problem in problems:
             print('FAIL:', problem)
-        print(f'{len(problems)} link input(s) have no producer in this repository')
+        print(f'{len(problems)} link-input problem(s) in this repository')
         raise SystemExit(1)
 
     # A path that a switch already force-loads must not also sit in CONFIG_XNU_EXTRA_LD_ARCHIVES: the
@@ -235,7 +305,11 @@ def main():
         raise SystemExit(1)
 
     print(f'ok: {len(loads)} force-loaded archives and {len(required)} switch-selected link inputs, '
-          f'every one produced by a recipe that runs ({len(archives)} [kernel] archives entries)')
+          f'every one produced by a recipe that runs, and all {consumed} of the {len(archives)} '
+          f'[kernel] archives entries that PRODUCERS can trace are consumed by a switch that is on '
+          f'or a force-load')
+    if unchecked:
+        print(f'  unchecked (no PRODUCERS entry yet): {", ".join(unchecked)}')
     for relative in loads:
         print('  force_load ' + relative)
     for path in required:

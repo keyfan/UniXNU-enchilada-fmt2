@@ -5547,3 +5547,37 @@ checker pins all nine by name and the files they touch, so a new patch entering
 the early path is a recorded decision; the next bisect starts from
 `native-4k-user-abi.patch` and `native-dt-panic-region.patch`, not from the
 board series.
+
+## Two archives the link never asked for
+
+The archive list decides what is *built*; the defconfig decides what is *linked*.
+`archive_plan()` in `scripts/unixnu/kernel.py` runs every `[kernel] archives`
+entry, and `scripts/build-xnu-4k-baseline.sh` force-loads only the archives the
+switches in `configs/enchilada_defconfig` select. Between those two files an
+entry can be compiled and then discarded, and nothing said so.
+
+Two were. `build-mockfs-fixture.py` builds
+`build/mockfs-fixture/libmockfs_fixture.a`, which
+`CONFIG_XNU_SOURCE_MOCKFS=n` never links; `component:RamBlock` builds
+`build/ram-block/libRamBlock.a`, which `CONFIG_XNU_NATIVE_RAM_BLOCK=n` never
+links. Both came across with the format 1 list, both were still in
+`board.toml`, and both were being compiled on every kernel run — the plan
+claimed eight archives while the kernel consumed six.
+
+`scripts/check-archives-linked.py` already walked one direction: every link
+input the defconfig names has to have a producer. It now walks the other too.
+`ENTRY_SWITCH` says which switch has to be on for an entry's output to reach the
+link (`None` when the entry is force-loaded unconditionally), and an entry whose
+switch is off is a failure that names the archive it would have discarded. In
+the same pass the two entries left `board.toml`, `ARCHIVES.md` rows 7 and 10
+changed from `in board.toml` to `not built` with the switch spelled out, and the
+prose under the table moved from eight entries to six (`3 components, 3
+scripts`, 19 rows still tracked here).
+
+The measured line is `ok: 1 force-loaded archives and 4 switch-selected link
+inputs, every one produced by a recipe that runs, and all 6 of the 6 [kernel]
+archives entries that PRODUCERS can trace are consumed by a switch that is on or
+a force-load`. Three mutations under
+`work/tmp/archives_linked_negatives.py` are caught: a dead component archive put
+back, a dead script archive put back, and a demanded archive losing its entry —
+the last one keeps the forward rule honest while the reverse rule is added.
