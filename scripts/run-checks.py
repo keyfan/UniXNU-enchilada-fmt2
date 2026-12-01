@@ -89,6 +89,7 @@ CHECKS = [
     ("build-toolchain", "check-build-toolchain.py", [], ("pre",), False),
     ("prelink-kernel", "check-prelink-kernel.py", [], ("pre",), False),
     ("kernel-image", "check-kernel-image.py", [], ("pre",), False),
+    ("flash-plan", "check-flash-plan.py", [], ("pre",), False),
     ("kext-matching", "check-kext-matching.py", [], ("pre",), False),
     ("gpu-boot", "check-gpu-boot.py", [], ("pre",), False),
     ("gpu-start", "check-gpu-start.py", [], ("pre",), False),

@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: fifty-eight checks in the table, `all-checks True` over
-the sixty rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: fifty-nine checks in the table, `all-checks True` over
+the sixty-one rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -4833,3 +4833,14 @@ cases, all caught.  The whole suite runs from a clean checkout:
 
     python scripts/run-driver-tests.py
     failures 0
+
+## The flash plan is the phone's own partition table
+
+The handset answers `adb devices` as `27f4f45d recovery` and its shell is `uid=0(root)`, so every number the flash needs was read from the phone on 2026-12-01 instead of taken from a reference board. `docs/FLASHING.md` records them; `scripts/check-flash-plan.py` holds `board.toml` and both documents to them.
+
+- `boot_a` is `/dev/block/sde11`, 131,072 sectors of 512 bytes (64 MiB), and `boot_b` is `sde39` at the same size. The stock `boot_a` header parses as `ANDROID!` with kernel 13,436,699 B at `0x8000`, ramdisk 18,376,167 B at `0x1000000`, tags `0x100`, page size 4096 and header version 1 -- which is `[bootimg]` and `[bootimg.image]` field for field. The bootloader that loaded that header is the one that has to parse this port's image, and it asks for the same layout.
+- `system_a` (`sda13`, 5,857,280 sectors = 2.79 GiB) already carries the volume this port builds: its boot sector reports `total sectors = 294,912` (= 144 MiB / 512) and its root directory carries the label field `ENCHILADAES`, which is what `mformat -v ENCHILADAESP` leaves in an eleven-character field, plus one `EFI` directory. That is the same volume `payload.py` writes (`sectors = size_mib * 2048`), so the flash target and the build target agree by measurement rather than by convention.
+- Both stock boot images were pulled off the phone and hashed on it and again on the host, and the two hashes agree: `boot_a` `8b6b62d619122a4a5ecf8cf18a068b017ec06a6cd2a89f0ea26167db6523beff`, `boot_b` `81845a81da542db512de6d0c6736e4e7fd65d84486c633df9c9f4297d8b795b7`; `dtbo_a` `34c44c67b498af5bdafcb71c9ed5854f5b186d2cceb6ebbc23b064bb38007159` was hashed without being written. Both images are 67,108,864 bytes -- the whole partition, zeros at the tail -- and live outside the repository under `oneplus6-ios/work/device-backup/`. `docs/FLASHING.md` carries the restore command.
+- The write order is payload into `system_a` first and `boot_a` last, so a phone that dies between the two steps still boots its stock kernel: the old firmware ignores the payload volume.
+
+The checker's eight mutations move one number each -- page size, header version, payload size, label, a stock hash, a device node, the rollback command, and the write order -- and every one is caught. It reads files only, so it runs on a host with no phone attached.
