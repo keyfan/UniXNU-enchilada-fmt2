@@ -74,6 +74,7 @@ sources += [driver / (name + '.cpp') for name in (
     'NativeAdrenoSubmit', 'NativeAdrenoTimer', 'NativeAdrenoUserClient', 'NativeAdrenoPublish',
     'NativeAdrenoCpInit', 'NativeAdrenoIrq', 'NativeAdrenoGmuContext', 'NativeAdrenoGmuMemory',
     'NativeAdrenoPreempt', 'NativeAdrenoGmuPlatform', 'NativeAdrenoGmuConfig',
+    'NativeAdrenoGmuFault',
     'NativeAdrenoGmuService', 'NativeAdrenoSmmuService', 'NativeAdrenoService')]
 # This board's GMU bring-up (package/Sdm845*.c) is NOT compiled here: it has its own archive entry,
 # scripts/build-enchilada-gmu.py, and compiling it twice would put two definitions of every board

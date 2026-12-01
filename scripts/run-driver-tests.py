@@ -74,6 +74,9 @@ TESTS = {
                           f'{DRIVER}/NativeAdrenoTimer.cpp',
                           f'{DRIVER}/NativeAdrenoPreempt.cpp',
                           f'{DRIVER}/tests/test_gpu.cpp'],
+    # The GMU's two fatal words as the names their masks are written in.
+    'test_gmufault': COMMON + [f'{DRIVER}/NativeAdrenoGmuFault.cpp',
+                               f'{DRIVER}/tests/test_gmufault.cpp'],
     'test_irq': COMMON + [f'{DRIVER}/NativeAdrenoIrq.cpp',
                           f'{DRIVER}/tests/test_irq.cpp'],
     'test_pwrup': COMMON + [f'{DRIVER}/NativeAdrenoPwrup.cpp',

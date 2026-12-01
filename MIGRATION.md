@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: seventy-three checks in the table, `all-checks True` over
-the seventy-five rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: seventy-four checks in the table, `all-checks True` over
+the seventy-six rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -5847,6 +5847,57 @@ it names -- this check proves the two agree, not that either was tested on the p
 It also cannot see a local module that the lock was supposed to pin but never did;
 that case still reports as before, which is why the message stays in the output for
 genuinely unpinned sources.
+
+## A failed cold start names its cause now
+
+The objective's GPU half is one sentence: the GMU firmware starts the HFI, `ctl bit0` is
+set and `CM3_FAULT` is not. On this handset there is no debugger, no `/dev/mem`, no
+pstore and no serial console (`serial=3` wants a UART this board does not wire), so the
+only evidence a failed bring-up leaves is the line the driver prints. Until this round
+that line was
+
+    IOLog("NativeAdreno: ColdStart status=%d fw_ready=%u hfi_ready=%u stage=%u\n", ...)
+
+-- a status number and a stage number, with the two words that say *why* sitting unread
+in `gmu_startup_.load`: `ao_fault_status` and `cm3_fault_status`. Those are the masks
+`a6xx_gmu_resume()` installs before it enables the interrupt. `A6XX_GMU_IRQ_MASK` is
+`WDOG_BITE | FENCE_ERR | HOST_AHB_BUS_ERROR` = `0x29` (`a6xx_gmu_xml.h:402/405/407`) and
+`A6XX_HFI_IRQ_MASK` is `CM3_FAULT` = `1 << 23` (`:333`). A number that is already a
+bitfield is not an explanation.
+
+`drivers/Adreno650/NativeAdrenoGmuFault.{h,cpp}` turn the two words into the names the
+masks are written in -- `watchdog-bite`, `fence-error`, `host-ahb-bus-error`,
+`cm3-fault` -- joined with `+` in increasing bit order, `none` for a zero word, and
+`unknown-0x%08x` for a bit the masks do not name, so a fault this table does not know is
+still reported rather than dropped. The copy is bounded by the caller's buffer and stays
+terminated, and a null buffer or a zero length writes nothing and says it wrote nothing.
+
+`NativeAdrenoService.cpp` decodes both words only when the cold start failed, and prints
+one line carrying the phase it stopped in, the firmware init result, the HFI control
+status, the reset and SPTPRAC flags, and both words beside their text:
+
+    NativeAdreno: GMU cold start stopped at phase 6 fw_init=... hfi=... reset=1 sptprac=...
+                  ao=00000000 [none] cm3=00800000 [cm3-fault]
+
+`scripts/check-gmu-fault-report.py` holds the pair together with the masks the board
+refuses on (`AO_FATAL 0x29`, `CM3_FATAL 1 << 23` in `package/Sdm845Gmu.c`), so the names
+and the refusal cannot drift apart:
+
+    ok: a failed GMU cold start prints the phase, the firmware init result, the HFI status,
+    the reset and SPTPRAC flags, and both fatal words as watchdog-bite, fence-error,
+    host-ahb-bus-error and cm3-fault instead of one bare status number
+
+Fourteen mutations were run against it and all were caught: the AO mask losing the AHB
+error bit, the CM3 mask moving off bit 23, a name changing, a bit moving under its name,
+an unnamed bit being dropped instead of reported, an idle word rendering as an empty
+string, the service not decoding the AO word, the phase or the SPTPRAC flag dropping out
+of the line, the diagnosis printing unconditionally, the test forgetting a name, the
+runner forgetting the test, and the board's two masks moving.
+
+The limit: this is the failure half. It cannot make a cold start succeed, and it says
+nothing about a GMU that fails before the driver reaches the cold start at all -- the
+board probe has no in-kernel caller yet, so on the handset this line has never been
+printed.
 
 ## The cold start's order is a gate now
 

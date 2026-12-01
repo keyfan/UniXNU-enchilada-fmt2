@@ -1,13 +1,17 @@
 /* SPDX-License-Identifier: MIT */
 /* IOKit surface for the native Adreno backend. This file is compiled against
  * the real source-kernel headers; it does not run on any host. start() parses
- * the provider's device-tree reg windows through NativeAdrenoBoard and maps the
- * first window, then stops: board power, GMU boot and SMMU context programming
- * are not implemented for Darwin yet, so the service refuses to publish rather
- * than expose a device that cannot execute. newUserClient and the external
- * method table are present because they are fixed by the core ABI; no client
- * can be created while the GPU is not ready. clientMemoryForType has no
- * descriptor to return until a client owns a leased BO, so it refuses. */
+ * the provider's device-tree reg windows through NativeAdrenoBoard, maps the GPU
+ * and CX windows, binds the five GMU windows, runs the GMU cold start and the
+ * HFI startup handshake, powers the GX rail, brings up the ring, the SQE and the
+ * CP, and publishes only when all of that succeeded; on any failure it refuses
+ * to publish rather than expose a device that cannot execute, and the failure
+ * line names the cold start's phase and both fatal words in the bits' own names.
+ * No IOKit personality matches this service (see configs/enchilada_defconfig):
+ * the board probe is the only caller. newUserClient and the external method
+ * table are present because they are fixed by the core ABI; no client can be
+ * created while the GPU is not ready. clientMemoryForType has no descriptor to
+ * return until a client owns a leased BO, so it refuses. */
 #include <IOKit/IODeviceMemory.h>
 #include <string.h>
 #include <IOKit/IOLib.h>
@@ -18,6 +22,7 @@
 #include "NativeAdrenoCompatible.h"
 #include "NativeAdrenoFirmware.h"
 #include "NativeAdrenoGmuConfig.h"
+#include "NativeAdrenoGmuFault.h"
 #include "NativeAdrenoGmuContext.h"
 #include "NativeAdrenoGmuPlatform.h"
 #include "NativeAdrenoGmuService.h"
@@ -617,6 +622,28 @@ bool NativeAdrenoGpuService::start(IOService *provider)
                                         started,gmu_startup_.load.firmware_ready_observed,
                                         gmu_startup_.load.hfi_ready_observed,
                                         gmu_startup_.protocol.stage);
+                                        if(started!=ShengGmuSuccess) {
+                                            /* One line, and every number on it is one a
+                                             * reader can act on: which phase of the load
+                                             * stopped, what the firmware wrote into its
+                                             * init result and the HFI control status, and
+                                             * the two fatal words decoded into the names
+                                             * the masks are written in. */
+                                            char ao_text[NativeAdrenoGmuFaultTextBytes];
+                                            char cm3_text[NativeAdrenoGmuFaultTextBytes];
+                                            NativeAdrenoGmuAoFaultText(
+                                                gmu_startup_.load.ao_fault_status,ao_text,sizeof(ao_text));
+                                            NativeAdrenoGmuCm3FaultText(
+                                                gmu_startup_.load.cm3_fault_status,cm3_text,sizeof(cm3_text));
+                                            IOLog("NativeAdreno: GMU cold start stopped at phase %u "
+                                                "fw_init=%08x hfi=%08x reset=%u sptprac=%u "
+                                                "ao=%08x [%s] cm3=%08x [%s]\n",
+                                                gmu_startup_.load.phase,gmu_startup_.load.firmware_init_result,
+                                                gmu_startup_.load.hfi_status,gmu_startup_.load.reset_verified,
+                                                gmu_startup_.load.sptprac_status,
+                                                gmu_startup_.load.ao_fault_status,ao_text,
+                                                gmu_startup_.load.cm3_fault_status,cm3_text);
+                                        }
                                         /* The cold start brings SPTPRAC up and leaves GX collapsed on purpose: the
                                          * boot slumber vote at the tail of the legacy path asks the firmware to keep
                                          * the rail off until someone turns it on. a6xx_gpu.c's hw_init() is that
