@@ -133,8 +133,13 @@ def check_source(problems: list[str]) -> None:
         entry = re.search(rf"\{{\s*{spelled}\s*,\s*\"{re.escape(name)}\"\s*\}}", names_text)
         if not entry:
             fail(problems, f"NativeAdrenoGmuFault.cpp does not name 0x{bit:08x} as {name!r}")
-    if "unknown-0x%08x" not in text:
-        fail(problems, "NativeAdrenoGmuFault.cpp does not render an unnamed bit as unknown-0x…")
+    # The kernel compiles this file freestanding: no stdio, so the hex is written by hand.
+    if "unknown-0x" not in text or "shift=28" not in text or ">>shift" not in text:
+        fail(problems, "NativeAdrenoGmuFault.cpp does not render an unnamed bit as unknown-0x… by hand")
+    if "append_hex8(text,sizeof(text),used,rest)" not in re.sub(r"\s+", "", text).replace(" ,", ","):
+        fail(problems, "NativeAdrenoGmuFault.cpp never renders the unnamed bits it left over")
+    if "<cstdio>" in text or "<cstring>" in text:
+        fail(problems, "NativeAdrenoGmuFault.cpp includes a hosted standard header; the kernel build is freestanding")
     if '"none"' not in text:
         fail(problems, "NativeAdrenoGmuFault.cpp does not render an empty word as none")
     if "bytes-1" not in squeeze(text):

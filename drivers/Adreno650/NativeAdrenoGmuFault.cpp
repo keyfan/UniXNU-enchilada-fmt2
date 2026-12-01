@@ -1,9 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "NativeAdrenoGmuFault.h"
 
-#include <cstdio>
-#include <cstring>
-
 namespace {
 struct Entry {
     uint32_t bit;
@@ -23,6 +20,27 @@ constexpr Entry Cm3Entries[]={
     {1u<<23,"cm3-fault"},
 };
 
+/* No libc here: the kernel compiles this file freestanding, so the few string
+ * operations are written out rather than reached for. */
+void append(char *text,size_t capacity,size_t &used,const char *source)
+{
+    for(size_t i=0;source[i]!='\0'&&used+1u<capacity;++i)
+        text[used++]=source[i];
+    text[used]='\0';
+}
+
+void append_hex8(char *text,size_t capacity,size_t &used,uint32_t value)
+{
+    const char digits[]="0123456789abcdef";
+    append(text,capacity,used,"unknown-0x");
+    for(int shift=28;shift>=0;shift-=4) {
+        if(used+1u>=capacity)
+            break;
+        text[used++]=digits[(value>>shift)&0xfu];
+    }
+    text[used]='\0';
+}
+
 size_t render(uint32_t status,const Entry *entries,size_t count,char *out,size_t bytes)
 {
     if(!out||!bytes)
@@ -36,23 +54,23 @@ size_t render(uint32_t status,const Entry *entries,size_t count,char *out,size_t
         if(!(status&entries[i].bit))
             continue;
         named|=entries[i].bit;
-        const int wrote=std::snprintf(text+used,sizeof(text)-used,"%s%s",first?"":"+",entries[i].name);
-        if(wrote>0&&static_cast<size_t>(wrote)<sizeof(text)-used)
-            used+=static_cast<size_t>(wrote);
+        if(!first)
+            append(text,sizeof(text),used,"+");
+        append(text,sizeof(text),used,entries[i].name);
         first=false;
     }
     const uint32_t rest=status&~named;
     if(rest) {
-        const int wrote=std::snprintf(text+used,sizeof(text)-used,"%sunknown-0x%08x",first?"":"+",rest);
-        if(wrote>0&&static_cast<size_t>(wrote)<sizeof(text)-used)
-            used+=static_cast<size_t>(wrote);
+        if(!first)
+            append(text,sizeof(text),used,"+");
+        append_hex8(text,sizeof(text),used,rest);
         first=false;
     }
     if(first)
-        std::snprintf(text,sizeof(text),"none");
-    const size_t length=std::strlen(text);
-    const size_t copied=length<bytes-1?length:bytes-1;
-    std::memcpy(out,text,copied);
+        append(text,sizeof(text),used,"none");
+    const size_t copied=used<bytes-1?used:bytes-1;
+    for(size_t i=0;i<copied;++i)
+        out[i]=text[i];
     out[copied]='\0';
     return copied;
 }
