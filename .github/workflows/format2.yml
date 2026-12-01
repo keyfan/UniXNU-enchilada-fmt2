@@ -45,6 +45,18 @@ jobs:
           repository: keyfan/UniXNU-sdm845-common
           path: UniXNU-sdm845-common
           token: ${{ secrets.GITHUB_TOKEN }}
+          # The pin can be older than the branch head, and the repository is small.
+          fetch-depth: 0
+
+      # feeds.toml pins the SoC layer at a commit and keeps a local path beside this
+      # repository, so the checkout the build resolves has to be that commit: the
+      # default branch can be ahead of the pin after a SoC push, and then the tree
+      # would be the branch rather than the tree the catalog names.
+      - name: Put the SoC checkout at the commit feeds.toml pins
+        run: |
+          pin=$(python3 -c "import tomllib; print([s for s in tomllib.load(open('device/feeds.toml', 'rb'))['source'] if s.get('kind') == 'soc'][0]['commit'])")
+          git -C UniXNU-sdm845-common checkout --quiet "$pin"
+          git -C UniXNU-sdm845-common rev-parse --short HEAD
 
       - name: Check out the pinned UniXNU upstream (profile sources)
         uses: actions/checkout@v4
@@ -165,6 +177,18 @@ jobs:
           repository: keyfan/UniXNU-sdm845-common
           path: UniXNU-sdm845-common
           token: ${{ secrets.GITHUB_TOKEN }}
+          # The pin can be older than the branch head, and the repository is small.
+          fetch-depth: 0
+
+      # feeds.toml pins the SoC layer at a commit and keeps a local path beside this
+      # repository, so the checkout the build resolves has to be that commit: the
+      # default branch can be ahead of the pin after a SoC push, and then the tree
+      # would be the branch rather than the tree the catalog names.
+      - name: Put the SoC checkout at the commit feeds.toml pins
+        run: |
+          pin=$(python3 -c "import tomllib; print([s for s in tomllib.load(open('device/feeds.toml', 'rb'))['source'] if s.get('kind') == 'soc'][0]['commit'])")
+          git -C UniXNU-sdm845-common checkout --quiet "$pin"
+          git -C UniXNU-sdm845-common rev-parse --short HEAD
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -311,6 +335,18 @@ jobs:
           repository: keyfan/UniXNU-sdm845-common
           path: UniXNU-sdm845-common
           token: ${{ secrets.GITHUB_TOKEN }}
+          # The pin can be older than the branch head, and the repository is small.
+          fetch-depth: 0
+
+      # feeds.toml pins the SoC layer at a commit and keeps a local path beside this
+      # repository, so the checkout the build resolves has to be that commit: the
+      # default branch can be ahead of the pin after a SoC push, and then the tree
+      # would be the branch rather than the tree the catalog names.
+      - name: Put the SoC checkout at the commit feeds.toml pins
+        run: |
+          pin=$(python3 -c "import tomllib; print([s for s in tomllib.load(open('device/feeds.toml', 'rb'))['source'] if s.get('kind') == 'soc'][0]['commit'])")
+          git -C UniXNU-sdm845-common checkout --quiet "$pin"
+          git -C UniXNU-sdm845-common rev-parse --short HEAD
 
       # The firmware volume is built from this checkout; board.toml
       # [firmware] revision pins the same commit, and firmware.py reads the

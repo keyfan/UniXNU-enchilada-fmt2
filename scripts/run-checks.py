@@ -117,13 +117,17 @@ CHECKS = [
     ("adt-topology", "check-adt-topology.py", [], ("pre",), False),
     ("panic-log", "check-panic-log.py", [], ("pre",), False),
     ("panic-reset", "check-panic-reset.py", [], ("pre",), False),
+    ("status-pin", "check-status-pin.py", [], ("pre",), False),
     ("config", "check-selected-config.py", [], ("post",), True),
 ]
 
 # Checks that live in the framework checkout rather than here.
 FRAMEWORK_CHECKS = [
-    ("porting-record", ["scripts/porting-record.py", "check"], ()),
-    ("unixnu-status", ["unixnu", "status"], ()),
+    ("porting-record", ["scripts/porting-record.py", "check"], (), None),
+    # A status line that says the tree is not reproducible is a failure even when the
+    # command exits 0: the message is the finding, and a check that ignores it lets the
+    # one real drift it could report pass unseen.
+    ("unixnu-status", ["unixnu", "status"], (), "not reproducible"),
 ]
 
 STAGES = ("pre", "post", "local", "image")
@@ -134,8 +138,9 @@ def out(message):
     print(message)
 
 
-def run(label, argv, cwd, env, note=""):
-    """Run one check and print its one-line report.  True when it exited 0."""
+def run(label, argv, cwd, env, note="", forbid=None):
+    """Run one check and print its one-line report.  True when it exited 0
+    and its output does not contain the forbidden phrase."""
     proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", env=env)
     lines = (proc.stdout.strip().splitlines() or [""])
@@ -143,6 +148,9 @@ def run(label, argv, cwd, env, note=""):
     out(f"{label}: exit={proc.returncode} {tail}".rstrip())
     for line in proc.stderr.strip().splitlines()[-1:]:
         out(f"   stderr: {line[:160]}")
+    if forbid and forbid in proc.stdout:
+        out(f"   {label}: the output still says {forbid!r}")
+        return False
     if proc.returncode != 0 and note:
         out(f"   {note}")
     return proc.returncode == 0
@@ -188,14 +196,14 @@ def run_table(stages, device, soc, framework, require_config, env):
             out("porting-record: skipped (no --framework)")
             out("unixnu-status: skipped (no --framework)")
             return ok
-        for label, args, _ in FRAMEWORK_CHECKS:
+        for label, args, _, forbid in FRAMEWORK_CHECKS:
             if label == "porting-record":
                 argv = [sys.executable, str(framework / args[0]), args[1],
                         "--device", str(device)]
             else:
                 argv = [sys.executable, str(framework / args[0]), args[1],
                         "-D", str(device)]
-            ok &= run(label, argv, framework, env)
+            ok &= run(label, argv, framework, env, forbid=forbid)
     return ok
 
 

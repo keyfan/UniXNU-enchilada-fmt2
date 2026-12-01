@@ -189,8 +189,7 @@ component XnuPrelink tool
 patch 01..13 resolved (2 XnuPrelink ABI + 11 device rows)
 driver Adreno650 device       (all other drivers base)
 kit AdrenoFirmware/AdrenoPM4/ArmSmmu4K device; VerifiedRoot/XnuPrelink base
-soc sdm845 local (feeds) (clean)
-not reproducible: 1 local source(s) are not pinned by unixnu.lock
+soc sdm845 local (feeds) pinned c2f383c2e45d (local checkout)
 ```
 
 `unixnu defconfig enchilada_defconfig -D ...` also passes (`exit 0`, writes
@@ -198,9 +197,10 @@ not reproducible: 1 local source(s) are not pinned by unixnu.lock
 
 Note: `kits/XnuPrelink` had to be cloned into the checkout (the tarball's
 submodule dirs are empty); its pinned revision is `34c80648e10b`. The remaining
-submodules are still empty — `unixnu fetch` will materialise them, and the
-"not reproducible" line is the local `sdm845` feed, expected until
-`unixnu.lock` is written on a real checkout.
+submodules are still empty — `unixnu fetch` will materialise them. The status
+line above ended with `not reproducible: 1 local source(s)` for a long time; the
+`sdm845` feed is a local checkout of a published commit and no longer reads that
+way (see "The status line said the tree was not reproducible" below).
 
 ## Measured: porting record
 
@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: seventy-one checks in the table, `all-checks True` over
-the seventy-three rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: seventy-two checks in the table, `all-checks True` over
+the seventy-four rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -471,9 +471,11 @@ used an OpenSSL backend and the local proxy from a workspace `HOME`
 brotli, libspdm) is a shell script, so that one step needs the sandbox lifted on
 this host; the Linux runner does it as part of the normal checkout.
 
-The lock is committed: `status` now shows every feed pinned except `sdm845`,
-which stays `local = "../UniXNU-sdm845-common"` until the SoC layer is published
-as a git feed, hence the "not reproducible: 1 local source(s)" line.
+The lock is committed: `status` shows every feed pinned. `sdm845` keeps a
+`local = "../UniXNU-sdm845-common"` path beside its published git pin, so the
+checkout stands in for the clone; `status` reports it as
+`pinned <sha> (local checkout)` and the "not reproducible" line this section used
+to quote is gone.
 
 ## Measured: the SoC contracts
 
@@ -5782,3 +5784,47 @@ log, but it does not make the log readable over USB -- reading `pram` back still
 second boot stage, and until then the log is only as useful as the next probe's ability
 to re-read that memory.
 
+## The status line said the tree was not reproducible
+
+`unixnu status` ended with `not reproducible: 1 local source(s) are not pinned by
+unixnu.lock` for as long as this repository has had a `local` path beside its sdm845
+source -- and it was an alarm nobody could act on. The lock is defined to never
+record local sources (`feeds.py`: "Local sources are never recorded"), and
+`feeds.py:resolve_soc()` prefers the checkout the moment `local` is present, so the
+sentence was true in the narrow sense and wrong in the useful one: the sdm845 entry
+carries a published commit, and the checkout beside this repository is that commit's
+working tree.
+
+The framework now says so. `cmd_status()` asks a new `module_pin()` for a module's
+commit -- `feeds.pinned_revision()` for a git module, the `[[source]]` commit for a
+local one -- and the local branch reports `pinned <sha> (local checkout)` when the
+tree is clean and at that commit. It keeps the module in the unpinned list, with the
+reason named, in the two cases that are real: `(local checkout, uncommitted changes)`
+and `(local checkout, at <sha>)` when the checkout has moved off the pin. A local
+module with no pin at all still reports as before.
+
+`scripts/check-status-pin.py` holds the halves together: `feeds.toml` must keep both
+the git pin and the local path, the checkout beside this repository must be clean and
+at that commit (`git rev-parse HEAD`), and `cli.py` must only append to the unpinned
+list inside the `if why:` branch. Its measured line:
+
+    ok: feeds.toml pins the sdm845 SoC at c2f383c2e45d and keeps a local checkout,
+    ...\UniXNU-sdm845-common is clean at c2f383c2e45d, and cmd_status() only calls a
+    local source unpinned when it names a reason
+
+The wrapper was lying in the same way: `run()` judged `unixnu status` by its exit
+code, and the command exits 0 while saying it. `FRAMEWORK_CHECKS` now carries a
+forbidden phrase for that row (`"not reproducible"`), so the message fails the gate
+even when the code is 0 -- the message is the finding. Twelve mutations cover the new
+check (`work/tmp/status_pin_negatives.py`): the pin removed, the pin shortened, the
+git URL made relative, the local path removed, the local path pointed at a different
+checkout, an uncommitted file in the checkout, `module_pin()` deleted, its
+`[[source]]` lookup removed, the status read of `read_sources()` removed, the
+`(local checkout` label dropped, the guarded append made unconditional, and the
+reason dropped from the message. All are caught.
+
+The limit worth stating: a clean checkout at the pin is only as good as the commit
+it names -- this check proves the two agree, not that either was tested on the phone.
+It also cannot see a local module that the lock was supposed to pin but never did;
+that case still reports as before, which is why the message stays in the output for
+genuinely unpinned sources.
