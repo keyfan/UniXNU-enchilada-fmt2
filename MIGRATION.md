@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: sixty-one checks in the table, `all-checks True` over
-the sixty-three rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: sixty-two checks in the table, `all-checks True` over
+the sixty-four rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -5219,3 +5219,40 @@ bootloader reacting to a fault. The stage-4 run never showed it -- the phone
 reset and came back to the menu, over and over -- so the reset was the cave's
 `PSCI SYSTEM_RESET`, not a fault handler. Without that contrast a reboot loop
 would be indistinguishable from the failure it is supposed to bisect.
+
+## The tree the kernel is handed is not a device tree
+
+`_arm_init` reads two numbers out of the ADT before it touches anything else:
+`dram-base` and `dram-size` from `/chosen`, and it panics -- `Unable to find
+'chosen' DT node`, then `dram-base` or `dram-size` -- if either is missing. The
+payload volume carries that tree as `EFI/UNIXNU/Payloads/kernel.adt`, and until
+this round nothing in either repository read it. It is not an FDT: the magic is
+`0x06000000`, every property is a 32-byte name and a length in front of its
+data, and every child node carries its own name as its first property. `dtc`
+refuses it and so does every FDT reader here, which is exactly why it went
+unread -- `work/tmp/fdtdump.py` fails on it with `assert magic == 0xD00DFEED`.
+
+The format is written down in `make-enchilada-adt.py:39-45`:
+`struct.pack('<II', len(properties), len(children))`, then per property
+`struct.pack('<32sI', key, len(data)) + data + bytes(-len(data) % 4)`, children
+concatenated in place. Parsing the shipped 13,344-byte file that way gives the
+root six properties (`name`, `compatible = J120AP`, `#address-cells = 2`,
+`#size-cells = 2`, `model = iPad7,1`, `target-type = J120`) and seven children
+-- `arm-io`, `chosen`, `cpus`, `defaults`, `options`, `product`, `psci` --
+which is the set XNU walks.
+
+The number worth pinning is `chosen.dram-size = 0x17d4a0000`. That is the same
+fold the device tree and `board.toml` declare (`0x80000000 + 0x17d4a0000`), and
+it is the one field the earlier 133 MiB overclaim would have moved: the ADT is
+generated from the format-1 facts, so a `dram_size` fixed in `board.toml` but
+not in the generator would have handed the kernel a window larger than the
+phone decodes. `check-adt-contract.py` compares the two files directly and
+refuses a tree whose fold disagrees.
+
+Nine mutations under `work/tmp/adt_contract_negatives.py` are each caught:
+`dram-size` back to `0x1fc8a0000`, `dram-base` moved to `0x88000000`, a cpu
+timebase of 24 MHz, a cpu `reg` of `0x900`, `cpu0` waiting instead of running,
+`psci` claiming `arm,psci-0.2`, a model that is not an iPad, a `compatible`
+that is not `J120AP`, and a `darwinboot-memory-size` below the 256 MiB floor
+the generator accepts. The clean run is repeated before and after, so a
+mutation that breaks the fixture cannot be mistaken for a passing control.
