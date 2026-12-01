@@ -155,6 +155,30 @@ def check_driver(problems):
     return checked
 
 
+# MIGRATION.md is a changelog that quotes the old sentence on purpose, so it is not scanned.
+DOCS = [ROOT / 'package/Sdm845GpuAttach.h', ROOT / 'package/README.md']
+DENIAL = re.compile(r'gmu_pdc_seq[^\n]{0,120}(is not used|not used by|unused)', re.I)
+USED = re.compile(r'gmu_pdc_seq[^\n]{0,200}(fourth|sequencer microcode|five sequencer|IS used)', re.I)
+
+
+def check_docs(problems):
+    """The attach header used to deny the fourth window while the code wrote through it."""
+    seen = 0
+    for path in DOCS:
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding='utf-8', errors='replace')
+        for match in DENIAL.finditer(text):
+            line = text.count('\n', 0, match.start()) + 1
+            problems.append(f'{path.name}:{line}: it says gmu_pdc_seq is not used, and the cold start writes its five microcode words through that window')
+        if path.name == 'Sdm845GpuAttach.h':
+            if not USED.search(text):
+                problems.append('package/Sdm845GpuAttach.h: it no longer says the PDC sequencer window is used, so the fourth window is undocumented')
+            else:
+                seen += 1
+    return seen
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--soc', type=Path, default=ROOT.parent / 'UniXNU-sdm845-common',
@@ -245,6 +269,7 @@ def main():
                 checked += 1
 
     checked += check_driver(problems)
+    checked += check_docs(problems)
 
     if problems:
         for problem in problems:
@@ -254,7 +279,8 @@ def main():
     print(f'ok: {checked} window facts agree with {dtsi.name} and {SERVICE.name}: the GMU node\'s three entries '
           'are the core block, the PDC block and the PDC sequencer, each at least what is written through it, the '
           'RSC slice is derived from the core window rather than aliased from the PDC entry, the driver binds all '
-          'four by name, and every minimum fits inside the node it comes from')
+          'four by name (the sequencer window documented as the fourth rather than denied), and every minimum '
+          'fits inside the node it comes from')
     return 0
 
 

@@ -4433,6 +4433,23 @@ model's, not the tests': `test_sdm845gmu` asserted the microcode in
 "too short" window — which is *longer* than the new `0xd000` pin, so the
 binder accepted it.
 
+### The fourth window was denied in the header that names it
+
+`package/Sdm845GpuAttach.h` listed the windows the driver passes and, beside
+`gmu reg[1]`, wrote that `reg[2] "gmu_pdc_seq" is not used by the cold start`.
+That sentence survived the round that added the window: the enum below it has
+`Sdm845GpuAttachPdcSeq`, `Sdm845GpuAttach.c` fills
+`request->windows[Sdm845GpuAttachPdcSeq]` into `gmu_cookie.span[Sdm845GmuPdcSeq]`,
+and `Sdm845Gmu.c` writes the five sequencer microcode words through it. A reader
+who trusted the prose would delete the window and break the cold start on the
+first TCS handshake.
+
+`scripts/check-gpu-windows.py` now reads the attach header, `package/README.md`
+and this file: a sentence that calls `gmu_pdc_seq` unused fails, and the header
+must still say the window is used. Two mutations under
+`work/tmp/gpu_windows_negatives.py` cover it — restoring the old denial, and
+removing the sentence while leaving the enum.
+
 ## The CP can write any register, and by default it may
 
 `hw_init()`'s last act is `a6xx_set_cp_protect(gpu)` (`a6xx_gpu.c:1366`). Without it the command processor is
