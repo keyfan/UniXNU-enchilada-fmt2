@@ -67,7 +67,7 @@ def check_job(text, board, problems):
         ('depends on the kernel job', 'needs: kernel'),
         ('only runs when dispatched', "if: github.event_name == 'workflow_dispatch'"),
         ('builds the payload from the kernel artifact', 'unixnu build payload --kernel "$kernel"'),
-        ('builds the firmware volume', 'unixnu build firmware --uefi ../uefi'),
+        ('builds the firmware volume', 'unixnu build firmware --uefi ../uefi --edk2 ../uefi/Mu_Basecore'),
         ('makes the boot image without a ramdisk', 'unixnu bootimg --fd "$fd" --ramdisk none'),
         ('downloads the kernel the kernel job built', 'name: kernel-macho'),
         ('uploads the images', 'name: boot-images'),

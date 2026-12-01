@@ -4864,7 +4864,10 @@ The `image` job is those three steps in that order, and only when dispatched.
 It reuses the `kernel-macho` artifact of its own run instead of compiling a
 second kernel, checks out Mu-Silicium at the revision `board.toml [firmware]`
 pins, builds the payload from the downloaded kernel, builds the firmware
-volume, and makes the boot image with `--ramdisk none`: the firmware maps
+volume from that checkout's own `Mu_Basecore` submodule (`--edk2
+../uefi/Mu_Basecore`: `board.toml [firmware]` leaves it out of the submodule
+list on purpose, and `package.edk2_dir()` refuses to guess a tree), and makes
+the boot image with `--ramdisk none`: the firmware maps
 `0x8454D000-0x856FEF79` of initrd (17.7 MiB) and the payload volume is
 144 MiB, so a boot image that carried it would reset the SoC into EDL before
 any of this port's code ran. It uploads `payload.img` and `boot.img`, and a
