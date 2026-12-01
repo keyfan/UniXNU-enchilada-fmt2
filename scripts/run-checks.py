@@ -116,6 +116,7 @@ CHECKS = [
     ("probe-knobs", "check-probe-knobs.py", [], ("pre",), False),
     ("adt-topology", "check-adt-topology.py", [], ("pre",), False),
     ("panic-log", "check-panic-log.py", [], ("pre",), False),
+    ("panic-reset", "check-panic-reset.py", [], ("pre",), False),
     ("config", "check-selected-config.py", [], ("post",), True),
 ]
 

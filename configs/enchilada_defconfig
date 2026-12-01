@@ -40,6 +40,10 @@ CONFIG_XNU_NATIVE_RAM_BLOCK=n
 CONFIG_XNU_SOURCE_MOCKFS=n
 CONFIG_XNU_NATIVE_CS_HASH_CACHE=y
 CONFIG_XNU_DT_PANIC_REGION=y
+# The kernel installs no PE_halt_restart, so a panic would otherwise spin forever
+# and leave the phone in CrashDump.  native-panic-reset.patch adds a PSCI
+# SYSTEM_RESET call on the halt path; panic-reset=0 turns it back off.
+CONFIG_XNU_PANIC_RESET=y
 CONFIG_XNU_NATIVE_ARCH_TIMER=y
 CONFIG_XNU_NATIVE_PAN=y
 CONFIG_XNU_TRUST_CACHE_RUNTIME=y

@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: seventy checks in the table, `all-checks True` over
-the seventy-two rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: seventy-one checks in the table, `all-checks True` over
+the seventy-three rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -5522,7 +5522,7 @@ argument past the budget.
 The entry probe has narrowed the stall to somewhere after `PE_init_platform`
 returns inside `_arm_init` and before `_arm_vm_init` reports anything. Before
 bisecting builds it is worth establishing which half of the patch set can even
-be guilty: the assembled kernel is the arch profile's fifty-six patches, zero
+be guilty: the assembled kernel is the arch profile's fifty-seven patches, zero
 SoC patches, three OS patches and this repository's eight, and
 `scripts/check-early-boot-patches.py` reads every `+++` line to see which of
 them land on `osfmk/arm/`, `pexpert/` or `osfmk/kern/startup.c`.
@@ -5535,15 +5535,17 @@ None of the board's eight does. They touch `osfmk/kern/processor.c`,
 after the first CPU turns its MMU on. The format-2 board delta cannot explain
 the hang.
 
-Nine of the arch profile's fifty-six do, and two land on the exact functions
+Ten of the arch profile's fifty-seven do, and three land on the exact functions
 the probe has been walking: `native-4k-user-abi.patch` edits
-`osfmk/arm/arm_init.c` (and the commpage), and `native-dt-panic-region.patch`
-edits `pexpert/arm/pe_init.c` -- the platform-init file that
-`PE_init_platform` is compiled from. The others are pmap (`native-4k-bootstrap-capacity`,
+`osfmk/arm/arm_init.c` (and the commpage), `native-dt-panic-region.patch` edits
+`pexpert/arm/pe_init.c` -- the platform-init file that
+`PE_init_platform` is compiled from -- and `native-panic-reset.patch` edits the
+same file plus `pexpert/pexpert/pexpert.h` (see "A panic can restart the phone"
+below). The others are pmap (`native-4k-bootstrap-capacity`,
 `non-apple-iommu-bootstrap`, `non-apple-pmap-field`, `zzx-pmap-sync-64bit-pa`),
 `native-trust-cache-runtime` on `startup.c`, `native-arm-pan` on the BCM2837
 header and `cxx-flag-dependencies` on `pexpert/conf/Makefile.template`. The
-checker pins all nine by name and the files they touch, so a new patch entering
+checker pins all ten by name and the files they touch, so a new patch entering
 the early path is a recorded decision; the next bisect starts from
 `native-4k-user-abi.patch` and `native-dt-panic-region.patch`, not from the
 board series.
@@ -5685,3 +5687,73 @@ turning `CONFIG_XNU_DT_PANIC_REGION` off.
 The honest limit: this only covers panics from `PE_init_platform` onward. A fault
 before that call -- or an exception that never reaches `panic()` -- still leaves nothing
 behind, which is why the probe's reset cave remains the other half of the story.
+
+## A panic can restart the phone
+
+Giving the panic log a home only matters if something reads it afterwards, and on this
+board nothing did. XNU's panic funnel ends in `panic_spin_forever()`
+(`osfmk/kern/debug.c:1239-1250`, a `for (;;) __builtin_arm_wfe()`), and everything that
+could reset the SoC instead goes through `PEHaltRestart()`. That function is a chain of
+nullable callbacks:
+
+    osfmk/kern/debug.c:1252      kdp_machine_reboot_type() -> PEHaltRestart(type)
+    iokit/Kernel/IOPlatformExpert.cpp:1104  PEHaltRestart() -> PEHaltRestartInternal()
+    iokit/Kernel/IOPlatformExpert.cpp:1094  skip_to_haltRestart: -> gIOPlatform->haltRestart()
+    iokit/Kernel/IOPlatformExpert.cpp:363   if (PE_halt_restart) ... else return -1
+
+`PE_halt_restart` is declared `NULL` at `:336` and **no translation unit in this tree ever
+assigns it** -- `git grep 'PE_halt_restart *='` finds nothing. So `haltRestart()` answers
+-1, `halt_all_cpus()` (`osfmk/arm64/machine_routines.c:799-813`) prints "MACH Reboot",
+reads -1 as "the machine kept running", and parks in its own `while(1)`. The SoC then
+sits in whatever state the fault left it until the watchdog bites, which is the
+`QUALCOMM CrashDump Mode` screen the handset has been showing. The `panic-reset` arm of
+the tree cannot help: `DEBUGGER_OPTION_PANICLOGANDREBOOT` (`debug.h:556`) is set only by
+the *userspace* panic path (`bsd/kern/kern_shutdown.c:163-165`, from `RB_PANIC_FORCERESET`),
+and a kernel fault never reaches it.
+
+`patches/xnu/native-panic-reset.patch` closes the chain. It adds two functions next to
+`PE_create_console()` in `pexpert/arm/pe_init.c`:
+
+  * `PE_panic_reset()`, which issues PSCI `SYSTEM_RESET` (`0x84000009`) over `smc #0` and
+    parks on `wfe` if the firmware ever returns -- the conduit `sdm845.dtsi:41-46`
+    declares for `psci` (`method = "smc"`);
+  * `PE_panic_reset_armed()`, which reads the `panic-reset` boot argument and defaults to
+    armed when it is absent.
+
+and calls them from `skip_to_haltRestart:` in `IOPlatformExpert.cpp`, for the three halt
+types that ask for a restart (`kPEPanicRestartCPU`, `kPEPanicRestartCPUNoCallouts`,
+`kPERestartCPU`) and no others: `kPEPanicSync` asks for a flush and `kPEHangCPU` asks to
+hang, and both reach that label. The placement is the point. The label sits after
+`IOCPURunPlatformPanicActions()` for `kPEPanicEnd` and after the `kPEPanicSync` arm, so
+the panic text has already been copied into the `pram` buffer above by the time the reset
+goes out; a reset placed at the top of the funnel would erase the very log the previous
+section bought.
+
+Two build details are load-bearing, and each is silent on its own. The macro has to reach
+both objects -- `pe_init.o` defines the functions and `IOPlatformExpert.cpo` calls them --
+and `EXTRA_MAKE_ARGS` is a *replacement*: a second `pe_init.o_CFLAGS_ADD` line would drop
+`-DXNU_DT_PANIC_REGION`. So `scripts/build-xnu-4k-baseline.sh` carries both macros on one
+line and a separate `IOPlatformExpert.cpo_CFLAGS_ADD`, with a stamp file per object so
+toggling the knob rebuilds them. `configs/enchilada_defconfig` turns
+`CONFIG_XNU_PANIC_RESET=y` on, and `[payload] kernel_args` spells `panic-reset=1`.
+
+`scripts/check-panic-reset.py` reads all four files (patch, series, build script,
+defconfig) and the command line. It reconstructs the patch's *added* lines rather than
+scanning the raw diff -- the first version matched the raw text and passed a patch whose
+hunks were all context -- and it requires the reset to be attached to
+`skip_to_haltRestart`, the condition to be exactly the three restart types, and the
+series to keep `native-dt-panic-region.patch` ahead of it, since both edit `pe_init.c`.
+Its measured line:
+
+    ok: native-panic-reset.patch resets through PSCI SYSTEM_RESET on the three restart
+    types at skip_to_haltRestart, is patch 21 of 57 in the arm64 series, behind
+    native-dt-panic-region, and reaches both pe_init.o and IOPlatformExpert.cpo through
+    XNU_PANIC_RESET=y, armed by panic-reset=1
+
+The patch itself is dry-run against the pinned XNU revision with `git apply --check`
+after its predecessor, which is how the `a/`/`b/` prefixes and the LF endings were
+settled. The honest limit: a reset on the panic path frees the handset and preserves the
+log, but it does not make the log readable over USB -- reading `pram` back still needs a
+second boot stage, and until then the log is only as useful as the next probe's ability
+to re-read that memory.
+

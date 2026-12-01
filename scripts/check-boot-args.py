@@ -80,6 +80,13 @@ FRAMEWORK = {
     "rpmhtcs", "sweetfb_offy",
 }
 
+# Read by the kernel patch rather than by a board source: PE_panic_reset_armed()
+# in native-panic-reset.patch asks for "panic-reset" and defaults to armed when
+# the argument is absent.  check-panic-reset.py holds the other end of this name.
+KERNEL = {
+    "panic-reset": "the PSCI reset switch on the panic halt path",
+}
+
 # The board must pass these: the code has no default that survives, so their
 # absence is the silent-skip defect this check exists for.
 REQUIRED = ("gpu-bringup", "gpu-asid")
@@ -129,7 +136,7 @@ def check(read, declared, problems):
         if name in seen:
             problems.append(f"[payload] kernel_args passes {name!r} twice")
         seen.add(name)
-        if name not in read and name not in FRAMEWORK:
+        if name not in read and name not in FRAMEWORK and name not in KERNEL:
             problems.append(f"[payload] kernel_args passes {name!r}, which neither the driver nor the framework reads")
     for name in REQUIRED:
         if name not in declared:
