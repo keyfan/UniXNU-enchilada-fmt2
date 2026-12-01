@@ -6,13 +6,17 @@
 #include <cstdlib>
 #include <cstring>
 #define CHECK(x) do {if(!(x)){std::fprintf(stderr,"line %d: %s\n",__LINE__,#x);std::exit(1);}}while(0)
-static uint32_t core[0x1000],rscc[0x400],pdc[0x400],gpu[0x1000],cx[0x400];
+/* Six real windows, because ShengGmuWindows counts six: the sequencer block was
+ * appended in round 108 and bind() refuses a table with a null entry, so a five-entry
+ * initialiser used to stop at the first check instead of testing the adapter. */
+static uint32_t core[0x1000],rscc[0x400],pdc[0x400],gpu[0x1000],cx[0x400],pdcseq[0x400];
 static NativeAdrenoGmuWindow windows[ShengGmuWindows]={
     {reinterpret_cast<volatile uint8_t *>(core),sizeof(core)},
     {reinterpret_cast<volatile uint8_t *>(rscc),sizeof(rscc)},
     {reinterpret_cast<volatile uint8_t *>(pdc),sizeof(pdc)},
     {reinterpret_cast<volatile uint8_t *>(gpu),sizeof(gpu)},
-    {reinterpret_cast<volatile uint8_t *>(cx),sizeof(cx)}};
+    {reinterpret_cast<volatile uint8_t *>(cx),sizeof(cx)},
+    {reinterpret_cast<volatile uint8_t *>(pdcseq),sizeof(pdcseq)}};
 static uint64_t fake_now=1000;
 static unsigned waits=0;
 static int now_us(void *cookie,uint64_t *value){CHECK(cookie==&fake_now && value);*value=fake_now;return 0;}
@@ -31,6 +35,7 @@ int main()
     CHECK(io.write32(io.cookie,ShengGmuPdc,0x0,8)==0 && pdc[0]==8);
     CHECK(io.write32(io.cookie,ShengGmuGpu,0x8,9)==0 && gpu[2]==9);
     CHECK(io.write32(io.cookie,ShengGmuCxMisc,0xc,10)==0 && cx[3]==10);
+    CHECK(io.write32(io.cookie,ShengGmuPdcSeq,0x4,11)==0 && pdcseq[1]==11);
     CHECK(io.barrier(io.cookie)==0);
     /* Out-of-window, misaligned and unknown windows fail without touching. */
     CHECK(io.read32(io.cookie,ShengGmuCore,sizeof(core),&value)==1);
@@ -77,5 +82,5 @@ int main()
     NativeAdrenoGmuTime bad_time{&fake_now,nullptr,wait_us};
     CHECK(NativeAdrenoGmuPlatform::services(&bad_time,&services)==kIOReturnBadArgument);
     CHECK(NativeAdrenoGmuPlatform::services(&time,nullptr)==kIOReturnBadArgument);
-    std::printf("PASS: 1 five-window adapter with real accesses, 11 bounds/argument refusals, 1 service binding and 1 SHA-256 vector over fake windows\n");
+    std::printf("PASS: 1 six-window adapter with real accesses, 11 bounds/argument refusals, 1 service binding and 1 SHA-256 vector over fake windows\n");
 }

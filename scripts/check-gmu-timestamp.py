@@ -58,6 +58,9 @@ UNIT_TEST = ROOT / "package" / "test_sdm845gmu.c"
 DRIVER = ROOT / "drivers" / "Adreno650" / "NativeAdrenoTimer.cpp"
 DRIVER_HEADER = ROOT / "drivers" / "Adreno650" / "NativeAdrenoTimer.h"
 DRIVER_TEST = ROOT / "drivers" / "Adreno650" / "tests" / "test_timer.cpp"
+GPU = ROOT / "drivers" / "Adreno650" / "NativeAdrenoGpu.cpp"
+GPU_HEADER = ROOT / "drivers" / "Adreno650" / "NativeAdrenoGpu.h"
+GPU_TEST = ROOT / "drivers" / "Adreno650" / "tests" / "test_gpu.cpp"
 
 COUNTER_DWORDS = {
     "GMU_ALWAYS_ON_COUNTER_L": "0x5088",
@@ -332,6 +335,33 @@ def check_driver(driver: str, header: str, test: str, problems: list[str]) -> No
 
 
 
+
+GPU_HALF_HANDLE = (
+    "if(!config->gmu.write32 && (config->gmu.read32 || config->gmu.wait_us || config->gmu.cookie))",
+)
+GPU_TEST_PINS = (
+    "u.gmu={&bracket,bracket_read32,bracket_write32,bracket_wait_us,1u};",
+    "bracket.never_ack=true;",
+)
+
+
+def check_gpu_config(driver: str, header: str, test: str, problems: list[str]) -> None:
+    """The bracket is only reachable if a config can carry the handle, and only
+    half a handle is worse than none: a reader without a writer polls a domain
+    nobody asked to wake."""
+    if "NativeAdrenoTimeGmuIo gmu;" not in strip_comments(header):
+        fail(problems, "NativeAdrenoGpuConfig has no gmu field, so attachGmu() has no caller")
+    for needle in GPU_HALF_HANDLE:
+        if needle not in squash(driver):
+            fail(problems, "the GPU start does not refuse a half GMU handle")
+    if "timer_.attachGmu(&config->gmu)" not in squash(driver):
+        fail(problems, "the GPU start never hands the GMU handle to the timer")
+    if "if(config->gmu.write32) {" not in squash(driver):
+        fail(problems, "the timer bracket is not conditional on the write direction")
+    for needle in GPU_TEST_PINS:
+        if needle not in test:
+            fail(problems, f"test_gpu.cpp no longer pins {needle!r}")
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--module", type=pathlib.Path, default=MODULE)
@@ -341,6 +371,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--driver", type=pathlib.Path, default=DRIVER)
     parser.add_argument("--driver-header", type=pathlib.Path, default=DRIVER_HEADER)
     parser.add_argument("--driver-test", type=pathlib.Path, default=DRIVER_TEST)
+    parser.add_argument("--gpu", type=pathlib.Path, default=GPU)
+    parser.add_argument("--gpu-header", type=pathlib.Path, default=GPU_HEADER)
+    parser.add_argument("--gpu-test", type=pathlib.Path, default=GPU_TEST)
     args = parser.parse_args(argv)
 
     problems: list[str] = []
@@ -359,6 +392,12 @@ def main(argv: list[str] | None = None) -> int:
         args.driver_test.read_text(encoding="utf-8"),
         problems,
     )
+    check_gpu_config(
+        args.gpu.read_text(encoding="utf-8"),
+        args.gpu_header.read_text(encoding="utf-8"),
+        args.gpu_test.read_text(encoding="utf-8"),
+        problems,
+    )
 
     for problem in problems:
         print(f"FAIL {problem}")
@@ -372,7 +411,8 @@ def main(argv: list[str] | None = None) -> int:
             "through HOST2GMU_INTR_SET whatever the read returned, and a poisoned device is refused before the "
             "request -- and the driver's own timer sends the same request through HOST2GMU_INTR_SET before it "
             "touches the counter, waits for the answer, reads the counter only inside it, clears it either way and "
-            "leaves the CP counter unbracketed"
+            "leaves the CP counter unbracketed -- and NativeAdrenoGpuConfig carries the handle "
+            "the bracket needs, refusing half of one before the board is touched"
         )
     return 0
 

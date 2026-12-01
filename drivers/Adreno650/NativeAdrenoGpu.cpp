@@ -26,6 +26,11 @@ IOReturn NativeAdrenoGpu::start(const NativeAdrenoGpuBoard *board,
         (generation!=6 && !config->pwrup_reglist_iova) ||
         !config->clock.now_us || !config->start_timeout_us)
         return kIOReturnBadArgument;
+    /* A GMU handle is the bracket's second window: both directions or neither. Half a
+     * handle would leave the timestamp read unbracketed while the caller believed the
+     * domain had been woken, which is the one outcome the bracket exists to prevent. */
+    if(!config->gmu.write32 && (config->gmu.read32 || config->gmu.wait_us || config->gmu.cookie))
+        return kIOReturnBadArgument;
     started_=true;board_=*board;
     IOReturn status=board_.reserve(board_.cookie);
     if(status) {failed_=true;return status;}
@@ -59,6 +64,13 @@ IOReturn NativeAdrenoGpu::start(const NativeAdrenoGpuBoard *board,
     steps_=6;
     if(config->time.read32) {
         if((status=timer_.attach(&config->time,NativeAdrenoTimeGmu)))return fail(status);
+        /* The bracket is a second window and stays optional: a config that carries no
+         * GMU handle still reads the counter, it just cannot wake the domain first. A
+         * handle that is half filled was refused before reserve, so anything reaching
+         * here either names both directions or names nothing. */
+        if(config->gmu.write32) {
+            if((status=timer_.attachGmu(&config->gmu)))return fail(status);
+        }
         timerTimeOk_=true;
     }
     ready_=true;

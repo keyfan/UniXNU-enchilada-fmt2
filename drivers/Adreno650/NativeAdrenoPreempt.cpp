@@ -112,7 +112,13 @@ IOReturn NativeAdrenoPreempt::detach()
 /* Both rings' records as the CPU sees them: read pointer, write pointer, errno, info. */
 void NativeAdrenoPreempt::snapshot(volatile uint32_t *row,unsigned first) const
 {
+#if defined(__aarch64__)
     __asm__ volatile("dsb sy":::"memory");
+#else
+    /* dsb is an AArch64 instruction with no x86 spelling. The host tests build this
+     * file to reach the record writers, so the barrier is the only piece they skip:
+     * a host has one observer by construction, and there is nothing to order against. */
+#endif
     for(unsigned r=0;r<NativeAdrenoPreemptRingCount;++r) {
         const uint8_t *rec=rings_.record_cpu[r];
         row[first+r*4+0]=recordWord(rec,20);row[first+r*4+1]=recordWord(rec,24);

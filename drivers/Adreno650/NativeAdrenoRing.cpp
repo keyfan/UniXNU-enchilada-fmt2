@@ -422,6 +422,11 @@ IOReturn NativeAdrenoRing::attach(const NativeAdrenoRingIo *io,const NativeAdren
     IOReturn status=program();
     if(status)return status;
     seqno_=0;completed_=0;submissions_=0;
+    /* reset_pending_ stays FALSE here on purpose. a6xx_set_pagetable()'s entry ends with a CP_WAIT_REG_MEM on the perfcounter SRAM
+     * clear, and fix123 measured what that costs when it is spent on the first submission: the first self-test round read
+     * deadbeef deadbeef deadbeef (the CP executed nothing, parked in the wait) while the second round read all three markers.
+     * The entry is therefore spent only when a context actually changes (useContext) or after a restart -- which is mainline's
+     * own condition, `if (ctx->seqno == cur_ctx_seqno) return;`, with this ring's initial context standing for cur_ctx_seqno. */
     attached_=true;return kIOReturnSuccess;
 }
 /* A second ring of the same GPU: the CP has one ring register set, so this one programs none of it. Its base, read-pointer shadow

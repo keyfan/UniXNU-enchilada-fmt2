@@ -70,6 +70,15 @@ jobs:
         working-directory: device
         run: python scripts/run-board-tests.py
 
+      # The driver's own C++ tests were written for the macOS side and nothing built them: the first
+      # host build found four that did not compile and three that asserted what the driver never did.
+      # They run here now, with the IOKit-shaped stubs in drivers/Adreno650/tests/hoststub, so a
+      # regression in the ring, the CP init or the timer fails on a Linux runner rather than only on
+      # a developer's Mac.
+      - name: Build and run the driver host tests
+        working-directory: device
+        run: python scripts/run-driver-tests.py
+
       # The SoC layer owns the GPU/GMU OPP rows and the shared nodes the board tree references; the board
       # owns the startup table and the `/` level.  The two live in different repositories, no host has dtc,
       # and there is no dt-bindings on the include path either, so every parent clock, power domain and

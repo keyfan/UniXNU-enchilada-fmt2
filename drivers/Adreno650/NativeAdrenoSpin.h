@@ -21,6 +21,13 @@ static inline void native_adreno_spin_us(unsigned microseconds)
         ticksPerUs=one?one:1;
     }
     const uint64_t deadline=mach_absolute_time()+(uint64_t)microseconds*ticksPerUs;
+    /* `yield` is an AArch64 hint and has no x86 spelling, so the loop is empty where the
+     * instruction does not exist. The host tests build this header on x86_64, and a test
+     * that cannot be compiled is a test nobody runs. */
+#if defined(__aarch64__)
     while(mach_absolute_time()<deadline) __asm__ volatile("yield" ::: "memory");
+#else
+    while(mach_absolute_time()<deadline) { }
+#endif
 }
 #endif

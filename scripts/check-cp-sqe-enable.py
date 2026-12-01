@@ -106,7 +106,7 @@ def check_sequence(module, problems):
 
 
 def check_test(test, problems):
-    if "peer.writes[9]==0x0808 && peer.regs[0x0808]==1" not in test:
+    if "peer.writes[8]==0x0808 && peer.regs[0x0808]==1" not in test:
         problems.append(f"{TEST}: the a6xx case does not read CP_SQE_CNTL back after the base write")
     if "for(uint32_t reg:peer.writes)CHECK(reg!=0x0808);" not in test:
         problems.append(f"{TEST}: the a7xx case does not pin that it leaves CP_SQE_CNTL alone")
@@ -375,7 +375,7 @@ def check_protect(module, header, service, test, problems):
         ("CHECK(peer.writes[0]==0x084f && peer.regs[0x084f]==0xbu)", "the CP_PROTECT_CNTL value"),
         ("CHECK(peer.writes[1+slot]==0x0850+slot && peer.regs[0x0850+slot]==ranges[slot])",
          "the range table walk"),
-        ("CHECK((ranges[31]&0x3fffu)==0x1c00u && ((ranges[31]>>18)&0x3fffu)==0)",
+        ("CHECK((ranges[31]&0x3ffffu)==0x11c00u && (((ranges[31]&0x7fffffffu)>>18)&0x3fffu)==0)",
          "the open-ended last span"),
         ("init.protect(&no_write)==kIOReturnBadArgument && peer.writes.empty()",
          "the missing-write32 refusal"),

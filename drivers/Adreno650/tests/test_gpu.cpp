@@ -31,7 +31,12 @@ struct Registers {
     std::vector<uint32_t> values;
     std::vector<uint32_t> writes;
     unsigned publish=0,acquire=0,barriers=0;
-    Registers():values(0x10000,0){}
+    /* The GPU window is 0x40000 bytes (dts/enchilada.dts: gpu@5000000 +0x40000), and the
+     * always-on counter the timer reads sits at byte 0x14220 of it. The table used to be
+     * 0x10000 entries, so the very first timestamp read indexed past its end; the test
+     * never caught that because it was only ever built on the macOS side. One entry per
+     * byte offset is wasteful but keeps every pin below readable as an address. */
+    Registers():values(0x40000,0){}
 };
 static Registers regs;
 static uint32_t ringmem[8192],fencemem[1024];
@@ -46,6 +51,39 @@ static int acquire(void *c,volatile uint32_t *words,size_t bytes)
 {CHECK(c==&regs && words && bytes==sizeof(fencemem));++regs.acquire;return 0;}
 static int timeRead(void *c,uint32_t address,uint32_t *value)
 {CHECK(c==&regs && value && address<regs.values.size());*value=regs.values[address];return 0;}
+/* The bracket's two windows: the counter (GX domain, reachable through the GPU
+ * window only while the domain is up) and the request/answer pair (the GMU core
+ * window, always reachable). They are separate peers because they are separate
+ * windows on the device, which is the whole reason the handle is a second one. */
+struct TimePeer { uint32_t low=0,high=0; unsigned reads=0; };
+static TimePeer tpeer;
+static int timeGmuRead32(void *c,uint32_t address,uint32_t *value)
+{
+    CHECK(c==&tpeer && value);++tpeer.reads;
+    if(address==NativeAdrenoTimer::gmuLowOffset()){*value=tpeer.low;return 0;}
+    if(address==NativeAdrenoTimer::gmuHighOffset()){*value=tpeer.high;return 0;}
+    CHECK(0);return 1;
+}
+struct BracketPeer {
+    uint32_t info=0,last=0;
+    unsigned requests=0,clears=0,waits=0;
+    bool never_ack=false;
+};
+static BracketPeer bracket;
+static int bracket_write32(void *c,uint32_t address,uint32_t value)
+{
+    CHECK(c==&bracket && address==0x5194u*4u);
+    bracket.last=value;
+    if(value&(1u<<17)){++bracket.requests;if(!bracket.never_ack)bracket.info|=1u<<25;}
+    else if(value&(1u<<28)){++bracket.requests;if(!bracket.never_ack)bracket.info|=1u<<30;}
+    else if(value&(1u<<25)){++bracket.clears;bracket.info&=~(1u<<25);}
+    else if(value&(1u<<29)){++bracket.clears;bracket.info&=~(1u<<30);}
+    return 0;
+}
+static int bracket_read32(void *c,uint32_t address,uint32_t *value)
+{CHECK(c==&bracket && address==0x5192u*4u && value);*value=bracket.info;return 0;}
+static void bracket_wait_us(void *c,uint32_t microseconds)
+{CHECK(c==&bracket && microseconds==100u);++bracket.waits;}
 static unsigned start_pending=0;
 static uint64_t clock_us=0;
 static uint64_t now(void *c){CHECK(c==&board);return clock_us;}
@@ -73,6 +111,7 @@ static void reset(void)
     board=Board{};regs=Registers{};
     std::memset(ringmem,0xee,sizeof(ringmem));std::memset(fencemem,0,sizeof(fencemem));
     start_pending=1;clock_us=0;
+    tpeer=TimePeer{};bracket=BracketPeer{};
 }
 int main()
 {
@@ -89,7 +128,14 @@ int main()
         CHECK(regs.values[0x0800]==0x200000 && regs.values[0x0804]==0x208000);
         CHECK(regs.values[0x0802]==((12u)|(2u<<8)));
         CHECK((ringmem[2]>>16&0x7fu)==0x48 && ringmem[3]==0x14b);
-        CHECK(regs.values[0x0830]==0x300000 && regs.values[0x0038]==NativeAdrenoIrq::mask());
+        /* The enable set is the family's, but nothing services the line yet, so the driver
+         * programs it as ZERO (NativeAdrenoGpu.cpp: "a mask nobody clears leaves the
+         * level-triggered line high from the first IB onward"). This assertion used to
+         * expect NativeAdrenoIrq::mask(), which is the A7XX set the driver deliberately
+         * does not write here; it went unnoticed because this file was never built on the
+         * host. The two families are pinned instead of the one value. */
+        CHECK(regs.values[0x0830]==0x300000 && regs.values[0x0038]==0u);
+        CHECK(NativeAdrenoIrq::mask()!=NativeAdrenoIrq::maskA6xx());
         CHECK(regs.values[0x0807]==17);
         CHECK(gpu.start(&ops,&c)==kIOReturnBusy);
         CHECK(gpu.stop()==kIOReturnSuccess && !gpu.ready());
@@ -170,5 +216,51 @@ int main()
         CHECK(gpu.ring()->wait(fence,nullptr,0,nullptr)==NativeAdrenoRingFenceComplete);
         CHECK(gpu.stop()==kIOReturnSuccess);
     }
-    std::printf("PASS: 1 full lifecycle start/stop, 3 board-step failures, 3 real component failures and 6 argument refusals over software GPU registers and fake board power\n");
+    /* The timer carries the GMU handle when one is configured: the bracket then runs on
+     * every read, which is what a6xx_gmu_get_timestamp() does around its counter. */
+    {
+        reset();tpeer.low=0x9abcdef0u;tpeer.high=0x00000007u;
+        NativeAdrenoGpu gpu;NativeAdrenoGpuConfig c=config();
+        c.time={&tpeer,timeGmuRead32};
+        c.gmu={&bracket,bracket_read32,bracket_write32,bracket_wait_us,1u};
+        CHECK(gpu.start(&ops,&c)==kIOReturnSuccess && gpu.timer());
+        uint64_t ticks=0;
+        CHECK(gpu.timer()->read(&ticks)==kIOReturnSuccess);
+        CHECK(ticks==UINT64_C(0x000000079abcdef0));
+        CHECK(bracket.requests==1 && bracket.clears==1 && bracket.waits==0);
+        CHECK(bracket.last==(1u<<25)); /* the clear, and the legacy bit at that */
+        /* A GMU that never answers is a timeout and the counter is not read. The handle has
+         * to be bound here too: without it there is no bracket to time out on, and the read
+         * would succeed against a counter the domain never woke — the exact mistake the
+         * bracket exists to prevent, made by the test that is supposed to catch it. */
+        reset();bracket.never_ack=true;tpeer.low=0x9abcdef0u;tpeer.high=0x00000007u;
+        NativeAdrenoGpu unanswered;
+        NativeAdrenoGpuConfig u=config();
+        u.time={&tpeer,timeGmuRead32};
+        u.gmu={&bracket,bracket_read32,bracket_write32,bracket_wait_us,1u};
+        CHECK(unanswered.start(&ops,&u)==kIOReturnSuccess && unanswered.timer());
+        const unsigned before=tpeer.reads;
+        CHECK(unanswered.timer()->read(&ticks)==kIOReturnTimeout);
+        CHECK(tpeer.reads==before && bracket.clears==1 && bracket.waits==100);
+    }
+    /* Half a GMU handle is refused before the board is touched: a bracket the caller
+     * believes is running but which cannot be sent is worse than none. */
+    {
+        reset();NativeAdrenoGpu gpu;const NativeAdrenoGpuConfig c=config();
+        NativeAdrenoGpuConfig half=c;
+        half.gmu={&bracket,bracket_read32,nullptr,nullptr,1u}; /* reads, cannot write */
+        CHECK(gpu.start(&ops,&half)==kIOReturnBadArgument);
+        CHECK(!gpu.failed() && board.calls==0 && bracket.requests==0);
+        NativeAdrenoGpuConfig reader=c;
+        reader.gmu={&bracket,bracket_read32,nullptr,nullptr,1u};
+        reader.time.read32=nullptr; /* no counter at all: the handle is still half */
+        CHECK(gpu.start(&ops,&reader)==kIOReturnBadArgument);
+        /* A full handle with no counter window is not a refusal: the bracket only exists
+         * to protect a read, and there is no read. */
+        NativeAdrenoGpuConfig both=c;both.time.read32=nullptr;
+        both.gmu={&bracket,bracket_read32,bracket_write32,bracket_wait_us,1u};
+        CHECK(gpu.start(&ops,&both)==kIOReturnSuccess && gpu.timer()==nullptr);
+        CHECK(bracket.requests==0); /* nothing read, so nothing requested */
+    }
+    std::printf("PASS: 1 full lifecycle start/stop, 3 board-step failures, 3 real component failures, 6 argument refusals and the GMU timestamp bracket (bound, unanswered, half-filled) over software GPU registers and fake board power\n");
 }

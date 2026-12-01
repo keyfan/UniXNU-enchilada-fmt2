@@ -65,16 +65,21 @@ static NativeAdrenoRingClock clock_{&peer,now,idle};
 /* The GMU core window, one dword wide for this test. Every read advances the clock, so a condition that never
  * clears times out instead of spinning. */
 static int gmu_cookie=0;static uint32_t gmu_cxbusy=0;static unsigned gmu_reads=0;
+/* A failing GMU read is a different thing from a busy one, so the fake needs a flag for it. Setting the cookie's
+ * VALUE cannot express a failure: the cookie is only ever compared against its own address, so a non-zero value
+ * trips the assertion inside this function instead of making the read return an error. */
+static bool gmu_fail=false;
 static int gmu_read32(void *cookie,size_t at,uint32_t *value)
 {
     CHECK(cookie==&gmu_cookie && value && at==0x930c*4u);
     ++gmu_reads;clock_us+=1000;
+    if(gmu_fail)return 1;
     *value=gmu_cxbusy;return 0;
 }
 static NativeAdrenoRingGmu ring_gmu{&gmu_cookie,gmu_read32};
 static void reset(void)
 {
-    peer=Peer{};clock_us=0;
+    peer=Peer{};clock_us=0;gmu_cxbusy=0;gmu_reads=0;gmu_fail=false;
     for(auto &v:ring)v=0xdeadbeef;
     for(auto &v:fence)v=0xa5a5a5a5;
 }
@@ -251,10 +256,16 @@ int main()
         CHECK(r.wait(1,&clock_,1000,&observed)==NativeAdrenoRingFenceComplete);
         CHECK(r.detach()==kIOReturnSuccess);
     }
-    /* Every attach register-write failure leaves the ring unusable and owned. */
+    /* Every attach register-write failure leaves the ring unusable and owned.
+     * Six, not seven: program() writes CP_RB_BASE (two dwords), CP_RB_CNTL, CP_RB_RPTR_ADDR
+     * (two dwords) and CP_SCRATCH(2) — twelve dwords in six write32 calls. It used to make a
+     * seventh for CP_RB_WPTR, which this driver deliberately no longer zeroes (program()'s own
+     * comment: a zeroed WPTR parks the SQE in the packet-collection loop). The bound stayed at
+     * seven when that write went away, so the last iteration asserted a failure that could not
+     * happen — and nothing caught it, because this file is only ever built on the macOS side. */
     {
         unsigned cases=0;
-        for(unsigned failure=1;failure<=7;++failure) {
+        for(unsigned failure=1;failure<=6;++failure) {
             reset();NativeAdrenoRing r;peer.fail_write=failure;
             CHECK(attach(r)==kIOReturnIOError && r.poisoned());
             CHECK(r.detach()==kIOReturnBusy);
@@ -282,7 +293,7 @@ int main()
         peer.fail_acquire=peer.acquire+1;
         uint32_t observed=0;
         CHECK(r.wait(1,&clock_,10,&observed)==NativeAdrenoRingFencePoisoned && r.poisoned());++cases;
-        std::printf("PASS: 1 exact ring programming and submission, 1 wrap submission, 1 refused re-attach, 7 write/1 read attach failures and 4 post-commit poison cases over a software CP register peer (%u failure cases)\n",
+        std::printf("PASS: 1 exact ring programming and submission, 1 wrap submission, 1 refused re-attach, 6 write/1 read attach failures and 4 post-commit poison cases over a software CP register peer (%u failure cases)\n",
             cases);
     }
     {
@@ -327,26 +338,46 @@ int main()
         CHECK(peer.writes.size()==sizeof(expected)/sizeof(expected[0]));
         for(size_t i=0;i<peer.writes.size();++i)
             CHECK(peer.writes[i].first==expected[i][0] && peer.writes[i].second==expected[i][1]);
-        /* A framed submission: nineteen prologue words, the payload, then the plain fence. */
+        /* A framed submission with no context change: a6xx_submit()'s two CCU invalidates, the payload, then the plain fence.
+         * a6xx_set_pagetable()'s entry is NOT here, and that is deliberate: it ends in a CP_WAIT_REG_MEM on the perfcounter SRAM
+         * clear, and fix123 measured the first self-test round reading deadbeef deadbeef deadbeef because the first submission
+         * parked in that wait instead of running its IB. */
         const uint32_t words[4]={0x11111111,0x22222222,0x33333333,0x44444444};
         uint32_t end=0;
         CHECK(r.submitFramed(words,4,&end)==kIOReturnSuccess);
-        /* a6xx_set_pagetable()'s first-submission entry, then a6xx_submit()'s two CCU invalidates. */
-        CHECK(ring[0]==0x705f0001u && ring[1]==0u);      /* CP_SET_PROTECTED_MODE 0 */
-        CHECK(ring[2]==0x40050e01u && ring[3]==1u);      /* Type4 RBBM_PERFCTR_SRAM_INIT_CMD = 1 */
-        CHECK(ring[4]==0x70460001u && ring[5]==0x31);    /* CACHE_INVALIDATE (UCHE) */
-        CHECK(ring[6]==0x705f0001u && ring[7]==1u);      /* CP_SET_PROTECTED_MODE 1 */
-        CHECK(ring[8]==0x70460001u && ring[9]==0x18);    /* PC_CCU_INVALIDATE_DEPTH */
-        CHECK(ring[10]==0x70460001u && ring[11]==0x19);  /* PC_CCU_INVALIDATE_COLOR */
-        CHECK(ring[12]==0x70bc8006u && ring[13]==3u);    /* CP_WAIT_REG_MEM WRITE_EQ on 0x050f bit0 */
-        CHECK(ring[19]==0x11111111u && ring[22]==0x44444444u);
+        CHECK(ring[0]==0x70460001u && ring[1]==0x18);    /* PC_CCU_INVALIDATE_DEPTH */
+        CHECK(ring[2]==0x70460001u && ring[3]==0x19);    /* PC_CCU_INVALIDATE_COLOR */
+        CHECK(ring[4]==0x11111111u && ring[7]==0x44444444u);
         /* The fence is emitFence(), not the A7XX BV-thread form: CP_SCRATCH(2) = seqno (a Type4 write), then one
          * CP_EVENT_WRITE of four dwords whose event is CACHE_FLUSH_TS (0x04) with IRQ (bit 31), its address and the seqno. */
-        CHECK(ring[23]==0x48088501u && ring[24]==1u);
-        CHECK(ring[25]==0x70460004u && ring[26]==(0x04u|(1u<<31)));
-        CHECK(ring[27]==0x00108004u && ring[28]==0u && ring[29]==1u);
-        /* submitFramed's third argument is the fence number it assigned, and the submission is outstanding until it retires. */
+        CHECK(ring[8]==0x48088501u && ring[9]==1u);
+        CHECK(ring[10]==0x70460004u && ring[11]==(0x04u|(1u<<31)));
+        CHECK(ring[12]==0x00108004u && ring[13]==0u && ring[14]==1u);
         CHECK(end==1 && r.outstanding()==1);
+        /* Now the context actually changes, so a6xx_set_pagetable()'s entry is spent: protected mode off, the perfcounter SRAM
+         * init, the UCHE invalidate, protected mode back on, and the wait for the SRAM to clear -- then the same CCU pair,
+         * payload and fence behind it. Nineteen prologue words in all. */
+        r.useContext(1);
+        uint32_t at2=0;
+        CHECK(r.submitFramed(words,4,&at2)==kIOReturnSuccess && at2==2);
+        const uint32_t base=15;   /* the first submission occupied 15 words: 4 prologue + 4 payload + 7 fence */
+        CHECK(ring[base+0]==0x70df0001u && ring[base+1]==0u);      /* CP_SET_PROTECTED_MODE 0 */
+        CHECK(ring[base+2]==0x40050e01u && ring[base+3]==1u);      /* Type4 RBBM_PERFCTR_SRAM_INIT_CMD = 1 */
+        CHECK(ring[base+4]==0x70460001u && ring[base+5]==0x31);    /* CACHE_INVALIDATE (UCHE) */
+        CHECK(ring[base+6]==0x70df0001u && ring[base+7]==1u);      /* CP_SET_PROTECTED_MODE 1 */
+        CHECK(ring[base+8]==0x70bc8006u && ring[base+9]==3u);      /* CP_WAIT_REG_MEM WRITE_EQ on 0x050f bit0 */
+        CHECK(ring[base+15]==0x70460001u && ring[base+16]==0x18);  /* PC_CCU_INVALIDATE_DEPTH */
+        CHECK(ring[base+17]==0x70460001u && ring[base+18]==0x19);  /* PC_CCU_INVALIDATE_COLOR */
+        CHECK(ring[base+19]==0x11111111u && ring[base+22]==0x44444444u);
+        CHECK(ring[base+23]==0x48088501u && ring[base+24]==2u);
+        CHECK(ring[base+25]==0x70460004u && ring[base+26]==(0x04u|(1u<<31)));
+        CHECK(ring[base+27]==0x00108004u && ring[base+28]==0u && ring[base+29]==2u);
+        /* submitFramed's third argument is the fence number it assigned, and the submission is outstanding until it retires. */
+        CHECK(r.outstanding()==2);
+        /* One entry per context change, not one per submission: a third submission in the same context is CCU-only again. */
+        uint32_t at3=0;
+        CHECK(r.submitFramed(words,4,&at3)==kIOReturnSuccess && at3==3);
+        CHECK(ring[base+30]==0x70460001u && ring[base+31]==0x18);
     }
     /* The diagnostic override is reachable: set before attach(), it puts NO_UPDATE back into CP_RB_CNTL, which is
      * what makes fix122's measurement reproducible instead of a dead boot argument. */
@@ -402,10 +433,11 @@ int main()
         peer.regs[0x0201]=0;
         /* A null GMU adapter is a GMU that was never initialized, which a6xx_gmu_isidle() calls idle. */
         CHECK(r.idle(&clock_,nullptr,5000)==kIOReturnSuccess);
-        /* A failed GMU read is poison, not a timeout: the condition cannot be observed at all. */
-        gmu_cxbusy=0;gmu_cookie=1;
-        CHECK(r.idle(&clock_,&ring_gmu,5000)==kIOReturnNotReady && r.poisoned());
-        gmu_cookie=0;
+        /* A failed GMU read is poison, not a timeout: the condition cannot be observed at all. poison() answers
+         * kIOReturnIOError, so that -- not kIOReturnNotReady -- is what idle() returns for an unreadable condition. */
+        gmu_cxbusy=0;gmu_fail=true;
+        CHECK(r.idle(&clock_,&ring_gmu,5000)==kIOReturnIOError && r.poisoned());
+        gmu_fail=false;
         std::printf("PASS: a6xx_idle's three conditions (GMU CX busy, every RBBM_STATUS bit but bit 0, hang detect)\n");
     }
 }

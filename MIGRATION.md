@@ -4764,3 +4764,72 @@ read, the poisoned refusal before the request, the driver's bracket predicate, t
 positions in order, the timeout that returns before the counter, and twenty test pins.
 `work/tmp/gmu_timestamp_negatives.py` runs twenty-six mutations against it, all caught.
 
+## The driver's tests had never been built
+
+The GPU driver under `drivers/Adreno650` carries twenty-four host C++ test files.  They were
+written for the macOS side and nothing in this repository ever compiled them: `scripts/
+run-board-tests.py` covers `package/`, the workflow called it and stopped, and the driver's
+tests were run by hand on a developer's machine, if at all.  A test nobody builds is a claim
+nobody checks, and this round built them on the host to find out what the claim was worth.
+
+Four did not compile.  `test_gpumem` and three others included `IOKit/IOTypes.h`, which exists
+only on the macOS SDK; the first host stub for it then split the return codes from
+`drivers/Adreno650/tests/XnuMemoryFixture.h` (`kIOReturnBadArgument` was 2 in the stub and 1 in
+the fixture), so a value produced against the stub could never compare equal to the fixture's
+constant.  The stub now carries the fixture's numbers, with a comment saying why the two must
+agree.  `test_cpinit` initialised `NativeAdrenoCpInitConfig` with three fields where the
+structure has four and the default `generation = 0` selects the a7xx sequence, which is what
+those cases intend; seven initialisers gained the trailing zero.  `test_gmuplatform` built five
+of the six `ShengGmuWindows` after round 108 appended `ShengGmuPdcSeq`, so `bind()` refused at
+its first check.
+
+Three more compiled and asserted things the driver never did, which is the more interesting
+outcome:
+
+- `test_gpu` expected `NativeAdrenoIrq::mask()` in `RBBM_INT_0_MASK`.  `NativeAdrenoGpu.cpp:63`
+  deliberately calls `irq_.programMask(nullptr, generation == 6, false)`, and `serviced = false`
+  makes that function write zero: a mask nobody clears leaves the level-triggered line high
+  from the first indirect buffer onward.  The test now pins `0u` and checks that it differs
+  from the a6xx mask.
+- `test_gpu`'s fake register file was `0x10000` words, but the always-on counter the timer
+  reads sits at byte `0x14220`.  The first timestamp read in that test indexed past the end of
+  the vector and tripped the fake's own bounds check.  The file is now `0x40000` words, the
+  size of the GPU window the registers live in.
+- `test_gpu`'s "unanswered GMU" case built a config with no `gmu` field, so there was no
+  bracket to time out on and the read succeeded; the case made the exact mistake the bracket
+  exists to prevent.  It now binds a handle that never acknowledges.
+- `test_ring` looped to seven attach write failures where `program()` makes six calls (twelve
+  dwords: `CP_RB_BASE` twice, `CP_RB_CNTL`, `CP_RB_RPTR_ADDR` twice, `CP_SCRATCH(2)`; `CP_RB_WPTR`
+  is deliberately not written).  The seventh failure therefore produced no error, and the
+  assertion that followed had never been reached before.
+- `test_ring` also asserted the context-reset prologue on a ring that never changed context.
+  `reset_pending_` starts false and `useContext()` is what raises it, which matches mainline's
+  `if (ctx->seqno == a6xx_gpu->base.base.cur_ctx_seqno) return;`.  The test now pins the
+  CCU-only prologue of a first submission, switches context and pins the full nineteen-word
+  entry, then pins that a third submission in the same context is CCU-only again.
+- The same block compared `CP_SET_PROTECTED_MODE 0` against `0x705f0001`.  `AdrenoPM4Type7()`
+  sets bit 23 from `odd_bit(opcode)`, and `0x5f` has six set bits, so the word is `0x70df0001`.
+  The literal was wrong because the arm had never run.
+- `test_cpinit` read `CP_PROTECT` slot 31's length without masking bit 31 (which the
+  `A6XX_PROTECT_NORDWR` encoding shares with the flag), expected a log entry for a write that
+  was refused, and pinned the SP clock with the wrong polarity in two places.  Its
+  "failed raise" case asserted that nothing was written, but the second GMU write is the raise,
+  which happens after all 105 table rows; the case is now split into the drop and the raise.
+
+`scripts/run-driver-tests.py` builds and runs all ten with the stubs in
+`drivers/Adreno650/tests/hoststub`, and the workflow calls it next to the board tests.  The
+table is explicit, not discovered: a test's link set is a statement about the production code
+it exercises, and `test_ring` links the preemption record writer on purpose.  Three driver
+translation units are AArch64-only and are never linked here (`NativeAdrenoPreempt.cpp` is now
+guarded around its single `dsb`, `NativeAdrenoCpu.cpp` reads system registers, and the IOKit
+class implementations need the real IOKit).
+
+The panel that made the bracket reachable at all: `NativeAdrenoGpuConfig` gained
+`NativeAdrenoTimeGmuIo gmu`, and `NativeAdrenoGpu::start()` refuses half a handle before the
+board is touched ("both directions or neither"), then calls `timer_.attachGmu(&config->gmu)`
+only when the handle has a writer.  `scripts/check-gmu-timestamp.py` pins the field, the
+refusal, the conditional attach and the test's two bracket pins; the mutation suite is thirty
+cases, all caught.  The whole suite runs from a clean checkout:
+
+    python scripts/run-driver-tests.py
+    failures 0

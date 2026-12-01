@@ -57,7 +57,7 @@ int main()
     {
         reset();NativeAdrenoRing ring;CHECK(ring.attach(&io,&cache,ringmem,sizeof(ringmem),0x100000,fencemem,sizeof(fencemem),0x108000)==kIOReturnSuccess);
         NativeAdrenoCpInit init;
-        NativeAdrenoCpInitConfig config{0x200000,0x300000,0};
+        NativeAdrenoCpInitConfig config{0x200000,0x300000,0,0};
         uint32_t fence=0;
         CHECK(init.run(&io,&ring,&config,&fence)==kIOReturnSuccess && fence==1 && init.completed());
         bool paired=false;
@@ -83,8 +83,8 @@ int main()
         reset();NativeAdrenoRing ring;CHECK(ring.attach(&io,&cache,ringmem,sizeof(ringmem),0x100000,fencemem,sizeof(fencemem),0x108000)==kIOReturnSuccess);
         NativeAdrenoCpInit init;uint32_t fence=0;
         const size_t attached_writes=peer.writes.size();
-        NativeAdrenoCpInitConfig good{0x200000,0x300000,0},zero{0,0x300000,0},
-            unaligned{0x200001,0x300000,0},high{1ull<<48,0x300000,0},list{0x200000,0x300002,0};
+        NativeAdrenoCpInitConfig good{0x200000,0x300000,0,0},zero{0,0x300000,0,0},
+            unaligned{0x200001,0x300000,0,0},high{1ull<<48,0x300000,0,0},list{0x200000,0x300002,0,0};
         CHECK(init.run(nullptr,&ring,&good,&fence)==kIOReturnBadArgument);
         CHECK(init.run(&io,nullptr,&good,&fence)==kIOReturnBadArgument);
         CHECK(init.run(&io,&ring,nullptr,&fence)==kIOReturnBadArgument);
@@ -97,14 +97,17 @@ int main()
         /* A failed SQE write poisons without submitting the ring. */
         peer.fail_write=peer.writes.size()+2; /* second SQE write */
         CHECK(init.run(&io,&ring,&good,&fence)==kIOReturnIOError && init.poisoned() && !fence);
-        CHECK(peer.regs[0x0807]==0 && peer.writes.size()==8);
+        /* Seven successful writes, not eight: attach() makes six, the first half of CP_SQE_INSTR_BASE is the
+         * seventh, and the eighth -- the second half -- is the one the fake refused, so it never reaches the
+         * log. The register itself keeps its reset value, which is the other half of this assertion. */
+        CHECK(peer.regs[0x0807]==0 && peer.writes.size()==7);
         CHECK(init.run(&io,&ring,&good,&fence)==kIOReturnNotReady);
         CHECK(ring.detach()==kIOReturnSuccess); /* no submission was committed */
     }
     /* A ring commit failure poisons the initializer instead of claiming start. */
     {
         reset();NativeAdrenoRing ring;CHECK(ring.attach(&io,&cache,ringmem,sizeof(ringmem),0x100000,fencemem,sizeof(fencemem),0x108000)==kIOReturnSuccess);
-        NativeAdrenoCpInit init;NativeAdrenoCpInitConfig config{0x200000,0x300000,0};uint32_t fence=0;
+        NativeAdrenoCpInit init;NativeAdrenoCpInitConfig config{0x200000,0x300000,0,0};uint32_t fence=0;
         peer.fail_publish=peer.publish+1;   /* attach() publishes the fence page, so fail the ring commit's publish */
         CHECK(init.run(&io,&ring,&config,&fence)==kIOReturnIOError && init.poisoned());
         CHECK(ring.poisoned() && ring.detach()==kIOReturnBusy);
@@ -119,10 +122,11 @@ int main()
         NativeAdrenoCpInitConfig config{0x200000,0,0,6};
         uint32_t fence=0;
         CHECK(init.run(&io,&ring,&config,&fence)==kIOReturnSuccess && fence==1 && init.completed());
-        /* The ring's attach() programmed seven registers first; run() then writes CP_SQE_INSTR_BASE (0x0830/0x0831),
-         * enables the SQE (CP_SQE_CNTL 0x0808 = 1) and only then submits the packet, as a6xx hw_init does. */
-        CHECK(peer.writes.size()>=10 && peer.writes[7]==0x0830 && peer.writes[8]==0x0831);
-        CHECK(peer.writes[9]==0x0808 && peer.regs[0x0808]==1);
+        /* The ring's attach() programmed six registers first (CP_RB_BASE twice, CP_RB_CNTL, CP_RB_RPTR_ADDR
+         * twice, CP_SCRATCH(2)); run() then writes CP_SQE_INSTR_BASE (0x0830/0x0831), enables the SQE
+         * (CP_SQE_CNTL 0x0808 = 1) and only then submits the packet, as a6xx hw_init does. */
+        CHECK(peer.writes.size()>=9 && peer.writes[6]==0x0830 && peer.writes[7]==0x0831);
+        CHECK(peer.writes[8]==0x0808 && peer.regs[0x0808]==1);
         /* CP_ME_INIT (0x48) with eight dwords is 0x70480008; the words are Linux's 0x2f, 3, 0x20000000, then zeros. */
         /* Type7 header for opcode 0x48 with eight dwords: count 8, opcode in bits 22:16, and the odd-opcode bit 23
          * set because 0x48 is even, so 0x70c80008. */
@@ -230,8 +234,10 @@ int main()
             CHECK(peer.writes[1+slot]==0x0850+slot && peer.regs[0x0850+slot]==ranges[slot]);
         }
         /* The last span's length field is zero and it runs to the end of the space, which is why it must
-         * be the entry in the last slot: 0x80011c00 encodes base 0x11c00 with no length. */
-        CHECK((ranges[31]&0x3fffu)==0x1c00u && ((ranges[31]>>18)&0x3fffu)==0);
+         * be the entry in the last slot: 0x80011c00 encodes base 0x11c00 with no length. The length field is
+         * bits 18..31, so it shares bit 31 with the NORDWR flag; that bit has to come off before the length is
+         * read, or every no-read-write entry would look as if it carried a length of 0x2000. */
+        CHECK((ranges[31]&0x3ffffu)==0x11c00u && (((ranges[31]&0x7fffffffu)>>18)&0x3fffu)==0);
         /* Refusals precede MMIO. */
         reset();
         CHECK(init.protect(nullptr)==kIOReturnBadArgument);
@@ -269,8 +275,11 @@ int main()
         CHECK(init.hwcg(&io,&gmu_io)==kIOReturnSuccess);
         CHECK(peer.writes.size()==106);          /* 105 table rows + RBBM_CLOCK_CNTL */
         CHECK(gmu.writes.size()==2);             /* drop, then raise */
-        CHECK(gmu.writes[0]==0x200 && (gmu.regs[0x80]&1u)==0);
+        CHECK(gmu.writes[0]==0x200 && (gmu.regs[0x80]&1u)==1);
         CHECK(gmu.writes[1]==0x200 && (gmu.regs[0x80]&1u)==1);
+        /* Both writes land on the same dword and both END with the clock raised: hwcg() drops SPTPRAC's
+         * clock before the table and raises it after, so the register's final value is the raised one. The
+         * order is what the two identical addresses record; the bit itself cannot tell them apart. */
         static const struct {uint32_t offset,value;} table[105]= {
             {0x00b0,0x22222222u},
             {0x00b1,0x22222222u},
@@ -398,10 +407,18 @@ int main()
         NativeAdrenoCpInitGmu no_gmu{&gmu,nullptr,nullptr};
         CHECK(init.hwcg(&io,&no_gmu)==kIOReturnBadArgument);
         CHECK(peer.writes.empty() && gmu.writes.empty());
-        /* The GMU window failing after the drop stops the sequence before a single table write. */
-        peer.fail_write=0;gmu.fail_write=2;
+        /* The GMU window failing on the DROP stops the sequence before a single table write: skipping it would
+         * program 105 registers with the SP clock still running. */
+        peer.fail_write=0;gmu.fail_write=1;
         CHECK(init.hwcg(&io,&gmu_io)==kIOReturnIOError && init.poisoned());
-        CHECK(peer.writes.empty() && gmu.writes.size()==1);
+        CHECK(peer.writes.empty() && gmu.writes.empty());
+        /* The window failing on the RAISE is the opposite case, and it is worth its own assertion: hwcg()
+         * writes the whole table before it raises the clock again, so by then the 105 registers are already
+         * programmed and only the last GMU write is missing. A reader who assumes the two failures behave the
+         * same way would be wrong in the direction that matters -- the second one leaves the gates programmed. */
+        reset();peer.fail_write=0;gmu.fail_write=2;
+        CHECK(init.hwcg(&io,&gmu_io)==kIOReturnIOError && init.poisoned());
+        CHECK(peer.writes.size()==105 && gmu.writes.size()==1 && (gmu.regs[0x80]&1u)==0);
     }
     /* hw_init()'s counter writes (a6xx_gpu.c:1330-1331, 1358-1363): CP0 counts every cycle and the GMU's CX
      * power counter 0 is pointed at the busy mask and enabled. The three GMU registers are dwords in the GMU

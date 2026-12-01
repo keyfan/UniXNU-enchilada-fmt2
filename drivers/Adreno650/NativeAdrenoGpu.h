@@ -26,6 +26,12 @@ struct NativeAdrenoGpuConfig {
     NativeAdrenoRingIo mmio;           /* powered GPU register window */
     NativeAdrenoRingCache cache;       /* PoC publication for ring/fence */
     NativeAdrenoTimeIo time;           /* optional GPU counter window */
+    /* Optional GMU handle for the counter's bracket. `time` reads the counter,
+     * which lives in the GX domain; the request that wakes that domain is in the
+     * GMU's own window, so it cannot be reached through `time` -- see
+     * NativeAdrenoTimeGmuIo. Left zero, the timestamp is read unbracketed, which is
+     * what a GMU that has never been started can still answer. */
+    NativeAdrenoTimeGmuIo gmu;
     NativeAdrenoRingClock clock;       /* required: bounds the CP start wait */
     uint32_t start_timeout_us;         /* required: CP start fence timeout. Linux budgets ADRENO_IDLE_TIMEOUT, one
                                         * second (adreno_gpu.h:188), which NativeAdrenoCpStartTimeoutUs carries; a
