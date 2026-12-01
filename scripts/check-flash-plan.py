@@ -2,8 +2,8 @@
 """Hold the flash plan to the partition table and boot header the phone has.
 
 The first boot writes one partition and boots one image from memory:
-`payload.img` into the start of `system_a`, then `fastboot boot boot.img`, which
-leaves `boot_a` untouched.  Every number in the plan is a property of the
+`payload-gpu-off.img` into the start of `system_a`, then `fastboot boot boot.img`,
+which leaves `boot_a` untouched.  Every number in the plan is a property of the
 handset, not of a reference board: the size of each partition, the geometry of
 the FAT32 volume `system_a` already carries, the header fields of the stock
 `boot_a` image, the initrd window the firmware maps, and the sha256 of each stock
@@ -129,9 +129,14 @@ def check_flash_doc(text, problems):
     for needle in ("0x8454D000", "0x856FEF79", "17.7 MiB", "16 MiB", "32 MiB", "EDL"):
         need(text, needle, "docs/FLASHING.md", problems)
     need(text, "in_boot_image = false", "docs/FLASHING.md", problems)
-    payload_write = "fastboot flash system_a payload.img"
+    # The first boot writes the GPU-off volume: the image job builds two from
+    # one kernel and the one carrying gpu-bringup=0 is the one that belongs to
+    # the boot that has no console yet.
+    payload_write = "fastboot flash system_a payload-gpu-off.img"
+    payload_gpu_on = "payload-gpu-on.img"
     boot_boot = "fastboot boot boot.img"
     need(text, payload_write, "docs/FLASHING.md", problems)
+    need(text, payload_gpu_on, "docs/FLASHING.md", problems)
     need(text, boot_boot, "docs/FLASHING.md", problems)
     first = text.split("## The first boot", 1)[-1]
     if payload_write in first and boot_boot in first and first.index(boot_boot) < first.index(payload_write):

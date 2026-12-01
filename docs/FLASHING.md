@@ -11,7 +11,7 @@ from the recovery shell (`uid=0(root)`).
 | --- | --- | --- | --- |
 | `boot_a` | `/dev/block/sde11` | 64 MiB (131,072 x 512 B) | `boot.img`, only if it must be flashed; the first boots use `fastboot boot`, which writes nothing |
 | `boot_b` | `/dev/block/sde39` | 64 MiB (131,072 x 512 B) | untouched |
-| `system_a` | `/dev/block/sda13` | 2.79 GiB (5,857,280 x 512 B) | `payload.img` at offset 0: the 144 MiB `ENCHILADAESP` FAT32 volume |
+| `system_a` | `/dev/block/sda13` | 2.79 GiB (5,857,280 x 512 B) | `payload-gpu-off.img` (first boot) or `payload-gpu-on.img` (after the console) at offset 0: the 144 MiB `ENCHILADAESP` FAT32 volume |
 | `system_b` | `/dev/block/sda14` | 2.79 GiB (5,857,280 x 512 B) | untouched; it was the never-booted slot as of 2026-10-28 (`slot-successful:b:no`, `slot-retry-count:b:0`), and `system_a` is the one that already carries this volume |
 
 ## Why the boot image carries no ramdisk
@@ -96,11 +96,17 @@ no rollback at all.
    `fastboot getvar slot-successful:a` / `:b`. If `a` is not the successful slot,
    stop: the payload step below assumes `system_a` is the slot this phone does
    not boot.
-2. `fastboot flash system_a payload.img` -- the one partition write, and the only
-   step that changes the phone.
+2. `fastboot flash system_a payload-gpu-off.img` -- the one partition write, and
+   the only step that changes the phone. The image job builds two volumes from
+   the same kernel: `payload-gpu-off.img` carries `gpu-bringup=0` and is the one
+   that belongs to the first boot, because a collapsed GX rail or a wrong SMMU
+   bank takes the phone off the bus without a console line; `payload-gpu-on.img`
+   is the second boot, after the console has proved the kernel gets that far.
 3. `fastboot boot boot.img` -- no write. The firmware volume is in the kernel
    field and the ramdisk is empty by policy (see above).
 4. Capture the console from the serial output and the log ring.
+5. For the GPU attempt, flash `payload-gpu-on.img` to `system_a` and
+   `fastboot boot boot.img` again -- the same boot image, a different payload.
 
 `boot_a` is written only after a `fastboot boot` has reached the console, and
 only as a later step; the saved stock image restores it byte for byte (the exact

@@ -4896,8 +4896,8 @@ list on purpose, and `package.edk2_dir()` refuses to guess a tree), and makes
 the boot image with `--ramdisk none`: the firmware maps
 `0x8454D000-0x856FEF79` of initrd (17.7 MiB) and the payload volume is
 144 MiB, so a boot image that carried it would reset the SoC into EDL before
-any of this port's code ran. It uploads `payload.img` and `boot.img`, and a
-missing image is an error rather than a warning.
+any of this port's code ran. It uploads the two payload volumes and `boot.img`,
+and a missing image is an error rather than a warning.
 
 The header it asks for is the stock `boot_a` header measured in the section
 above: 4096-byte pages, kernel at 0x8000, tags at 0x100, header version 1,
@@ -4907,13 +4907,16 @@ commands, the pinned Mu-Silicium revision (which must equal
 `board.toml [firmware] revision`), the uploaded paths and the header fields --
 and with `--image` it reads a produced boot image and checks the magic, the
 header version, the kernel and tags addresses, that the ramdisk is empty and
-that the kernel fits. Eleven mutations under `work/tmp/image_job_negatives.py`
-are all caught: the job deleted, `--ramdisk none` dropped, the pinned revision
-changed, the page size halved in `board.toml`, `in_boot_image` turned back on,
-the boot image dropped from the upload, `if-no-files-found` relaxed to a
-warning, the header version raised to 2, the read-back step removed, the
-original header unpack restored, and the platform seed dropped from the payload
-step.
+that the kernel fits. Seventeen mutations under
+`work/tmp/image_job_negatives.py` are all caught: the job deleted, `--ramdisk
+none` dropped, the pinned revision changed, the page size halved in
+`board.toml`, `in_boot_image` turned back on, the boot image dropped from the
+upload, `if-no-files-found` relaxed to a warning, the header version raised to
+2, the read-back step removed, the original header unpack restored, the
+platform seed dropped from the payload step, the EDK II tree dropped, the
+GPU-off switch dropped, the GPU-on volume dropped from the upload, the two
+payload builds swapped, the RELEASE target dropped, and a patch the checkout
+does not carry put back in the list.
 
 The first dispatched run of that job died at the payload step with
 `the platform seed is not stored in any repository: pass --unique-chip-id HEX
@@ -4922,6 +4925,45 @@ The first dispatched run of that job died at the payload step with
 takes `secrets.UNIXNU_UNIQUE_CHIP_ID` when the repository has one and
 otherwise generates a random 32-bit seed and warns, which is what the format-1
 pipeline did -- a seed only has to be a seed, not this phone's identity.
+
+### The firmware is built RELEASE, and the patch list is the checkout's
+
+The first dispatched image job that got past the payload died at the firmware
+step with `error: can't open patch '.../uefi/Resources/MuPatches/mu-edk2-pcddxe-probe.patch'`.
+That entry came in with the format-2 scaffold from the format-1 tree, where it
+was a 2026-11-07 diagnostic -- four DEBUG prints on PcdDxe's entry path, to be
+"removed once answered".  It was answered: the DXE failure was the build
+target, not the PCD database.  And the file was never part of the pinned
+checkout's `Resources/MuPatches/`, so a pipeline that inherited the entry could
+not get past `git apply`.  The list is now exactly the four patches that exist
+in the checkout (`Auth-Service`, `Boot-Manager`, `Timer`, `Usb-Bus`), and
+`scripts/check-image-job.py` compares the list against that set instead of
+trusting the comment above it.
+
+The target is the second half.  `firmware.py` defaults to DEBUG, and the
+2026-11-07 bring-up measured what that means on this phone: the DXE dispatcher
+logged 14 LoadImage failures, every one Out of Resources, the DXE page pool ran
+out after APRIORI index 31, six architectural protocols were never installed
+and DxeCore asserted at DxeMain.c(581).  The community
+`boot-enchilada-2301.1` image starts because it is a RELEASE build.  The image
+job now passes `--target RELEASE`, and the checker refuses a job that does not.
+
+### One kernel, two volumes
+
+The image job builds the payload twice.  `payload-gpu-off.img` carries
+`--kernel-arg gpu-bringup=0` and belongs to the first boot; `payload-gpu-on.img`
+is the same kernel with the board's own arguments, for the boot after the
+console has proved the kernel reaches userland.  The order is the point: the
+GPU-off build runs first, is copied out, and only then does the second build
+overwrite `payload.img`.  A job that built the GPU-on volume first would ship
+two copies of the same image and hand the "first boot" the very thing this
+split exists to keep out of it -- a collapsed GX rail or a wrong SMMU bank
+takes the phone off the bus with no line to read.
+
+`scripts/check-image-job.py` holds both names, both upload paths and the
+build order; `scripts/check-flash-plan.py` holds `docs/FLASHING.md` to
+`fastboot flash system_a payload-gpu-off.img`.  The images are the artifact of
+the run, not of a comment.
 
 ### The boot image reader had never read a boot image
 

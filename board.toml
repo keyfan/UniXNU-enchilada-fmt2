@@ -161,19 +161,29 @@ revision = "8471e47f5248ebbffc2e6196b683204163efe155"
 #   Usb-Bus       survives a device disappearing mid-enumeration
 # AsmMacroLib.patch is deliberately absent: MdePkg/Include/AArch64/AsmMacroLib.h
 # already carries that fix in a newer form and applying the old patch undoes it.
+#
+# The format-1 tree also carried a fifth entry, mu-edk2-pcddxe-probe.patch, a
+# diagnostic that printed PcdDxe's entry path to answer the 2026-11-07 DXE
+# failure.  It is gone: the answer was the build target, not the PCD database
+# (see below), the probe was to be removed once it had answered, and the file
+# was never part of Resources/MuPatches/ in the pinned checkout, so a pipeline
+# that inherited the entry failed at `git apply` before it built anything.
 patches = [
   "Resources/MuPatches/Auth-Service.patch",
   "Resources/MuPatches/Boot-Manager.patch",
   "Resources/MuPatches/Timer.patch",
   "Resources/MuPatches/Usb-Bus.patch",
-  # Diagnostic only, 2026-11-07: DEBUG prints inside PcdDxe's entry path and
-  # inside the PCD database loader. The fifth boot reached the DXE self-check
-  # with six arch protocols missing, which means gEfiPcdProtocolGuid was never
-  # installed even though PcdDxe's as-built depex is TRUE and the identical
-  # depex works in the community boot-enchilada-2301.1 image. This probe is
-  # removed once the log says which of the two paths fails.
-  "Resources/MuPatches/mu-edk2-pcddxe-probe.patch",
 ]
+
+# The firmware is built RELEASE, and that is a measured property of this phone,
+# not a preference.  The 2026-11-07 bring-up built DEBUG (firmware.py's default
+# target) and the DXE dispatcher logged 14 LoadImage failures, every one Out of
+# Resources; the DEBUG PE images are several times larger, the DXE page pool ran
+# out after APRIORI index 31, six architectural protocols were never installed
+# and DxeCore asserted at DxeMain.c(581).  The community image
+# boot-enchilada-2301.1 is a RELEASE build and starts for that reason.  The
+# image job passes --target RELEASE and scripts/check-image-job.py holds it
+# there.
 
 # Submodules firmware.py initialises before the build.  Mu_Basecore is left out
 # on purpose: it is supplied separately (firmware.py:31 comment).  All five names

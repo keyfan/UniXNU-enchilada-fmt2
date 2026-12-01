@@ -37,6 +37,12 @@ MAGIC = b'ANDROID!'
 BOOTIMG = {'pagesize': 4096, 'kernel_offset': 0x8000, 'ramdisk_offset': 0x1000000, 'tags_offset': 0x100}
 IMAGE = {'header_version': 1, 'base': 0}
 PAYLOAD = {'size_mib': 144, 'volume': 'ENCHILADAESP', 'in_boot_image': False}
+FIRMWARE_PATCHES = [
+    'Resources/MuPatches/Auth-Service.patch',
+    'Resources/MuPatches/Boot-Manager.patch',
+    'Resources/MuPatches/Timer.patch',
+    'Resources/MuPatches/Usb-Bus.patch',
+]
 MU_SILICIUM = '8471e47f5248ebbffc2e6196b683204163efe155'
 
 
@@ -67,12 +73,16 @@ def check_job(text, board, problems):
         ('depends on the kernel job', 'needs: kernel'),
         ('only runs when dispatched', "if: github.event_name == 'workflow_dispatch'"),
         ('builds the payload from the kernel artifact', 'unixnu build payload --kernel "$kernel"'),
-        ('builds the firmware volume', 'unixnu build firmware --uefi ../uefi --edk2 ../uefi/Mu_Basecore'),
+        ('builds the firmware volume', 'unixnu build firmware --uefi ../uefi --edk2 ../uefi/Mu_Basecore --target RELEASE'),
         ('makes the boot image without a ramdisk', 'unixnu bootimg --fd "$fd" --ramdisk none'),
         ('downloads the kernel the kernel job built', 'name: kernel-macho'),
         ('uploads the images', 'name: boot-images'),
         ('treats a missing image as an error', 'if-no-files-found: error'),
-        ('uploads the payload volume', 'UniXNU-fmt2/out/**/payload/payload.img'),
+        ('names the GPU-off volume for the first boot', 'payload-gpu-off.img'),
+        ('builds the GPU-off volume with the switch off', '--kernel-arg gpu-bringup=0'),
+        ('names the GPU-on volume for the second boot', 'payload-gpu-on.img'),
+        ('uploads the GPU-off volume', 'UniXNU-fmt2/out/**/payload/payload-gpu-off.img'),
+        ('uploads the GPU-on volume', 'UniXNU-fmt2/out/**/payload/payload-gpu-on.img'),
         ('uploads the boot image', 'UniXNU-fmt2/out/**/boot/boot.img'),
         ('reads the boot image back with this checker', 'run-checks.py --stage image'),
         ('passes the payload the platform seed it needs', 'UNIXNU_UNIQUE_CHIP_ID'),
@@ -81,11 +91,29 @@ def check_job(text, board, problems):
         if needle not in job:
             problems.append(f'the image job {what} (missing {needle!r})')
 
+    # The GPU-off volume has to be the one built with the switch, and it has to
+    # be copied before the second build overwrites payload.img: a job that built
+    # the GPU-on volume first would ship two copies of the same image and the
+    # "first boot" would carry the GPU this order exists to keep out of it.
+    off = job.find('--kernel-arg gpu-bringup=0')
+    on = job.find('cp "$work/payload.img" "$work/payload-gpu-on.img"')
+    if off >= 0 and on >= 0 and off > on:
+        problems.append('the image job builds the GPU-on volume before the GPU-off one')
+
     pin = re.search(r'repository: Project-Silicium/Mu-Silicium\s*\n\s*path: uefi\s*\n\s*ref: ([0-9a-f]{40})', job)
     if not pin:
         problems.append('the image job does not check out Project-Silicium/Mu-Silicium at a full commit')
     elif pin.group(1) != board.get('firmware', {}).get('revision'):
         problems.append(f'the image job builds Mu-Silicium {pin.group(1)}, board.toml pins {board.get("firmware", {}).get("revision")}')
+
+    # The board's patch list is applied inside the Mu-Silicium checkout, so a
+    # name that is not one of that checkout's own files fails at `git apply`
+    # before anything is built.  The format-1 scaffold inherited a fifth entry
+    # for a diagnostic that had already answered and was never in
+    # Resources/MuPatches/; the list is now exactly the four that exist.
+    patches = board.get('firmware', {}).get('patches')
+    if patches != FIRMWARE_PATCHES:
+        problems.append(f'board.toml [firmware] patches is {patches!r}, the checkout carries {FIRMWARE_PATCHES!r}')
 
     boot = board.get('bootimg', {})
     for key, value in BOOTIMG.items():
