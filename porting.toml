@@ -446,7 +446,7 @@ evidence = [{ kind = "source", reference = "scripts/check-porting.py", result = 
 id = "diagnostics"
 status = "planned"
 components = []
-paths = ["MIGRATION.md", "scripts/check-early-boot-patches.py"]
+paths = ["MIGRATION.md", "scripts/check-early-boot-patches.py", "scripts/check-probe-knobs.py", "board.toml"]
 inputs = ["Format-1 boot-log emitter (U/G/C/S/L/B/W rows) and the probe-window reader.", "The framework's patch-xnu-entry-probe.py, which patches a COPY of the kernel and is not part of the build."]
 configuration = ["Diagnostics stay in the board package and are enabled from the payload command line.", "The entry probe repaints three frame-buffer squares from caves in the padding after __start; it is applied by hand to a kernel copy and never by the build."]
 procedure = ["Boot with the diagnostic log enabled and capture the boot log over the USB serial console.", "When no serial console is available, patch a kernel copy with the framework's patch-xnu-entry-probe.py --reset-delay N, wrap it into a payload volume, flash the volume to system_a and the format-1 boot-noramdisk.img to boot_a, and read the three squares off the menu screen."]
@@ -457,4 +457,5 @@ next_action = ["Port the boot-log emitter and the window reader into package/ an
 evidence = [
   { kind = "source", reference = "MIGRATION.md", result = "Documents the probe-window workflow, the Linux-only build constraint, and the measured three-square result: stage 1 and stage 2 paint, stage 3 resets six seconds after the MMU write, so the fault is after translation is on." },
     { kind = "source", reference = "scripts/check-early-boot-patches.py", result = "ok: the board's 8 XNU patches touch no file on the early-boot path, and the 9 shared patches that do are pinned by name and file -- so a hang between PE_init_platform and arm_vm_init is the arch profile's question, not this repository's" },
+    { kind = "source", reference = "scripts/check-probe-knobs.py", result = "Measured ok: the 6 entry-probe knobs reach the framework payload.py -- the probe is armed by panic_screen, entry_probe_reset_delay or entry_probe_reset_after, stage 4 is selected by the symbol alone, the delay is the fallback, and board.toml sets neither at the same time; seven mutations (the old double gate, the arming condition dropping the symbol, stage 4 selected by another key, both modes set, an unread key, a delay outside the parser range) each exit 1." },
 ]

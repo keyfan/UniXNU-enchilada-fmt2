@@ -337,17 +337,23 @@ kernel_args = [
 # 43034417057).  One instrument per run.
 panic_screen = false
 
-# Stage 3 of the entry probe: once the MMU is on the frame buffer is not
-# mapped yet, so the only signal that the CPU got past the MMU enable is a
-# reboot after this many seconds.  Stage 1 (blue) and stage 2 (magenta) were
-# both painted on the panel, which proves the kernel entry ran.
-# Explicitly disable the completed stage-4 reset experiment for local AND CI builds.
-# A value of 5 inserts PSCI SYSTEM_RESET after PE_init_platform and bypasses mark 2.
+# The entry probe has two reset modes and one rule: set ONE of them.
+#
+# Stage 3 (entry_probe_reset_delay, seconds): once the MMU is on the frame
+# buffer is not mapped yet, so the only signal that the CPU got past the MMU
+# enable is a reboot after this many seconds.  Stage 1 (blue) and stage 2
+# (magenta) were both painted on the panel, which proves the kernel entry ran.
+#
+# Stage 4 (entry_probe_reset_after, a symbol): the reset moves to just after
+# the first call to that symbol inside entry_probe_reset_in (default _arm_init),
+# so a reboot means the call returned.  This key alone arms the probe -- it does
+# not need the delay, and setting both is refused by scripts/check-probe-knobs.py.
+#
+# Both are off here.  The last completed experiment was "does PE_init_platform
+# return?", and the next one is "does arm_vm_init return?", which is written as
+# entry_probe_reset_after = "_arm_vm_init" for one run and then removed.
 entry_probe_reset_delay = 0
-# Stage 4 replaces stage 3: the reset moves to just after the first call to
-# PE_init_platform inside _arm_init, so a reboot means PE_init_platform
-# returned (the device-tree platform expert started and finished).
-# entry_probe_reset_after = "_PE_init_platform"
+# entry_probe_reset_after = "_arm_vm_init"
 [payload.adt]
 # SWEET.h uses NO_ECORE=1 and one logical SMP cluster. Preserve physical
 # E/P data in the hardware DTS but do not feed Apple AMP classes to this kernel.

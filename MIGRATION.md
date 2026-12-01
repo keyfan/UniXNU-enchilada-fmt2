@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: sixty-six checks in the table, `all-checks True` over
-the sixty-eight rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: sixty-seven checks in the table, `all-checks True` over
+the sixty-nine rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -5155,6 +5155,43 @@ and `[bootimg]` names no `dtb`, so `unixnu release` would have stopped at
 "device tree (--dtb) not found: None" one command after the payload that
 produced the file. The fallback uses that compiled tree when `--dtb` and
 `[bootimg] dtb` are both absent.
+
+## The probe knob that armed nothing
+
+`[payload]` in `board.toml` documents four entry-probe settings, and the code
+that reads them is not in this repository: it is the framework's
+`scripts/unixnu/payload.py`. That split is how a knob can exist, be documented,
+be set -- and reach nothing.
+
+The probe used to be armed by `panic_screen` or `entry_probe_reset_delay`, and
+stage 4 (`--reset-after SYMBOL`) was appended only when *both*
+`entry_probe_reset_delay` and `entry_probe_reset_after` were set. But the
+documented way to run stage 4 is to set the symbol and leave the delay at zero.
+That path took the `--no-reset` branch: no `--reset-after`, no stage 4, no
+probe at all -- the kernel went into the payload unpatched and the phone booted
+to the same crash. The run then reads as a result about the kernel when it is a
+result about the tool chain, which is the most expensive kind of wrong answer
+this port can produce.
+
+`payload.py` now selects by key rather than by pair: `entry_probe_reset_after`
+alone arms the probe and selects stage 4; `entry_probe_reset_delay` is the
+fallback branch; `--no-reset` is the branch where neither is set. So the two
+modes can never be sent together.
+
+`scripts/check-probe-knobs.py` reads the framework source and holds it to that
+contract, and reads this board's `[payload]` table to refuse a key the
+framework does not read, a delay outside the parser's 0..3600 range, and the
+two modes set at once:
+
+    ok: 6 entry-probe knob(s) reach the framework's payload.py -- the probe is
+    armed by panic_screen, entry_probe_reset_delay or entry_probe_reset_after,
+    stage 4 is selected by the symbol alone, the delay is the fallback, and
+    board.toml sets neither at the same time
+
+Seven mutations under `work/tmp/probe_knobs_negatives.py` are each caught: the
+old double gate restored, the arming condition dropping the symbol, stage 4
+selected by another key, the board setting both modes, the board setting a key
+nobody reads, and a delay outside the range.
 
 ## The page-table pool is sized in pages, and the board is sized in bytes
 
