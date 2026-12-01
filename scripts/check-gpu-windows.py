@@ -157,8 +157,12 @@ def check_driver(problems):
 
 # MIGRATION.md is a changelog that quotes the old sentence on purpose, so it is not scanned.
 DOCS = [ROOT / 'package/Sdm845GpuAttach.h', ROOT / 'package/README.md']
-DENIAL = re.compile(r'gmu_pdc_seq[^\n]{0,120}(is not used|not used by|unused)', re.I)
-USED = re.compile(r'gmu_pdc_seq[^\n]{0,200}(fourth|sequencer microcode|five sequencer|IS used)', re.I)
+DENIAL = re.compile(r'(gmu_pdc_seq|cx_mem)[^\n]{0,120}(is not used|not used by|unused)', re.I)
+USED_NAMES = ('gmu_pdc_seq', 'cx_mem')
+USED = {
+    'gmu_pdc_seq': re.compile(r'gmu_pdc_seq[^\n]{0,200}(fourth|sequencer microcode|five sequencer|IS used)', re.I),
+    'cx_mem': re.compile(r'cx_mem[\s\S]{0,240}(CX\s+misc window|ShengGmuCxMisc|is used too)', re.I),
+}
 
 
 def check_docs(problems):
@@ -170,12 +174,14 @@ def check_docs(problems):
         text = path.read_text(encoding='utf-8', errors='replace')
         for match in DENIAL.finditer(text):
             line = text.count('\n', 0, match.start()) + 1
-            problems.append(f'{path.name}:{line}: it says gmu_pdc_seq is not used, and the cold start writes its five microcode words through that window')
+            problems.append(f'{path.name}:{line}: it says {match.group(1)} is not used, but the kernel binds that window '
+                                    f'(the sequencer carries the five microcode words; cx_mem is ShengGmuCxMisc)')
         if path.name == 'Sdm845GpuAttach.h':
-            if not USED.search(text):
-                problems.append('package/Sdm845GpuAttach.h: it no longer says the PDC sequencer window is used, so the fourth window is undocumented')
-            else:
-                seen += 1
+            for name in USED_NAMES:
+                if not USED[name].search(text):
+                    problems.append(f'package/Sdm845GpuAttach.h: it no longer says the {name} window is used, so the window is undocumented')
+                else:
+                    seen += 1
     return seen
 
 

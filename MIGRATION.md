@@ -4450,6 +4450,17 @@ must still say the window is used. Two mutations under
 `work/tmp/gpu_windows_negatives.py` cover it — restoring the old denial, and
 removing the sentence while leaving the enum.
 
+The same header carried the same mistake one line up: `gpu reg[1] "cx_mem" is
+not used either`. It is the CX misc window — `NativeAdrenoService.cpp` maps
+`windows[1]` into `gmu_windows[ShengGmuCxMisc]` and the GMU platform reads and
+writes its bytes — so the sentence was wrong in the same direction. The
+checker now holds both names: `gmu_pdc_seq` and `cx_mem` may not be called
+unused in the attach header or in `package/README.md` (this file is exempt
+because it is the change log that has to quote the old sentence), and the
+header must keep saying that each is a window the kernel binds. Ten mutations
+cover the pair — the two old denials, the two sentences removed while leaving
+the enum, and the six window arithmetic cases from before.
+
 ## The CP can write any register, and by default it may
 
 `hw_init()`'s last act is `a6xx_set_cp_protect(gpu)` (`a6xx_gpu.c:1366`). Without it the command processor is

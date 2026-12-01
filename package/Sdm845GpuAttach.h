@@ -18,7 +18,9 @@
  *     PDC        0x0b280000 + 0x10000   (gmu reg[1], "gmu_pdc"; reg[2] "gmu_pdc_seq" is the fourth
  *                                        window: the cold start writes the five sequencer microcode
  *                                        words through it at dwords 0x0..0x4, so it IS used)
- *     GPU        0x05000000 + 0x40000   (gpu reg[0], "kgsl_3d0_reg_memory"; its reg[1] "cx_mem" is not used either)
+ *     GPU        0x05000000 + 0x40000   (gpu reg[0], "kgsl_3d0_reg_memory"; reg[1] "cx_mem" is the CX
+ *                                        misc window the GMU platform binds as ShengGmuCxMisc, so it
+ *                                        is used too)
  *     GCC        0x00100000 + 0x1f0000  (gcc)
  *     GPUCC      0x05090000 + 0x9000    (gpucc)
  *     adreno SMMU 0x05040000 + 0x10000  (adreno_smmu)
