@@ -112,10 +112,13 @@ host; the two hashes agree:
 | --- | --- | --- |
 | `boot_a` | `oneplus6-ios/work/device-backup/boot_a.stock.img` | `8b6b62d619122a4a5ecf8cf18a068b017ec06a6cd2a89f0ea26167db6523beff` |
 | `boot_b` | `oneplus6-ios/work/device-backup/boot_b.stock.img` | `81845a81da542db512de6d0c6736e4e7fd65d84486c633df9c9f4297d8b795b7` |
-| `dtbo_a` (hashed, not written) | not saved | `34c44c67b498af5bdafcb71c9ed5854f5b186d2cceb6ebbc23b064bb38007159` |
+| `dtbo_a` (hashed, not written) | `oneplus6-ios/work/device-backup/dtbo_a.stock.img` | `34c44c67b498af5bdafcb71c9ed5854f5b186d2cceb6ebbc23b064bb38007159` |
 
-Both saved files are 67,108,864 bytes, the whole partition: the trailing bytes
-are zeros, not a cut image.
+Both saved boot files are 67,108,864 bytes, the whole partition: the trailing
+bytes are zeros, not a cut image. `dtbo_a.stock.img` is 8,388,608 bytes, also
+the whole partition. The device tree this port reads (`enchilada-live.dtb`,
+556,638 bytes) is the entry the bootloader selected out of that table, not the
+table itself.
 
 Restore a slot from the host:
 
