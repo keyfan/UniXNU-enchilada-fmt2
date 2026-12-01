@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: seventy-two checks in the table, `all-checks True` over
-the seventy-four rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: seventy-three checks in the table, `all-checks True` over
+the seventy-five rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -5828,3 +5828,53 @@ it names -- this check proves the two agree, not that either was tested on the p
 It also cannot see a local module that the lock was supposed to pin but never did;
 that case still reports as before, which is why the message stays in the output for
 genuinely unpinned sources.
+
+## The cold start's order is a gate now
+
+The host doubles answer every write with the value just written, and none of them can
+see order. A boot register written before the one it must follow, a read-back that
+was quietly dropped, a reset pulse released before the log index was set -- each
+still passes every C test in this repo, and each is a cold start that never returns
+from `a6xx_gmu_start()`.
+
+`scripts/check-gmu-start-sequence.py` reads `package/Sdm845Gmu.c` instead of running
+it. It holds four groups of facts:
+
+- the phase numbers are 1..8 in that order, with phase 8 immediately before the
+  success return -- the phase a failure reports is how a cold start is diagnosed;
+- phase 5 writes `a6xx_gmu_fw_start()`'s twelve registers in its order with its
+  values (`0`, `2`, the HFI table address, `1`, `FENCE_RANGE`, `0x4052`, the repacked
+  chip id, the log address and length, the three bus/cache enables, and `0x9c40400`),
+  and then reads the same list back;
+- phase 6 is assert -> log index -> release, and the SPTPRAC timeout is still
+  swallowed the way `a6xx_gmu_fw_start` logs it and carries on;
+- phase 7 writes `GMU_HFI_CTRL_INIT` and polls `GMU_HFI_CTRL_STATUS` before
+  `check_faults()`, and the post-handshake pair clears `GMU2HOST` then masks it with
+  `~CM3_FATAL` only.
+
+The last rule is the one worth a paragraph. `a6xx_gmu_gfx_rail_on()` votes
+`gx_arc_votes[nr_gpu_freqs - 1]` -- the highest level, which is the LAST row of a
+table whose row 0 is the off entry. The board's `Sdm845GmuBuildStartup` builds that
+table from `gpu_hz[8] = {0, 257000000, 342000000, 414000000, 520000000, 596000000,
+675000000, 710000000}` and `gpu_level[8] = {0, 64, 128, 192, 256, 320, 384, 416}`, so
+`config->gpu[config->gpu_count - 1].vote` is the 710 MHz row. A descending table, or
+a vote taken from row 0, would ask the RPMh for the off level's arc vote while the
+rail is coming up.
+
+Its measured line:
+
+    ok: the cold start runs phases 1..8 in order, writes a6xx_gmu_fw_start's twelve
+    boot registers and values and reads them back, pulses the reset around the log
+    index, starts the HFI before checking the faults, clears and masks GMU2HOST after
+    a successful handshake, and votes the highest row of an ascending OPP table
+
+Eleven mutations cover it (`work/tmp/gmu_start_sequence_negatives.py`): two boot
+registers swapped, `CM3_CFG` changed to `0x4050`, the fence range's top bit dropped,
+the read-back comparison disabled, the reset pulse reordered, the fault check
+replaced by success, the mask changed to `~0u`, the vote taken from row 0, the OPP
+table written descending, the SPTPRAC timeout made fatal again, and a phase number
+skipped. All are caught, and the clean tree passes before and after.
+
+The limit: this pins the sequence the source describes, not the one the silicon will
+execute. A register whose value is right and whose address decode is wrong still
+passes here; only the phone can settle that.

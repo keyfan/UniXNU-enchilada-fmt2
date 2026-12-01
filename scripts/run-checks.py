@@ -108,6 +108,7 @@ CHECKS = [
     ("gpu-windows", "check-gpu-windows.py", [], ("pre",), True),
     ("hfi-wire", "check-hfi-wire.py", [], ("pre",), False),
     ("gmu-hfi-budget", "check-gmu-hfi-budget.py", [], ("pre",), False),
+    ("gmu-start-sequence", "check-gmu-start-sequence.py", [], ("pre",), False),
     ("adt-contract", "check-adt-contract.py", [], ("pre",), False),
     ("boot-args", "check-boot-args.py", [], ("pre",), False),
     ("kernel-args", "check-kernel-args.py", [], ("pre",), False),
