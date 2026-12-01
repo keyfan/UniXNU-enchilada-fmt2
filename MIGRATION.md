@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: sixty-five checks in the table, `all-checks True` over
-the sixty-seven rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: sixty-six checks in the table, `all-checks True` over
+the sixty-eight rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -5155,6 +5155,49 @@ and `[bootimg]` names no `dtb`, so `unixnu release` would have stopped at
 "device tree (--dtb) not found: None" one command after the payload that
 produced the file. The fallback uses that compiled tree when `--dtb` and
 `[bootimg] dtb` are both absent.
+
+## The page-table pool is sized in pages, and the board is sized in bytes
+
+`native-4k-bootstrap-capacity.patch` reserves a pool of `BOOTSTRAP_TABLE_SIZE`
+bytes for the small tables `start.s` builds with the MMU still off, and teaches
+the assembler to stop at the end of it:
+
+    add $6, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
+    cmp $4, $6
+    b.hs Lbootstrap_tables_exhausted
+
+Stopping there is the safe choice, but it is also silent: the MMU is off,
+nothing can print, and the CPU spins in `Lbootstrap_tables_exhausted` until the
+watchdog resets the phone. From the outside that is a kernel that never
+started, which is exactly the symptom this port spent a month on. So the pool
+is a hardware fact and not a constant. At 4 KiB with 2 MiB blocks one table
+covers 1 GiB, and the mapping needs
+
+    two roots  +  tables(0x80000000, dram)  +  tables(0xfffffff007004000, dram)
+
+The physical base is gigabyte-aligned; the kernel's virtual base is not -- it
+sits `0x07004000` into a gigabyte, so its mapping needs one more table than the
+physical one. For this board, `0x80000000 + 0x17d4a0000`, that is 2 + 6 + 7 =
+15 of the 16 pages the patch reserves, one to spare.
+
+`scripts/check-bootstrap-pool.py` holds that arithmetic to `board.toml`, to the
+patch's own define and to the kernel's link address, and prints the slack:
+
+    ok: the 4 KiB bootstrap pool's 16 pages cover the 15 the mapping of
+    0x80000000+0x17d4a0000 needs (2 roots, 6 physical tables, 7 virtual tables
+    from 0xfffffff007004000) with 1 to spare
+
+It is worth pinning because the number that used to be in this file would not
+have fit. `payload.dram_size` claimed `0x1fc8a0000` for a few rounds -- 133 MiB
+of memory the phone does not decode -- and that mapping needs 2 + 8 + 9 = 19
+pages: the pool would have been exhausted before the MMU came on, and the phone
+would have looped with no console at all. The same is true of an 8 GiB board.
+Six mutations under `work/tmp/bootstrap_pool_negatives.py` are each caught: the
+old overclaim, an 8 GiB size, a pool cut to 14 pages, the cursor branch removed,
+and the end-of-pool arithmetic no longer derived from `BOOTSTRAP_TABLE_BYTES`.
+
+The magenta bar in the next section is the empirical half of the same fact: it
+only appears if the tables were built -- i.e. if the pool was not exhausted.
 
 ## The kernel does reach the MMU, and the screen says so
 
