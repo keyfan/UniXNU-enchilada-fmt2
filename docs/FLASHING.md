@@ -63,6 +63,24 @@ These are exactly the values in `board.toml` `[bootimg]` (`pagesize = 4096`,
 and `[bootimg.image]` (`header_version = 1`, `base = 0x0`). The bootloader that
 must load this port's image is the one that loaded that image.
 
+## The same steps, executed
+
+The three commands above are also a program, so the guards are checked rather
+than remembered:
+
+```
+python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img --dry-run
+python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img
+```
+
+It refuses before writing anything unless there is exactly one fastboot
+device, `current-slot` is `a`, `slot-successful:a` is `yes`,
+`max-download-size` can hold 144 MiB in one transfer, the payload is exactly
+the volume size, and the boot image is `ANDROID!` with 4096-byte pages,
+header version 1 and no ramdisk. `--selftest` exercises every refusal against
+a fake fastboot; `scripts/check-flash-plan.py` runs that selftest on every
+check pass.
+
 ## Rollback baseline
 
 Both stock boot images were pulled off the phone and hashed on it and on this

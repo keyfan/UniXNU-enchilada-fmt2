@@ -157,6 +157,34 @@ def check_baseline(text, problems):
         need(text, field, "docs/device-baseline.md", problems)
 
 
+def check_tool(problems):
+    """The runbook's executable form must refuse what the prose refuses.
+
+    docs/FLASHING.md is what a person reads; scripts/flash-first-boot.py is
+    what runs.  The tool carries its own selftest against a fake fastboot, and
+    this imports the file the way a caller would, so a syntax error or a guard
+    that stopped refusing is a failure here rather than at the phone.
+    """
+    import importlib.util
+    path = ROOT / "scripts" / "flash-first-boot.py"
+    spec = importlib.util.spec_from_file_location("flash_first_boot", path)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as error:  # noqa: BLE001 - any import failure is the finding
+        problems.append(f"scripts/flash-first-boot.py does not import: {error}")
+        return
+    for label, value, wanted in (
+            ("the tool writes the payload volume's size", getattr(module, "PAYLOAD_BYTES", None), 144 * 1024 * 1024),
+            ("the tool writes system_a", getattr(module, "FLASH_TARGET", None), "system_a"),
+            ("the tool boots the slot the plan assumes", getattr(module, "BOOT_SLOT", None), "a"),
+    ):
+        if value != wanted:
+            problems.append(f"{label}: {value!r}, not {wanted!r}")
+    for problem in module.selftest():
+        problems.append(f"scripts/flash-first-boot.py: {problem}")
+
+
 def main():
     problems = []
     try:
@@ -171,6 +199,7 @@ def main():
         check_payload(board.get("payload", {}), problems)
     check_flash_doc(flash, problems)
     check_baseline(baseline, problems)
+    check_tool(problems)
     for problem in problems:
         print(f"FAIL: {problem}")
     if problems:
@@ -180,8 +209,10 @@ def main():
           "step writes, the stock boot header is ANDROID! / 4096-byte pages / header version 1 with kernel at "
           "0x8000 and ramdisk at 0x1000000, [bootimg] matches it field for field, the payload is kept out of "
           "the boot image because the firmware maps only 0x8454D000-0x856FEF79 (17.7 MiB) of initrd, the "
-          "first boot writes system_a and then boots the image without touching boot_a, and every partition "
-          "this plan does write has its stock copy saved and hashed")
+          "first boot writes system_a and then boots the image without touching boot_a, every partition "
+          "this plan does write has its stock copy saved and hashed, and scripts/flash-first-boot.py refuses "
+          "what the prose refuses: a b-slot phone, an unsuccessful slot, a transfer limit below the payload, "
+          "and a boot image that is v0, carries a ramdisk or carries no kernel")
     return 0
 
 

@@ -4872,6 +4872,24 @@ removed, the timebase disagreeing with the timer, `cpu@7` removed, `cpu@3`
 pointing at another core, a CPU without `reg`, the PSCI method removed, and a
 board `/cpus` override.
 
+## The first boot is a program, not a paragraph
+
+`docs/FLASHING.md` says what the first boot is: write the payload volume to
+`system_a`, boot the image, never touch `boot_a`.  A document cannot refuse,
+so `scripts/flash-first-boot.py` is the same runbook with the guards in code:
+exactly one fastboot device, `current-slot` = a, `slot-successful:a` = yes, a
+`max-download-size` that holds 144 MiB in one transfer, a payload of exactly
+the volume's size, and a boot image that is `ANDROID!` with 4096-byte pages,
+header version 1 and no ramdisk.  Anything else stops before the first write.
+
+Its `selftest()` runs every refusal against a fake fastboot once inside the
+program and again on every `scripts/check-flash-plan.py` pass, so a guard that
+stopped refusing fails the gate rather than the phone.  The first version of
+the tool had two defects the selftest caught: `getvar slot-successful:a`
+returned `a: yes` because the parser split on the first colon in the variable
+name, and the v0 mutation wrote into the os_version word instead of the
+header-version word.  Both were invisible until something exercised them.
+
 ## The image job is the only step that makes something flashable
 
 The kernel job compiles a Mach-O and uploads it. Nothing in this repository
