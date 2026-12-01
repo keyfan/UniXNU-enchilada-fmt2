@@ -90,10 +90,11 @@ if the corners, the MDP rate table, the request shape, the layout or the join
 drift.
 
 The count that matters for the resolver is the `[kernel] archives` array in
-`board.toml`; today it has 8 entries (2 arch, 3 components, 3 scripts). The
+`board.toml`; today it has 8 entries (4 components, 4 scripts). The
 remaining 17 are tracked here rather than silently added, because an archive
 entry that names a missing script fails the tree assembly rather than the
-resolution step.
+resolution step. Row 25 covers two of the eight: the `Adreno650` component and
+the board GMU archive `build-enchilada-gmu.py`, which its plan cell names.
 
 Which scripts a name resolves to is worth stating: the kernel build looks a
 builder up by name in the assembled tree's `scripts` directory, and `unixnu

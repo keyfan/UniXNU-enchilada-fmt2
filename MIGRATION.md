@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: sixty-two checks in the table, `all-checks True` over
-the sixty-four rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: sixty-three checks in the table, `all-checks True` over
+the sixty-five rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -5283,3 +5283,29 @@ tree prints:
     phantom, every object named after its source) into build/enchilada-gmu/libEnchiladaGmu.a,
     which board.toml force-loads, and the Adreno 650 reference (A650Gmu.c, A650Gmu.h) is
     marked 'REFERENCE ONLY' and compiled nowhere
+
+## The archive plan is a plan, not a paragraph
+
+`ARCHIVES.md` maps each of the twenty-five format 1 `[kernel] archives` entries to a format 2
+disposition and a status, and the status column is the only place that says which rows are
+already in `board.toml`. It had drifted twice at once: seven rows said "in board.toml" while
+the array held eight entries (row 25 carries two -- the `Adreno650` component and the board GMU
+archive `build-enchilada-gmu.py`, named only in passing inside its plan cell), and the sentence
+under the table called the eight entries "2 arch, 3 components, 3 scripts" when the list is
+four components and four scripts. Both numbers add to eight, which is exactly why the wrong
+one survived review.
+
+`scripts/check-archives-plan.py` now checks the plan against the file it plans: the rows are
+1..25 in order, every `component:` entry in `[kernel] archives` has an "in board.toml" row
+that names it, every script entry is named by a row or is one of the three "keep (arch
+archive)" rows whose order is the format 1 list's, and the three prose counts (entries,
+remaining, still "port") are recomputed from the table and the array. Eight mutations under
+`work/tmp/archives_plan_negatives.py` are each caught, and the untouched tree prints:
+
+    ok: ARCHIVES.md maps the 25 format 1 entries one to a row, all 8 [kernel] archives entries
+    have an "in board.toml" row that names them (4 components, 4 scripts), 17 rows are still
+    tracked here and the port count agrees
+
+The point is not the arithmetic. It is that the seventeen rows still to port are the objective's
+"archive plan", and a plan whose own status column cannot be trusted is how a migration stalls
+without anyone noticing: the work looks done in the paragraph that describes it.
