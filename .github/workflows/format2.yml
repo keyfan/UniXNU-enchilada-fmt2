@@ -279,3 +279,150 @@ jobs:
             UniXNU-fmt2/out/**/kernel/kernel.macho
             UniXNU-fmt2/out/**/kernel/*.json
           if-no-files-found: warn
+
+  # The only job in this repository that produces something that can be
+  # flashed: the payload volume (a 144 MiB FAT32 ESP carrying this build's
+  # kernel.macho and its ADT) and the boot image (boot shim + firmware volume,
+  # no ramdisk).  It runs only when asked, because it builds the firmware
+  # volume as well, and it reuses the kernel artifact of the run it belongs to
+  # rather than compiling a second one.
+  image:
+    if: github.event_name == 'workflow_dispatch'
+    needs: kernel
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Check out the UniXNU fork
+        uses: actions/checkout@v4
+        with:
+          repository: keyfan/UniXNU-fmt2
+          path: UniXNU-fmt2
+          token: ${{ secrets.GITHUB_TOKEN }}
+          submodules: recursive
+
+      - name: Check out the SDM845 SoC layer
+        uses: actions/checkout@v4
+        with:
+          repository: keyfan/UniXNU-sdm845-common
+          path: UniXNU-sdm845-common
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      # The firmware volume is built from this checkout; board.toml
+      # [firmware] revision pins the same commit, and firmware.py reads the
+      # checkout's log to stamp the build.
+      - name: Check out the pinned Mu-Silicium
+        uses: actions/checkout@v4
+        with:
+          repository: Project-Silicium/Mu-Silicium
+          path: uefi
+          ref: 8471e47f5248ebbffc2e6196b683204163efe155
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore the Linux toolchain
+        id: toolchain-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/unixnu-toolchain
+          key: unixnu-toolchain-${{ runner.os }}-${{ hashFiles('UniXNU-fmt2/scripts/linux/setup-toolchain.py') }}
+
+      - name: Install the host packages
+        if: steps.toolchain-restore.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          python3 UniXNU-fmt2/scripts/linux/setup-toolchain.py --print-packages |
+          while IFS= read -r command; do
+            [ -n "$command" ] || continue
+            echo "+ $command"
+            sudo env DEBIAN_FRONTEND=noninteractive bash -c "$command"
+          done
+
+      - name: Install the Linux toolchain
+        if: steps.toolchain-restore.outputs.cache-hit != 'true'
+        run: |
+          sudo python3 UniXNU-fmt2/scripts/linux/setup-toolchain.py
+          mkdir -p "${{ runner.temp }}/unixnu-toolchain"
+          sudo tar -C / -czf "${{ runner.temp }}/unixnu-toolchain/opt-unixnu-linux.tgz" \
+            opt/unixnu-linux usr/bin/xcrun usr/bin/plutil usr/bin/codesign
+
+      - name: Save the Linux toolchain
+        if: steps.toolchain-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/unixnu-toolchain
+          key: unixnu-toolchain-${{ runner.os }}-${{ hashFiles('UniXNU-fmt2/scripts/linux/setup-toolchain.py') }}
+
+      - name: Unpack the cached toolchain
+        if: steps.toolchain-restore.outputs.cache-hit == 'true'
+        run: sudo tar -C / -xzf "${{ runner.temp }}/unixnu-toolchain/opt-unixnu-linux.tgz"
+
+      - name: Download the kernel this run built
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-macho
+          path: kernel
+
+      - name: Select the defconfig
+        working-directory: device
+        run: python ../UniXNU-fmt2/unixnu defconfig enchilada_defconfig -D "$PWD"
+
+      - name: Fetch modules
+        working-directory: device
+        run: python ../UniXNU-fmt2/unixnu fetch -D "$PWD"
+
+      - name: Assemble the build tree
+        working-directory: device
+        run: python ../UniXNU-fmt2/unixnu tree -D "$PWD"
+
+      # The volume is 144 MiB of FAT32 written with mformat/mcopy, which the
+      # toolchain installs; the kernel is the artifact of the kernel job, and
+      # the ADT is generated from board.toml against the compiled device tree.
+      - name: Build the payload volume
+        working-directory: device
+        run: |
+          set -euo pipefail
+          kernel="$(find "$GITHUB_WORKSPACE/kernel" -name kernel.macho | head -1)"
+          [ -n "$kernel" ] || { echo "::error::the kernel job produced no kernel.macho"; exit 1; }
+          python ../UniXNU-fmt2/unixnu build payload --kernel "$kernel" -D "$PWD"
+
+      - name: Build the firmware volume
+        working-directory: device
+        timeout-minutes: 120
+        run: python ../UniXNU-fmt2/unixnu build firmware --uefi ../uefi -D "$PWD"
+
+      # No ramdisk: the firmware maps only 0x8454D000-0x856FEF79 of initrd
+      # (17.7 MiB), and the payload volume is 144 MiB.  See the [payload]
+      # in_boot_image comment in board.toml and docs/FLASHING.md.
+      - name: Build the boot image
+        working-directory: device
+        run: |
+          set -euo pipefail
+          fd="$(find ../uefi/Build/enchiladaPkg -name SILICIUM_UEFI.fd | head -1)"
+          [ -n "$fd" ] || { echo "::error::the firmware job produced no SILICIUM_UEFI.fd"; exit 1; }
+          python ../UniXNU-fmt2/unixnu bootimg --fd "$fd" --ramdisk none -D "$PWD"
+
+      - name: Report the images
+        run: |
+          set -euo pipefail
+          find UniXNU-fmt2/out -name 'payload.img' -o -name 'boot.img' -o -name 'boot.json' |
+          while IFS= read -r f; do ls -l "$f"; done
+
+      - name: Upload the boot images
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-images
+          path: |
+            UniXNU-fmt2/out/**/payload/payload.img
+            UniXNU-fmt2/out/**/payload/payload.json
+            UniXNU-fmt2/out/**/boot/boot.img
+            UniXNU-fmt2/out/**/boot/boot.json
+          if-no-files-found: error

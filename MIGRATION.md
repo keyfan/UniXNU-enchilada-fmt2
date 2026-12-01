@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: fifty-nine checks in the table, `all-checks True` over
-the sixty-one rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: sixty checks in the table, `all-checks True` over
+the sixty-two rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -4845,3 +4845,48 @@ The handset answers `adb devices` as `27f4f45d recovery` and its shell is `uid=0
 - The boot image carries **no ramdisk**: `board.toml [payload] in_boot_image = false`, and `scripts/unixnu/cli.py cmd_bootimg()` is what reads it. The reason is a window, not a transfer size: the firmware's own DEBUG line is `ENCHILADAMEM: initrd 0x8454D000-0x856FEF79 mapped as reserved Success` -- 0x11b1f79 = 17.7 MiB -- while the ABL accepted a 203 MiB boot image. Measured on this handset: a 16 MiB zero-filled ramdisk reached the firmware menu, a 32 MiB one took the SoC into EDL, and the 144 MiB payload volume came back to fastboot after `Booting OKAY`. Without the key the release would attach that volume as the ramdisk, eight times the mapped window.
 
 The checker's eleven mutations move one thing each -- page size, header version, payload size, label, a stock hash, a device node, the rollback command, the write order, the `in_boot_image` key, the initrd window, and a `fastboot flash boot_a` -- and every one is caught. It reads files only, so it runs on a host with no phone attached.
+
+## The image job is the only step that makes something flashable
+
+The kernel job compiles a Mach-O and uploads it. Nothing in this repository
+turned that kernel into the two files the phone reads: the payload volume and
+the boot image. Three commands do it, and all three are Linux-only.
+`unixnu build payload` writes the 144 MiB FAT32 volume from a kernel and the
+ADT that `board.toml` describes; it needs `mformat` and `mcopy`.
+`unixnu build firmware` writes the firmware volume from the Mu-Silicium
+checkout `board.toml` pins, and it needs EDK II's BaseTools and `make`.
+`unixnu bootimg` puts the boot shim around that volume, and it needs a
+freestanding aarch64 clang plus `llvm-objcopy`. None of the three runs on the
+Windows host this port is written on, and the tree passed every check it had
+without ever producing an image that could be flashed.
+
+The `image` job is those three steps in that order, and only when dispatched.
+It reuses the `kernel-macho` artifact of its own run instead of compiling a
+second kernel, checks out Mu-Silicium at the revision `board.toml [firmware]`
+pins, builds the payload from the downloaded kernel, builds the firmware
+volume, and makes the boot image with `--ramdisk none`: the firmware maps
+`0x8454D000-0x856FEF79` of initrd (17.7 MiB) and the payload volume is
+144 MiB, so a boot image that carried it would reset the SoC into EDL before
+any of this port's code ran. It uploads `payload.img` and `boot.img`, and a
+missing image is an error rather than a warning.
+
+The header it asks for is the stock `boot_a` header measured in the section
+above: 4096-byte pages, kernel at 0x8000, tags at 0x100, header version 1,
+base 0. `scripts/check-image-job.py` holds the job to the board's numbers --
+the dependency on the kernel job, the dispatch-only condition, the three
+commands, the pinned Mu-Silicium revision (which must equal
+`board.toml [firmware] revision`), the uploaded paths and the header fields --
+and with `--image` it reads a produced boot image and checks the magic, the
+header version, the kernel and tags addresses, that the ramdisk is empty and
+that the kernel fits. Eight mutations under `work/tmp/image_job_negatives.py`
+are all caught: the job deleted, `--ramdisk none` dropped, the pinned revision
+changed, the page size halved in `board.toml`, `in_boot_image` turned back on,
+the boot image dropped from the upload, `if-no-files-found` relaxed to a
+warning, and the header version raised to 2.
+
+`unixnu bootimg` also gained a fallback for the device tree: the payload step
+is what compiles `device-tree/hardware.dtb` under the build's work directory,
+and `[bootimg]` names no `dtb`, so `unixnu release` would have stopped at
+"device tree (--dtb) not found: None" one command after the payload that
+produced the file. The fallback uses that compiled tree when `--dtb` and
+`[bootimg] dtb` are both absent.
