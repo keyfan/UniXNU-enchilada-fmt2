@@ -138,7 +138,10 @@ def recover(record: dict, image: Path, run=None, dry_run: bool = False, state: s
         return []
     if current == "none":
         raise Refused(f"the phone is not on USB; {KEY_SEQUENCE}")
-    fastboot = tool("fastboot")
+    # A dry run only prints the commands, so a machine that has never had the
+    # platform tools (a build runner) can still exercise the contract; a real
+    # run refuses rather than inventing a binary.
+    fastboot = tool("fastboot") or ("fastboot" if dry_run else None)
     if not fastboot:
         raise Refused("fastboot is not installed")
     commands = [
