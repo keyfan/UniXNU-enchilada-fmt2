@@ -158,6 +158,13 @@ def check_flash_doc(text, problems):
     for needle in ("fastboot flash boot_b", "fastboot --set-active=b", "fastboot --set-active=a",
                    "flash-first-boot.py --probe"):
         need(text, needle, "docs/FLASHING.md", problems)
+    # A format-2 boot.img carries the firmware, not XNU: the kernel runs from
+    # Payloads/kernel.macho in the slot's payload volume.  A probe that writes
+    # only the boot slot probes the previous build, which is what happened on
+    # 2026-12-02, so the document has to carry both halves and the four-second
+    # measurement that makes a fast return meaningless.
+    for needle in ("fastboot flash system_b", "Payloads/kernel.macho", "four seconds"):
+        need(text, needle, "docs/FLASHING.md", problems)
 
 
 def check_baseline(text, problems):
@@ -201,6 +208,11 @@ def check_tool(problems):
             ("the tool boots the slot the plan assumes", getattr(module, "BOOT_SLOT", None), "a"),
             ("a probe writes the other boot slot", getattr(module, "PROBE_TARGET", None), "boot_b"),
             ("a probe switches to the other slot", getattr(module, "PROBE_SLOT", None), "b"),
+            ("a probe writes the payload volume the probe slot boots",
+             getattr(module, "PROBE_PAYLOAD_TARGET", None), "system_b"),
+            ("a fast return is not read as a probe verdict",
+             getattr(module, "PROBE_STAYED_SECONDS", None) is not None
+             and getattr(module, "PROBE_STAYED_SECONDS") >= 15.0, True),
             ("the tool knows the boot partition's size", getattr(module, "BOOT_PARTITION_BYTES", None), 64 * 1024 * 1024),
             ("the tool holds the stock boot_a it restores", getattr(module, "STOCK_BOOT_A", None),
              STOCK["boot_a"]),
@@ -258,8 +270,10 @@ def main():
           "what the prose refuses: a b-slot phone, a transfer limit below the payload, a boot image that is v0, "
           "carries a ramdisk or carries no kernel, a rollback image that is missing, the wrong size or not the "
           "stock boot_a, and a FAILED line even when fastboot exits 0; it waits for a phone that is being "
-          "power-cycled by hand and reports where the phone went after the reboot; slot-successful:a is a "
-          "warning because this phone measured it at no)")
+          "power-cycled by hand and reports where the phone went after the reboot; a probe writes system_b "
+          "and boot_b because a format-2 boot image only carries the firmware and the kernel runs from the "
+          "slot's payload volume, and a return in under fifteen seconds is reported as too quick to be a "
+          "probe verdict; slot-successful:a is a warning because this phone measured it at no)")
     return 0
 
 

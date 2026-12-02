@@ -63,8 +63,20 @@ BOOT_SLOT = 'a'
 # A probe run goes to the other slot on purpose: boot_a keeps the recovery image,
 # so a phone in a boot loop still comes back to TWRP, which is the one thing the
 # handset cannot be left without.
+#
+# The payload has to follow the boot image.  Measured on 2026-12-02: flashing only
+# boot_b and booting it came back to fastboot in four seconds, because the kernel a
+# format-2 boot.img carries is the firmware, not XNU; the kernel that runs is the
+# one in the payload volume of the slot the firmware picks, and that volume is
+# system_b, which still held the previous build.  So a probe writes system_b as
+# well, and a return this quick is never read as a probe verdict.
 PROBE_TARGET = 'boot_b'
 PROBE_SLOT = 'b'
+PROBE_PAYLOAD_TARGET = 'system_b'
+# Measured on 2026-12-02: a boot.img on slot b returns to fastboot in about four
+# seconds and never reaches the firmware menu, so a return shorter than this says
+# nothing about the code under test.
+PROBE_STAYED_SECONDS = 15.0
 BOOT_PARTITION_BYTES = 64 * 1024 * 1024
 # The stock boot_a pulled off serial 27f4f45d, hashed on the phone and again on
 # the host: the file a failed boot is undone with.
@@ -175,15 +187,18 @@ def first_boot(fastboot: str, payload: Path, boot: Path, rollback: Path | None =
     settle(run, fastboot, settle_seconds, sleep)
 
     slot = getvar(run, fastboot, 'current-slot')
-    if slot != BOOT_SLOT:
+    # The first-boot plan writes the slot it starts from, so a phone set anywhere
+    # else is a surprise.  A probe writes the other slot and switches to it
+    # explicitly, so the slot it starts on does not change what is written.
+    if not probe and slot != BOOT_SLOT:
         raise Refused(f'current-slot is {slot}, this plan writes {FLASH_TARGET} and {BOOT_TARGET} which belong to slot {BOOT_SLOT}')
-    successful = getvar(run, fastboot, 'slot-successful:' + BOOT_SLOT)
+    successful = getvar(run, fastboot, 'slot-successful:' + (PROBE_SLOT if probe else BOOT_SLOT))
     if successful != 'yes':
         # Measured on this phone on 2026-12-01: slot-successful:a is "no",
         # because the format-1 builds flashed system_a and the slot stopped
         # being marked successful.  It is a warning, not a refusal: a refusal
         # here would reject the very phone the runbook was measured on.
-        print(f'warning: slot {BOOT_SLOT} is not marked successful ({successful}); '
+        print(f'warning: slot {(PROBE_SLOT if probe else BOOT_SLOT)} is not marked successful ({successful}); '
               'the phone still boots the slot the bootloader is told to boot')
     limit = getvar(run, fastboot, 'max-download-size')
     try:
@@ -194,8 +209,10 @@ def first_boot(fastboot: str, payload: Path, boot: Path, rollback: Path | None =
         raise Refused(f'max-download-size is {limit_bytes} bytes, the payload is {PAYLOAD_BYTES} and needs one transfer')
 
     if probe:
+        # The payload goes to the probe slot's own volume: the firmware reads the
+        # kernel from the slot it starts on, so system_a's copy is not what runs.
         commands = [
-            [fastboot, 'flash', FLASH_TARGET, str(payload)],
+            [fastboot, 'flash', PROBE_PAYLOAD_TARGET, str(payload)],
             [fastboot, 'flash', PROBE_TARGET, str(boot)],
             [fastboot, '--set-active=' + PROBE_SLOT],
             [fastboot, 'reboot'],
@@ -222,6 +239,13 @@ def first_boot(fastboot: str, payload: Path, boot: Path, rollback: Path | None =
             if back is None:
                 print(f'the phone stayed off the bus for {watch_seconds:.0f} s: it did not come back to fastboot, '
                       'which is what a boot that reaches a console looks like from here.  Read the screen.')
+            elif probe and back < PROBE_STAYED_SECONDS:
+                print(f'the phone came back to fastboot after {back:.0f} s, which is too quick for a kernel '
+                      f'to have started: measured on 2026-12-02, slot {PROBE_SLOT} returns in about four seconds '
+                      'even with a fresh payload, so this run says nothing about the code under test.  '
+                      f'Point the bootloader back at the recovery slot with: {fastboot} --set-active={BOOT_SLOT}; '
+                      f'reboot; and restore the recovery image with '
+                      f'{fastboot} flash {BOOT_TARGET} {rollback}')
             elif probe:
                 print(f'the phone came back to fastboot after {back:.0f} s: the probe did not stay up.  '
                       f'Point the bootloader back at the recovery slot with: {fastboot} --set-active={BOOT_SLOT}; '
@@ -348,14 +372,14 @@ def selftest() -> list[str]:
         # A probe run must not write boot_a at all: boot_a keeps the recovery
         # image, so a phone that ends in a boot loop can still reach TWRP.
         probed = first_boot('fastboot', payload, boot, rollback, Fake(), dry_run=True, probe=True)
-        check('a probe writes the payload and then boot_b',
-              [c[1] for c in probed][:2] == ['flash', 'flash'] and probed[1][2] == PROBE_TARGET)
+        check('a probe writes the payload into system_b, the volume the probe slot boots',
+              [c[1] for c in probed][:2] == ['flash', 'flash'] and probed[0][2] == PROBE_PAYLOAD_TARGET)
+        check('a probe writes the boot image into boot_b', probed[1][2] == PROBE_TARGET)
         check('a probe switches the active slot to b', probed[2][1] == '--set-active=' + PROBE_SLOT)
         check('a probe ends with a reboot', probed[-1][1] == 'reboot')
         check('a probe never names boot_a', all(BOOT_TARGET not in c for c in probed))
         for label, kwargs, needle in (
                 ('a probe without a rollback image is refused', {'rollback': None}, 'no --rollback image'),
-                ('a probe on a b-slot phone is refused', {'probe': True, 'fake': Fake(slot='b')}, 'current-slot is b'),
         ):
             try:
                 first_boot('fastboot', payload, boot, kwargs.get('rollback', rollback),

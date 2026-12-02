@@ -6066,3 +6066,35 @@ device calls it yet, because the GPU chain has no in-kernel entry -- `Sdm845GpuP
 `drivers/Adreno650` installs no IOKit personality. The module exists so that whichever
 entry point comes next has a root to name.
 
+## A probe has to carry the kernel it probes
+
+Measured on serial 27f4f45d on 2026-12-02, while trying to answer whether
+`pmap_bootstrap` returns: the probe build was flashed to `boot_b`, the slot
+switched, and the phone came back to fastboot in **4.3 s** with no UniXNU menu
+and no CrashDump. The same happened after `payload-gpu-off.img` was written to
+`system_a`, after it was written to `system_b`, and after the probe build was
+written to `boot_a`.
+
+The first of those has a plain explanation, and it is the one that changes the
+tool: a format-2 `boot.img` carries the UniXNU firmware in its kernel field, not
+XNU. The kernel that runs is `Payloads/kernel.macho` inside the payload volume
+of the slot the firmware starts from. A probe that writes only `boot_b` boots
+the firmware and then the previous kernel in `system_b` — a probe of nothing.
+
+`scripts/flash-first-boot.py --probe` now writes the payload to the probe
+slot's own volume (`system_b`) before the boot image, and its report separates
+a fast return from a real verdict: anything under fifteen seconds is printed as
+"too quick for a kernel to have started" and names the measured four seconds,
+because a bootloader that never started the image must not be read as code that
+failed. `scripts/check-flash-plan.py` holds both halves of that rule and the
+`Payloads/kernel.macho` sentence in `docs/FLASHING.md`.
+
+The rest is the uncomfortable part: **a probe image on slot b does not start on
+this handset**. With a verified-complete payload volume in `system_b`
+(`UNIXNU.TOM` 707 B, `KERNEL.ADT` 13,488 B, `KERNEL.MACHO` 18,675,056 B, read
+off the image's FAT32), `--set-active=b` was accepted, `slot-unbootable:b` read
+`no`, and the phone still returned to fastboot in four seconds. The slot is not
+refused; it simply does not start this image. That leaves a probe with two
+honest shapes — on `boot_a`, which costs the recovery image until it is written
+back, or not at all — and the runbook now says so instead of promising that
+`boot_b` is a free probe slot.

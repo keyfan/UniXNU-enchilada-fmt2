@@ -10,9 +10,9 @@ from the recovery shell (`uid=0(root)`).
 | name | block device | size | contents |
 | --- | --- | --- | --- |
 | `boot_a` | `/dev/block/sde11` | 64 MiB (131,072 x 512 B) | `boot.img`. This is the only way to start the port: the ABL refuses `fastboot boot` for every image (measured, below) |
-| `boot_b` | `/dev/block/sde39` | 64 MiB (131,072 x 512 B) | untouched; it holds the same TWRP image `boot_a` was restored with |
+| `boot_b` | `/dev/block/sde39` | 64 MiB (131,072 x 512 B) | write it only to probe, and write TWRP back afterwards; as of 2026-12-02 it holds the last probe build because slot b was the probe slot |
 | `system_a` | `/dev/block/sda13` | 2.79 GiB (5,857,280 x 512 B) | `payload-gpu-off.img` (first boot) or `payload-gpu-on.img` (after the console) at offset 0: the 144 MiB `ENCHILADAESP` FAT32 volume |
-| `system_b` | `/dev/block/sda14` | 2.79 GiB (5,857,280 x 512 B) | untouched; it was the never-booted slot as of 2026-10-28 (`slot-successful:b:no`, `slot-retry-count:b:0`), and `system_a` is the one that already carries this volume |
+| `system_b` | `/dev/block/sda14` | 2.79 GiB (5,857,280 x 512 B) | the probe slot's payload volume: 2026-12-02 wrote `payload-gpu-off.img` here, and a probe that boots `boot_b` must keep it current |
 
 ## Why the boot image carries no ramdisk
 
@@ -162,28 +162,48 @@ adb shell 'dd if=/sdcard/boot_a.stock.img of=/dev/block/by-name/boot_a bs=104857
 adb shell 'sha256sum /dev/block/by-name/boot_a'     # 8b6b62d6...
 ```
 
-## A probe run must leave a way back to TWRP
+## A probe run carries its own payload, and slot b does not start one here
 
-A probe that replaces `boot_a` and then reboots leaves the phone with no
-recovery on either slot until someone catches the key chord. The rule this
-repository follows is narrower: **keep `boot_a` booting TWRP, and put the probe
-image in `boot_b`.**
+Measured on serial 27f4f45d on 2026-12-02, in this order:
+
+- `fastboot flash boot_b boot.img`, `fastboot --set-active=b`, `fastboot reboot`
+  came back to fastboot in **4.3 s**, with no UniXNU menu and no CrashDump.
+- The same after `fastboot flash system_a payload-gpu-off.img` -- and the same
+  again after flashing the payload to `system_b`.
+- The same from `boot_a` with the probe build: four seconds, fastboot again.
+
+The first of those is explained by what a format-2 `boot.img` carries: the
+kernel field holds the UniXNU firmware, and the kernel that runs is
+`Payloads/kernel.macho` inside the payload volume of the slot the firmware
+starts from. A probe that writes only `boot_b` therefore boots the firmware and
+then the **old** kernel in `system_b` -- a probe of nothing.
+
+So a probe has to write both halves of the slot it boots:
 
 ```sh
-fastboot flash boot_b <probe boot image>
+fastboot flash system_b payload-gpu-off.img
+fastboot flash boot_b boot.img
 fastboot --set-active=b
 fastboot reboot
 ```
 
-`scripts/flash-first-boot.py --probe` carries exactly those three commands
-after the payload write, and refuses to name `boot_a` at all. It still demands
-`--rollback ../device-backup/boot_a.stock.img`, because that file is the proof
-of what `boot_a` keeps: a probe that starts on a phone whose recovery is
-already gone is a probe with no way back.
+`scripts/flash-first-boot.py --probe` now carries exactly those four commands,
+in that order. It still demands `--rollback ../device-backup/boot_a.stock.img`,
+because that file is the proof of what `boot_a` keeps.
 
-The probe image in `boot_b` never touches the recovery in `boot_a`, so a probe
-that loops or crashes cannot cost the phone its way back. What the way back is,
-measured on 2026-12-01, is **the key chord and not a fastboot command**:
+But the second and third measurements above say something worse, and the
+runbook has to say it too: **on this handset a probe image on slot b does not
+start at all**. Even with a fresh payload in `system_b`, the bootloader came
+back to fastboot in four seconds. A return that fast is not a verdict about the
+code under test -- the firmware never ran -- so the tool now prints it as
+"too quick for a kernel to have started" instead of "the probe did not stay up".
+
+Until slot b is understood, a probe has two honest shapes: on `boot_a`, which
+costs the recovery image on `boot_a` until it is written back, or not at all.
+The rest of this section is about the way back.
+
+What the way back is, measured on 2026-12-01 and again on 2026-12-02, is **the
+key chord and not a fastboot command**:
 
 1. Hold volume-down and power until fastboot appears.
 2. `fastboot --set-active=a` is accepted (`OKAY`), and `current-slot` reads
@@ -204,30 +224,23 @@ also why the `misc` dump below is all zeros after the fact: the bootloader
 consumes and clears the command it was given.
 
 So the runbook does not promise that a fastboot switch restores the phone. It
-promises that `boot_a` still holds the recovery image, and that a power cycle
-plus the chord reaches it.
+promises that `boot_a` holds the recovery image again after
+`fastboot flash boot_a ../device-backup/boot_a.stock.img`, and that a power
+cycle plus the chord reaches fastboot from which that write can be made.
 
 Three pieces of slot state are worth reading before a probe run, because they
 explain failures that look like firmware bugs:
 
-| variable | measured after the stage-4 probe loop |
+| variable | measured on 2026-12-02 |
 | --- | --- |
-| `current-slot` | `a` after `--set-active=a` |
+| `current-slot` | `a` |
 | `slot-successful:a` | `no` (`b` is `no` as well; neither slot ever marked itself good) |
-| `slot-retry-count:a` / `:b` | `7` / `0` |
-| `slot-unbootable:b` | `yes` -- the bootloader gave up on the slot after the probe looped |
+| `slot-retry-count:a` / `:b` | `7` / `5` |
+| `slot-unbootable:b` | `no` -- the bootloader still lists the slot as bootable |
 
-`slot-unbootable:b: yes` matters for the next run: a probe image written to
-`boot_b` while the slot is marked unbootable is not booted. `fastboot
---set-active=b` clears that mark along with the retry counter, so the next
-probe starts with the switch, not with the flash.
-
-The 4 KiB `misc` partition was dumped from TWRP after the loop and is all
-zeros, so this is not a stale boot-control block telling the bootloader to
-re-enter recovery: the loop is the slot chain itself. That is consistent with
-the slot table -- a bootloader that never saw a `slot-successful` mark has no
-reason to honour an ordinary reboot, while the key chord reaches recovery
-through the forced-entry path that does not consult it.
+`slot-unbootable:b: no` beside a four-second return to fastboot is the fact
+that matters for the next run: the slot is not refused, it simply does not
+start this image.
 
 The saved stock images stay on `/sdcard` as the last line of defence, and they
 can be written from TWRP's own shell with no fastboot at all:
