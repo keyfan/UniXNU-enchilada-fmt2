@@ -73,7 +73,7 @@ host-side hashes match the device-side ones. The flash plan and its rollback
 commands are in `docs/FLASHING.md`.
 
 `boot_a` no longer carries the OnePlus stock image: on 2026-12-02 the owner
-re-flashed their own TWRP 3.4.0-3 build and asked that it be the recovery kept
+re-flashed their own TWRP 3.7.0_11-0 build and asked that it be the recovery kept
 from then on, so `7e37e6df...` replaced the stock `8b6b62d6...` in this table.
 `docs/recovery-baseline.toml` is the one place that image, its size and its
 hash are written, and the flash tool reads it instead of carrying a literal.

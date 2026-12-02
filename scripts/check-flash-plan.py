@@ -276,6 +276,8 @@ def check_recovery_baseline(flash, baseline, migration, porting, problems):
                         "so two recovery builds would share one name")
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(RECOVERY.get("measured", ""))):
         problems.append("docs/recovery-baseline.toml: measured is not a date")
+    if not str(RECOVERY.get("label", "")).startswith("TWRP "):
+        problems.append("docs/recovery-baseline.toml: label does not name the TWRP build it describes")
     tool = read(ROOT / "scripts" / "flash-first-boot.py", "scripts/flash-first-boot.py", problems)
     if "recovery-baseline.toml" not in tool or "def recovery_baseline(" not in tool:
         problems.append("scripts/flash-first-boot.py does not read docs/recovery-baseline.toml")
@@ -292,6 +294,27 @@ def check_recovery_baseline(flash, baseline, migration, porting, problems):
         if "docs/recovery-baseline.toml" not in text:
             problems.append(f"{name} does not name docs/recovery-baseline.toml as the place the recovery "
                             "image is written")
+    # One command has to be enough to put the phone back, because every probe
+    # here has ended with a hand on the power key.  The tool must read the same
+    # manifest (no second copy of the hash) and its own selftest has to pass.
+    recover = read(ROOT / "scripts" / "recover-phone.py", "scripts/recover-phone.py", problems)
+    if "recovery-baseline.toml" not in recover or "def baseline(" not in recover:
+        problems.append("scripts/recover-phone.py does not read docs/recovery-baseline.toml")
+    if re.search(r"STOCK_BOOT_A\s*=\s*['\"][0-9a-f]{64}", recover):
+        problems.append("scripts/recover-phone.py carries its own copy of the recovery hash")
+    if "\"--set-active\", SLOT" not in recover and '"--set-active", SLOT' not in recover:
+        problems.append("scripts/recover-phone.py does not set the active slot back to a")
+    if (ROOT / "scripts" / "recover-phone.py").is_file():
+        import contextlib
+        import importlib.util
+        import io
+        spec = importlib.util.spec_from_file_location("recover_phone", ROOT / "scripts" / "recover-phone.py")
+        module = importlib.util.module_from_spec(spec)
+        with contextlib.redirect_stdout(io.StringIO()):
+            spec.loader.exec_module(module)
+            code = module.selftest()
+        if code != 0:
+            problems.append("scripts/recover-phone.py: selftest failed")
 
 
 def main():
@@ -324,8 +347,10 @@ def main():
           "first boot writes system_a and then boot_a (this ABL refuses fastboot boot with 'Failed to "
           "load/authenticate boot image: Load Error' for every image measured on 2026-12-01), every partition "
           "this plan does write has its recovery copy saved and hashed, docs/recovery-baseline.toml is the one "
-          "place that image, its size and its hash are written (the owner's TWRP 3.4.0-3 build, sha256 "
-          "7e37e6df, 64 MiB), and scripts/flash-first-boot.py refuses "
+          "place that image, its size and its hash are written (the owner's TWRP 3.7.0_11-0 build, sha256 "
+          "7e37e6df, 64 MiB), scripts/recover-phone.py is the one command that puts the phone back on it "
+          "from fastboot (or stands down in TWRP, or prints the key sequence when the phone is off the bus), "
+          "and scripts/flash-first-boot.py refuses "
           "what the prose refuses: a b-slot phone, a transfer limit below the payload, a boot image that is v0, "
           "carries a ramdisk or carries no kernel, a rollback image that is missing, the wrong size or not the "
           "image the manifest names, and a FAILED line even when fastboot exits 0; it waits for a phone that is being "

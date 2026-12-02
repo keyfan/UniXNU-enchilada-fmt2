@@ -159,8 +159,22 @@ Restore a slot from the host:
 adb push oneplus6-ios/work/device-backup/boot_a.twrp-7e37e6df.img /sdcard/boot_a.twrp-7e37e6df.img
 adb shell 'sha256sum /sdcard/boot_a.twrp-7e37e6df.img'      # must print 7e37e6df...
 adb shell 'dd if=/sdcard/boot_a.twrp-7e37e6df.img of=/dev/block/by-name/boot_a bs=1048576'
-adb shell 'sha256sum /dev/block/by-name/boot_a'     # 8b6b62d6...
+adb shell 'sha256sum /dev/block/by-name/boot_a'     # 7e37e6df...
 ```
+
+Or from the host, in one command, from whatever state the phone is in:
+
+```sh
+python scripts/recover-phone.py --dry-run    # print the commands
+python scripts/recover-phone.py              # flash boot_a, set slot a, reboot
+```
+
+`scripts/recover-phone.py` reads `docs/recovery-baseline.toml` and refuses any
+file whose size or digest is not the one written there, so it cannot put the
+phone on an image the record does not name. In TWRP it stands down without
+touching anything; when the phone is off the bus it prints the key sequence
+(hold power about 15 seconds, then power alone for TWRP, or power +
+volume-down for fastboot) and exits 1.
 
 ## A probe run carries its own payload, and slot b does not start one here
 
