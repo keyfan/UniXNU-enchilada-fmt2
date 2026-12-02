@@ -5258,19 +5258,34 @@ The physical base is gigabyte-aligned; the kernel's virtual base is not -- it
 sits `0x07004000` into a gigabyte, so its mapping needs one more table than the
 physical one. For this board the window is `0x80000000`, two gigabytes, so the
 mapping needs 2 + 2 + 3 = 7 of the 16 pages the patch reserves, nine to spare.
-The 5.96 GiB the memory node declares would need 2 + 6 + 7 = 15, and the pool
-covers any window up to `0x1b8e00000`, 6.89 GiB; an 8 GiB window -- the largest
-`owned_memory_size` may be -- needs 19 and would spin in
+The 5.96 GiB the memory node declares would need 2 + 6 + 7 = 15, and the assembly
+model alone covers any window up to `0x1b8e00000`, 6.89 GiB; an 8 GiB window -- the
+largest `owned_memory_size` may be -- needs 19 and would spin in
 `Lbootstrap_tables_exhausted`.
+
+That is not the binding model. `arm_vm_init.c:1924-1934` re-derives the page count
+inside `#if DEVELOPMENT || DEBUG` from the worst possible physmap slide and panics
+when the result exceeds the pool:
+
+    bytes_mapped = dynamic_memory_begin - gVirtBase
+                 = (topOfKernelData - physBase) + physmap_slide + mem_size
+                   + PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE;
+    l1_entries   = 1 + ceil(bytes_mapped / ARM_TT_L1_SIZE);
+    pages_used   = 2 * (l1_entries + 1);          /* <= BOOTSTRAP_TABLE_SIZE */
+
+`physmap_slide` is `early_random() & ARM64_PHYSMAP_SLIDE_MASK`, up to a full gigabyte
+(`arm_vm_init.c:1817`), and `PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE` is 8 * 2 MiB
+(`:369`, `proc_reg.h:1392`). This port builds with `KERNEL_CONFIGS=DEVELOPMENT`, so
+the check compiles and the panic is reachable. For this board's 2 GiB window it
+demands 12 of the 16 pages -- five less slack than the assembly model -- and it
+lowers the pool's capacity to `0x13b000000`, 4.92 GiB. A window of 5.96 GiB, the
+whole memory node, passes the assembly model with one page to spare and fails this
+one with four pages missing: that is the case the second model exists to catch.
 
 `scripts/check-bootstrap-pool.py` holds that arithmetic to `board.toml`, to the
 patch's own define and to the kernel's link address, and prints the slack:
 
-    ok: the kernel is handed 0x80000000 (the board's owned_memory_size), the
-    mapping needs 7 of the patch's 16 pages (2 roots, 2 physical tables, 3
-    virtual tables from 0xfffffff007004000) with 9 to spare, and the pool
-    covers any window up to 0x1b8e00000 while the memory node declares
-    0x17d4a0000
+    ok: the kernel is handed 0x80000000 (the board's owned_memory_size), the mapping needs 7 of the patch's 16 pages (2 roots, 2 physical tables, 3 virtual tables from 0xfffffff007004000) with 9 to spare, the DEVELOPMENT sanity check in arm_vm_init.c:1930 demands 12 even with a full 1 GiB physmap slide, and the pool covers any window up to 0x13b000000 while the memory node declares 0x17d4a0000
 
 For two rounds this check measured `payload.dram_size` instead. That is the
 /memory node, and the kernel never receives it: the check proved a 15-page fit
@@ -5279,7 +5294,7 @@ not fit. The old 133 MiB overclaim in `payload.dram_size` (`0x1fc8a0000`) is
 still worth remembering, but its cost was the /memory node, not this pool. The
 check now also refuses a window larger than the memory node declares and reports
 the pool's capacity, and a board that names no window falls back to DarwinBoot's
-256 MiB default rather than to an invented one. Six mutations under
+256 MiB default rather than to an invented one. Eight mutations under
 `work/tmp/bootstrap_pool_negatives.py` are each caught: an 8 GiB window, a
 window past the memory node, a pool cut to six pages, the cursor branch
 removed, the end-of-pool arithmetic no longer derived from
