@@ -75,7 +75,7 @@ def check_job(text, board, problems):
         ('depends on the kernel job', 'needs: kernel'),
         ('only runs when dispatched', "if: github.event_name == 'workflow_dispatch'"),
         ('builds the payload from the kernel artifact', 'unixnu build payload --kernel "$kernel"'),
-        ('builds the firmware volume', 'unixnu build firmware --uefi ../uefi --edk2 ../uefi/Mu_Basecore --target RELEASE'),
+        ('builds the firmware volume', 'unixnu build firmware --uefi ../uefi --edk2 ../uefi/Mu_Basecore --target "$target"'),
         # The boot image is assembled from the firmware volume and the shim the
     # Mu-Silicium checkout builds, so the bootimg step needs the checkout by
     # name exactly as the firmware step does: measured, the first run reached
@@ -97,6 +97,20 @@ def check_job(text, board, problems):
     for what, needle in required:
         if needle not in job:
             problems.append(f'the image job {what} (missing {needle!r})')
+
+    # The build target is a measured property of the phone, so it lives in
+    # board.toml and the job reads it there.  The job used to pin the literal
+    # RELEASE; measured 2026-12-02, the 2026-12-01 image that reaches the
+    # UniXNU menu is DEBUG and a RELEASE build of the same patched sources
+    # returns to fastboot in 4.4 s, so a literal here is a belief that can
+    # drift away from the board without anything failing.
+    target = board.get('firmware', {}).get('target')
+    if target not in ('DEBUG', 'RELEASE'):
+        problems.append(f'board.toml [firmware] target is {target!r}, not DEBUG or RELEASE')
+    elif '--target "$target"' not in job:
+        problems.append('the image job does not pass the board\'s firmware target (--target "$target")')
+    elif 'print(tomllib.load(open("board.toml", "rb"))["firmware"]["target"])' not in job:
+        problems.append('the image job does not read the firmware target out of board.toml')
 
     # The GPU-off volume has to be the one built with the switch, and it has to
     # be copied before the second build overwrites payload.img: a job that built

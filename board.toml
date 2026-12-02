@@ -191,15 +191,25 @@ patches = [
   "Resources/MuPatches/Usb-Bus.patch",
 ]
 
-# The firmware is built RELEASE, and that is a measured property of this phone,
-# not a preference.  The 2026-11-07 bring-up built DEBUG (firmware.py's default
-# target) and the DXE dispatcher logged 14 LoadImage failures, every one Out of
-# Resources; the DEBUG PE images are several times larger, the DXE page pool ran
-# out after APRIORI index 31, six architectural protocols were never installed
-# and DxeCore asserted at DxeMain.c(581).  The community image
-# boot-enchilada-2301.1 is a RELEASE build and starts for that reason.  The
-# image job passes --target RELEASE and scripts/check-image-job.py holds it
-# there.
+# The build target is a measured property of this phone, not a preference.
+#
+# 2026-12-02: the image that reaches the UniXNU menu is a DEBUG build.  The
+# 2026-12-01 image (work/tmp/boot-v1.img) is DEBUG -- its DxeCore, PcdDxe and
+# SecurityStubDxe carry the ASSERT strings -- and the phone showed the menu with
+# it.  The RELEASE image this job built from the same patched sources returns to
+# fastboot in 4.4 s without drawing the firmware's own screen.  Both images
+# inflate to the same 3 MiB flash descriptor, carry the same 94 FFS files by
+# name, and the format-1 and format-2 patchers were diffed byte for byte over
+# their nine shared files, so the target is the only difference left.
+#
+# The 2026-11-07 note that DEBUG exhausted the DXE page pool described a tree
+# without the four boot-path modules (UniXNU, UniXNUDxe, DarwinBoot,
+# EnchiladaBootMemoryDxe).  With them in the volume the DEBUG build fits in the
+# same 3 MiB and starts.  The target is re-measured, not inherited.
+#
+# The image job passes --target DEBUG and scripts/check-image-job.py holds the
+# job to this key.
+target = "DEBUG"
 
 # Submodules firmware.py initialises before the build.  Mu_Basecore is left out
 # on purpose: it is supplied separately (firmware.py:31 comment).  All five names
@@ -240,11 +250,10 @@ BUILDID_STRING = "enchilada-bringup"
 ENABLE_SECUREBOOT = "0"
 MEMORY_PROTECTION = "TRUE"
 SHIP_MODE = "FALSE"
-# Gate the UniXNU modules from the companion Mu-Silicium patch.
-# firmware.py forwards [firmware.defines] via `build -D KEY=VALUE`,
-# overriding the DSC's UNIXNU_PAYLOAD = 0 default (same channel as
-# FD_BASE/FD_SIZE/FD_BLOCKS).
-UNIXNU_PAYLOAD = "1"
+# The UniXNU modules are not gated by a build define: scripts/patch-firmware.py
+# inserts their INF lines into enchilada.dsc and enchilada.fdf unconditionally,
+# and the string UNIXNU_PAYLOAD appears nowhere in the pinned checkout.  The
+# dead define this table used to carry read as if the DSC had a switch.
 
 [bootimg]
 pagesize = 4096

@@ -6227,3 +6227,50 @@ CRC-32 over the first 57 bytes. The read-back on the phone is
 which is the layout the bootloader expects. The tool refuses to write it unless
 `adb devices` shows the phone in recovery, because the same offsets mean
 different things in fastboot mode.
+
+## The target was inherited from a tree that could not boot
+
+The image that reaches the UniXNU menu is a DEBUG build. The one this
+repository builds is RELEASE, and it returns to fastboot in 4.4 s without
+drawing the firmware's own screen. Measured on 2026-12-02:
+
+| | 2026-12-01 image (`work/tmp/boot-v1.img`) | the CI image |
+|---|---|---|
+| `DxeCore` | 161,840 B, carries `ASSERT` and `DxeMain.c` | 95,792 B, carries neither |
+| `SecurityStubDxe` | 39,000 B | 5,208 B |
+| `PcdDxe` | 37,658 B | 14,618 B |
+| inflated flash descriptor | 3,145,920 B | 3,145,920 B |
+| FFS files | 94 | 94, the same names |
+| boot shim | sha256 `5cc5ae33…` | sha256 `5cc5ae33…` |
+
+Both images inflate to the same 3 MiB descriptor, carry the same 94 modules by
+name (the four boot-path modules among them), and their 192-byte boot shims are
+byte-identical. The two patchers were run over two pristine copies of the
+pinned checkout and diffed over the nine files they touch — `enchilada.dsc`,
+`enchilada.fdf`, `Include/DXE.inc`, `SiliciumPkg.dec`, `Sec/Sec.inf`,
+`Sec/Sec.c`, `Sec/AArch64/ModuleEntryPoint.S`, `Sec/AArch64/Helper.S` and
+`BootShim/BootShim.S` — and they produce the same bytes in all nine. The build
+target is the only difference left.
+
+`board.toml` therefore states the target as a measured property:
+`[firmware] target = "DEBUG"`. The image job reads that key out of the board
+instead of pinning a literal:
+
+```
+target="$(python3 -c 'import tomllib; print(tomllib.load(open("board.toml", "rb"))["firmware"]["target"])')"
+python ../UniXNU-fmt2/unixnu build firmware --uefi ../uefi --edk2 ../uefi/Mu_Basecore --target "$target" -D "$PWD"
+```
+
+`scripts/check-image-job.py` requires the key, requires the job to read it, and
+fails if the job passes any other value — a literal here was a belief that
+could drift away from the board with nothing failing.
+
+The 2026-11-07 note that DEBUG exhausted the DXE page pool described a tree
+without the four boot-path modules. `EnchiladaBootMemoryDxe` alone is 26 KiB of
+PE32, and the pool that ran out at APRIORI index 31 was measured before
+`scripts/patch-firmware.py` existed. With the modules in the volume the DEBUG
+build fits in the same 3 MiB descriptor and starts.
+
+The dead `UNIXNU_PAYLOAD = "1"` define went with it: the string appears nowhere
+in the pinned checkout, and the patcher inserts the module INF lines
+unconditionally, so the define read as if the DSC had a switch it does not have.

@@ -464,15 +464,18 @@ jobs:
       # supplied separately"), and package.edk2_dir() refuses to guess, so the
       # checkout's own submodule is passed here.
       #
-      # --target RELEASE is a measured property of this phone: the 2026-11-07
-      # bring-up built DEBUG and the DXE page pool ran out after APRIORI index
-      # 31 (14 LoadImage failures, every one Out of Resources), so six arch
-      # protocols never appeared and DxeCore asserted at DxeMain.c(581).  The
-      # community image that boots is RELEASE.
+      # --target DEBUG is a measured property of this phone (board.toml
+      # [firmware] target): the 2026-12-01 image that reaches the UniXNU menu
+      # is DEBUG, and the RELEASE build of the same patched sources returns to
+      # fastboot in 4.4 s.  The value is read from board.toml here and
+      # scripts/check-image-job.py fails if this line and the board disagree.
       - name: Build the firmware volume
         working-directory: device
         timeout-minutes: 120
-        run: python ../UniXNU-fmt2/unixnu build firmware --uefi ../uefi --edk2 ../uefi/Mu_Basecore --target RELEASE -D "$PWD"
+        run: |
+          set -euo pipefail
+          target="$(python3 -c 'import tomllib; print(tomllib.load(open("board.toml", "rb"))["firmware"]["target"])')"
+          python ../UniXNU-fmt2/unixnu build firmware --uefi ../uefi --edk2 ../uefi/Mu_Basecore --target "$target" -D "$PWD"
 
       # No ramdisk: the firmware maps only 0x8454D000-0x856FEF79 of initrd
       # (17.7 MiB), and the payload volume is 144 MiB.  See the [payload]
