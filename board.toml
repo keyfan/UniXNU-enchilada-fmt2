@@ -365,11 +365,15 @@ panic_screen = false
 # so a reboot means the call returned.  This key alone arms the probe -- it does
 # not need the delay, and setting both is refused by scripts/check-probe-knobs.py.
 #
-# Both are off here.  The last completed experiment was "does PE_init_platform
-# return?", and the next one is "does arm_vm_init return?", which is written as
-# entry_probe_reset_after = "_arm_vm_init" for one run and then removed.
+# The last completed experiment was "does PE_init_platform return?", and the one
+# this round arms is "does pmap_bootstrap return?" -- the question the bootstrap
+# pool raised: arm_vm_init.c:2254 calls it, it makes the two
+# create_bootstrap_mapping calls, and a pool that runs out spins in
+# Lbootstrap_tables_exhausted with the MMU off.  A reboot means the mapping was
+# built; a hang means it was not.  One run, then removed.
 entry_probe_reset_delay = 0
-# entry_probe_reset_after = "_arm_vm_init"
+entry_probe_reset_after = "_pmap_bootstrap"
+entry_probe_reset_in = "_arm_vm_init"
 [payload.adt]
 # Read by scripts/unixnu/devicetree.py generate() in schema 2, and it decides what
 # the kernel's topology parser sees.  SWEET.h is built with NO_ECORE=1 and one
