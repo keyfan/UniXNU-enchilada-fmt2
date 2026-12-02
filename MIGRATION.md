@@ -6186,8 +6186,15 @@ fastboot with no menu and no kernel execution looks like.
 and driver plus `EnchiladaBootMemoryDxe` to `enchilada.dsc` with `[LibraryClasses]` entries for
 `UniXNULib` and `FdtLib`, appends `DarwinBootPkg/Driver/DarwinBoot.inf` after `UniXNUDxe`, adds the
 two application lines and the loader to `enchilada.fdf`, and loads the boot-memory driver in
-`Include/DXE.inc` after `DevicePathDxe` (a FAT volume needs the device-path protocol). It is
-idempotent and refuses a checkout whose anchors moved. `board.toml` runs it as
+`Include/DXE.inc` after `DevicePathDxe` (a FAT volume needs the device-path protocol). It also
+carries the uefi-sheng SEC fixes the boot-memory driver depends on: `gSiliciumEntryArgHobGuid`
+declared in `SiliciumPkg.dec`, the ABL's x0 saved in that HOB by `ModuleEntryPoint.S`, and the
+data caches cleaned and invalidated before SEC's first store; and the BootShim header and
+cache-maintenance fixes. It is idempotent and refuses a checkout whose anchors moved. The first
+CI build with only the five DXE edits stopped at `error 4000: Value of Guid
+[gSiliciumEntryArgHobGuid] is not found under [Guids]` — the driver consumes the GUID and no
+package declared it — which is why `scripts/check-firmware-modules.py` now also requires the
+definition and the SEC edit. `board.toml` runs it as
 `preflight = ["scripts/patch-firmware.py"]`.
 
 `scripts/check-firmware-modules.py` holds both halves: the source rule (the prerelease hook is

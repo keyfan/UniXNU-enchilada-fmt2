@@ -170,7 +170,10 @@ def check_source(board, problems):
     try:
         spec = importlib.util.spec_from_file_location('patch_firmware', PATCHER)
         patcher = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(patcher)
+        # Compile the source here rather than letting the loader consult __pycache__: a stale .pyc
+        # whose size and timestamp happen to match (a rename of equal length) otherwise hides the
+        # edit this check exists to see.
+        exec(compile(PATCHER.read_text(encoding='utf-8'), str(PATCHER), 'exec'), patcher.__dict__)
         edited = {}
         for name, _original, replacement, _marker in patcher.EDITS:
             for module, inf in MODULE_INF.items():
@@ -186,6 +189,24 @@ def check_source(board, problems):
         if len(files) < 2:
             problems.append(f'{PATCH_ENTRY} adds {MODULE_INF[module]} to {sorted(files) or "no file"}, '
                             'but a module needs a package entry and a flash-map entry')
+    # EnchiladaBootMemoryDxe consumes gSiliciumEntryArgHobGuid. EDK II refuses to build an INF whose
+    # GUID no package declares (`error 4000: Value of Guid ... is not found under [Guids]`), and the
+    # SEC has to create the HOB the driver reads, so the declaration and the SEC edit are both
+    # load-bearing -- the first CI build with the driver stopped exactly here.
+    sec = getattr(patcher, 'SEC_EDITS', ())
+    # A *definition* (`name = { ... }`), not any mention: a renamed GUID still contains the old name
+    # as a prefix, and the first version of this rule accepted exactly that.
+    definition = re.compile(r'^\s*gSiliciumEntryArgHobGuid\s*=\s*\{', re.M)
+    declared = {name for name, _original, replacement in sec if definition.search(replacement)}
+    for needed in ('SiliciumPkg.dec',):
+        if needed not in declared:
+            problems.append(f'{PATCH_ENTRY} does not define gSiliciumEntryArgHobGuid in {needed}, '
+                            'so EnchiladaBootMemoryDxe cannot build')
+    consumed = {name for name, _original, replacement in sec
+                if re.search(r'^\s*gSiliciumEntryArgHobGuid\s*$', replacement, re.M)}
+    if 'Sec/Sec.inf' not in consumed:
+        problems.append(f'{PATCH_ENTRY} does not list gSiliciumEntryArgHobGuid in Sec/Sec.inf [Guids], '
+                        'so the HOB the driver reads is never built')
     if 'def selftest' not in text:
         problems.append(f'{PATCH_ENTRY} has no selftest')
     else:
