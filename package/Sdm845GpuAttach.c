@@ -209,7 +209,7 @@ Sdm845GpuAttachStatus Sdm845GpuAttach(const Sdm845GpuAttachRequest *request, Sdm
     /* The root table has no sensible default: it is the address of a table the driver mapped, and a zero
      * here would make every later stage translate through nothing. Refused where the SID and CbNDX are
      * defaulted, because those have measured values and this one does not. */
-    if (!request->ttbr0) {
+    if (!request->ttbr0 && !request->smmu_pool) {
         return finish(result, Sdm845GpuAttachArgument);
     }
     if (!request->tables) {
@@ -324,6 +324,9 @@ Sdm845GpuAttachStatus Sdm845GpuAttach(const Sdm845GpuAttachRequest *request, Sdm
     plan.smmu_sid = sid;
     plan.smmu_cbndx = cbndx;
     plan.ttbr0 = request->ttbr0;
+    plan.smmu_pool = request->smmu_pool;
+    plan.smmu_pool_bytes = request->smmu_pool_bytes;
+    plan.smmu_pool_physical = request->smmu_pool_physical;
     plan.startup = &startup;
     plan.limits = &result->limits;
 

@@ -5950,6 +5950,36 @@ execute. A register whose value is right and whose address decode is wrong still
 passes here; only the phone can settle that.
 ## The context bank had no tables
 
+### A caller with no walker names a pool
+
+The tables exist, but the probe still demanded a root the caller had to have built, and board code
+had no way to build one: `kits/ArmSmmu4K` is the only walker in this tree and until round 167
+nothing in `package/` could call it. So `Sdm845GpuProbePlan`, `Sdm845GpuBootPlan` and the attach
+request each carry three fields -- `smmu_pool`, `smmu_pool_bytes`, `smmu_pool_physical` -- and a
+plan with `ttbr0 == 0` and a pool set builds the tables from the config the board just assembled:
+one arena decides both the leaves and the context, instead of two ideas of what the spans are.
+`Sdm845GpuProbeSmmuTable` is the failure that names the build, and the probe holds the built root
+to the MAIR0 index the context describes (`(mair0 & 0x0000ff00)`), because a leaf that selects a
+non-cacheable index through a context that says write-back is a fault that looks like a hang.
+
+The empty root is its own refusal now. Before this round a plan with `ttbr0 == 0` and no pool
+reached `Sdm845GmuSmmuConfiguration(0, ...)`, which accepts a zero address, and installed a context
+bank whose TTBR0 translates nothing -- the firmware would fault through it and the log would only
+say the cold start failed. `Sdm845GpuProbe` returns `Sdm845GpuProbeSmmuConfig` for that plan before
+the first stage runs.
+
+`scripts/check-gmu-smmu-table.py` grew the rules for all of it: the three fields on each of the
+three structs, the kit call inside the pool block, the `table_built` flag, the MAIR0 gate, the
+empty-root refusal before `Sdm845GmuSmmuConfiguration`, the attach door's `!ttbr0 && !smmu_pool`
+(two refusals in one condition, because a caller must name one of the two), and the pool cases in
+both host tests. Its measured line is
+
+    ok: the GMU's context tables are built by kits/ArmSmmu4K and not by a second walker, the four spans are writeable and outer-shareable inside a 32-bit input and 40-bit output profile rooted in the caller's pool, a caller with no walker names a pool and the probe builds, gates on MAIR0 and refuses an empty root, and the leaves select the write-back index Sdm845GmuSmmuConfiguration's MAIR0 describes
+
+and the six pool mutations join the suite: the probe installing a zero root, the MAIR0 gate
+dropped, the attach door refusing a pool, the plan losing the field, the boot dropping the copy,
+and the probe test forgetting the small-pool case. Twenty-two mutations in all.
+
 The GMU cannot fetch its firmware until the Adreno SMMU's context bank describes the
 memory it fetches: `Sdm845GmuSmmuConfiguration` writes `TTBR0`, `TCR`, `TCR2`, `SCTLR`
 and both MAIR words into one bank, and `Sdm845GpuProbePlan` takes the same root from its
@@ -5996,7 +6026,7 @@ Measured ok line:
     output profile rooted in the caller's pool, and the leaves select the write-back
     index Sdm845GmuSmmuConfiguration's MAIR0 describes
 
-Fifteen mutations fail it, under `work/tmp/smmu_table_negatives.py`: a second walker
+Twenty-two mutations fail it, under `work/tmp/smmu_table_negatives.py`: a second walker
 appearing in the source, the kit call renamed, the leaves losing write or outer sharing,
 `mair0` re-encoded, the root check dropped, the attribute index turned non-cacheable, the
 pool floor dropping to one page, the identity rule dropped, an empty config building a

@@ -29,6 +29,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 BUILD = ROOT / 'build' / 'host'
 COMMON = ['-std=c11', '-Wall', '-Wextra', '-Werror', '-I', 'package']
 WITH_KITS = COMMON + ['-I', 'kits/AdrenoFirmware']
+# The GMU's context tables are built by kits/ArmSmmu4K, and the GPU entry points under test
+# reach Sdm845GmuSmmuTableFromConfig, so every test that links one of them links both.
+SMMU = ['-I', 'kits/ArmSmmu4K', 'package/Sdm845GmuSmmuTable.c', 'kits/ArmSmmu4K/ArmSmmu4K.c']
 HFI = ['package/test_sdm845gmu_hfi.c', 'kits/AdrenoFirmware/AdrenoFirmware.c',
        'kits/AdrenoFirmware/AdrenoHfiStartup.c', 'kits/AdrenoFirmware/AdrenoHfiVotes.c']
 
@@ -85,7 +88,7 @@ TESTS = {
                                          'package/test_sdm845gmusmmutable.c'],
     # One cold boot, both compositions: the GPU path and the display path share one GPLL0
     # register, so this is the only test that can see an order-dependent clobber.
-    'test_sdm845bootpath': WITH_KITS + ['-I', 'build/enchilada-gmu',
+    'test_sdm845bootpath': WITH_KITS + SMMU + ['-I', 'build/enchilada-gmu',
                                         'package/Sdm845DisplayBringUp.c', 'package/Sdm845Dispcc.c',
                                         'package/Sdm845DsiLink.c', 'package/Sdm845PanelPower.c',
                                         'package/Sdm845DsiPanel.c', 'package/Sdm845Gcc.c',
@@ -108,12 +111,12 @@ TESTS = {
                                           'package/Sdm845Gpucc.c', 'package/Sdm845GmuSmmu.c',
                                           'package/Sdm845Gmu.c',
                                           'package/test_sdm845gpubringup.c'] + HFI,
-    'test_sdm845gpuprobe': WITH_KITS + ['package/Sdm845GpuProbe.c', 'package/Sdm845GpuBringUp.c',
+    'test_sdm845gpuprobe': WITH_KITS + SMMU + ['package/Sdm845GpuProbe.c', 'package/Sdm845GpuBringUp.c',
                                         'package/Sdm845GmuBoardConfig.c', 'package/Sdm845GmuSmmu.c',
                                         'package/Sdm845Gcc.c', 'package/Sdm845Gpucc.c',
                                         'package/Sdm845Gmu.c',
                                         'package/test_sdm845gpuprobe.c'] + HFI,
-    'test_sdm845gpustart': WITH_KITS + [
+    'test_sdm845gpustart': WITH_KITS + SMMU + [
         'package/Sdm845GpuStart.c',
         'package/Sdm845GpuBoot.c',
         'package/Sdm845GpuProbe.c',
@@ -128,7 +131,7 @@ TESTS = {
         'package/Sdm845Rpmpd.c',
         'package/test_sdm845gpustart.c',
     ] + HFI,
-    'test_sdm845gpuboot': WITH_KITS + ['package/Sdm845GpuBoot.c', 'package/Sdm845GpuProbe.c',
+    'test_sdm845gpuboot': WITH_KITS + SMMU + ['package/Sdm845GpuBoot.c', 'package/Sdm845GpuProbe.c',
                                        'package/Sdm845GpuBringUp.c', 'package/Sdm845GmuBoardConfig.c',
                                        'package/Sdm845GmuSmmu.c', 'package/Sdm845Gcc.c',
                                        'package/Sdm845Gpucc.c', 'package/Sdm845Gmu.c',
@@ -138,7 +141,7 @@ TESTS = {
     # The attach join drives the whole probe over one fake register file, so it needs every
     # stage and the generated firmware, plus the HFI double in place of the AArch64-only
     # transport.
-    'test_sdm845gpuattach': WITH_KITS + ['-I', 'build/enchilada-gmu', 'package/Sdm845GpuAttach.c',
+    'test_sdm845gpuattach': WITH_KITS + SMMU + ['-I', 'build/enchilada-gmu', 'package/Sdm845GpuAttach.c',
                                          'package/Sdm845GpuProbe.c', 'package/Sdm845GpuBringUp.c',
                                          'package/Sdm845GmuBoardConfig.c', 'package/Sdm845GmuSmmu.c',
                                          'package/Sdm845Gcc.c', 'package/Sdm845Gpucc.c',
@@ -148,7 +151,7 @@ TESTS = {
     # The composition test runs the production steps end to end over one fake board: GCC,
     # GPUCC, the SMMU context bank and the GMU cold start with the real image, then the
     # first GPU_SET.
-    'test_sdm845gpupath': WITH_KITS + ['-I', 'build/enchilada-gmu', 'package/Sdm845Gcc.c',
+    'test_sdm845gpupath': WITH_KITS + SMMU + ['-I', 'build/enchilada-gmu', 'package/Sdm845Gcc.c',
                                        'package/Sdm845Gpucc.c', 'package/Sdm845GmuSmmu.c',
                                        'package/Sdm845Gmu.c', 'package/Sdm845GmuBoardConfig.c',
                                        'build/enchilada-gmu/Sdm845GmuFirmware.c',

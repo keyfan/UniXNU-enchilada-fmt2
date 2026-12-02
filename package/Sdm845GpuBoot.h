@@ -57,6 +57,9 @@ typedef struct {
     void *arena;
     uint32_t arena_bytes;
     uint64_t ttbr0;
+    void *smmu_pool; /* with ttbr0 zero: the probe builds the root from these */
+    uint32_t smmu_pool_bytes;
+    uint64_t smmu_pool_physical;
     const AdrenoHfiStartupConfig *startup;
     const Sdm845GmuStartupLimits *limits;
     uint32_t poll_budget; /* zero means SDM845_GPU_BOOT_POLL_BUDGET */

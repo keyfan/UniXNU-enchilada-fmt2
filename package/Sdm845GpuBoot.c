@@ -27,6 +27,9 @@ Sdm845GpuProbeStatus Sdm845GpuBootPlanInit(const Sdm845GpuBootPlan *boot, Sdm845
     probe->arena = boot->arena;
     probe->arena_bytes = boot->arena_bytes;
     probe->ttbr0 = boot->ttbr0;
+    probe->smmu_pool = boot->smmu_pool;
+    probe->smmu_pool_bytes = boot->smmu_pool_bytes;
+    probe->smmu_pool_physical = boot->smmu_pool_physical;
     probe->startup = boot->startup;
     probe->limits = boot->limits;
     probe->poll_budget = boot->poll_budget ? boot->poll_budget : SDM845_GPU_BOOT_POLL_BUDGET;

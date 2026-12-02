@@ -48,6 +48,14 @@ TEST = ROOT / "package" / "test_sdm845gmusmmutable.c"
 CONTEXT = ROOT / "package" / "Sdm845GmuSmmu.c"
 RECIPE = ROOT / "scripts" / "build-enchilada-gmu.py"
 RUNNER = ROOT / "scripts" / "run-board-tests.py"
+PROBE = ROOT / "package" / "Sdm845GpuProbe.c"
+PROBE_HEADER = ROOT / "package" / "Sdm845GpuProbe.h"
+BOOT = ROOT / "package" / "Sdm845GpuBoot.c"
+BOOT_HEADER = ROOT / "package" / "Sdm845GpuBoot.h"
+ATTACH = ROOT / "package" / "Sdm845GpuAttach.c"
+ATTACH_HEADER = ROOT / "package" / "Sdm845GpuAttach.h"
+PROBE_TEST = ROOT / "package" / "test_sdm845gpuprobe.c"
+ATTACH_TEST = ROOT / "package" / "test_sdm845gpuattach.c"
 
 INFO_MASK = 0x0000FF00  # Sdm845GmuSmmuConfiguration's MAIR0: index 1 is Normal write-back.
 KIT_CALL = "ArmSmmu4KBuild("
@@ -173,6 +181,55 @@ def check_recipe(recipe: str, runner: str, problems: list[str]) -> None:
         problems.append("scripts/run-board-tests.py: the test does not link kits/ArmSmmu4K/ArmSmmu4K.c")
 
 
+def check_pool(probe: str, probe_header: str, boot: str, boot_header: str,
+               attach: str, attach_header: str,
+               probe_test: str, attach_test: str, problems: list[str]) -> None:
+    """A caller without a walker names a pool; the probe builds and gates the root."""
+    plan = squeeze(probe_header)
+    for needle in ("void *smmu_pool;", "uint32_t smmu_pool_bytes;",
+                   "uint64_t smmu_pool_physical;", "Sdm845GpuProbeSmmuTable"):
+        if needle not in plan:
+            problems.append("package/Sdm845GpuProbe.h: the plan cannot carry a table pool (missing "
+                            + repr(needle) + ")")
+    flat = squeeze(probe)
+    for needle in ("if (!ttbr0 && plan->smmu_pool) {",
+                   "Sdm845GmuSmmuTableFromConfig(&pool, &result->config, &mapped, &result->table)",
+                   "result->table_built = 1u;",
+                   "ttbr0 = result->table.root_physical;",
+                   "if (!ttbr0) {"):
+        if needle not in flat:
+            problems.append("package/Sdm845GpuProbe.c: the pool path does not (missing "
+                            + repr(needle) + ")")
+    gate = "(result->table.mair0 & 0x0000ff00u) != (result->smmu.mair0 & 0x0000ff00u)"
+    if gate not in flat:
+        problems.append("package/Sdm845GpuProbe.c: the built root is not held to the MAIR0 index the "
+                        "context describes")
+    carried = (
+        ("package/Sdm845GpuBoot.c", squeeze(boot),
+         ("probe->smmu_pool = boot->smmu_pool;",
+          "probe->smmu_pool_bytes = boot->smmu_pool_bytes;",
+          "probe->smmu_pool_physical = boot->smmu_pool_physical;")),
+        ("package/Sdm845GpuBoot.h", squeeze(boot_header),
+         ("void *smmu_pool;", "uint32_t smmu_pool_bytes;", "uint64_t smmu_pool_physical;")),
+        ("package/Sdm845GpuAttach.h", squeeze(attach_header),
+         ("void *smmu_pool;", "uint32_t smmu_pool_bytes;", "uint64_t smmu_pool_physical;")),
+    )
+    for where, text, needles in carried:
+        for needle in needles:
+            if needle not in text:
+                problems.append(where + ": the pool fields do not reach the plan (missing "
+                                + repr(needle) + ")")
+    door = "if (!request->ttbr0 && !request->smmu_pool) {"
+    if door not in squeeze(attach):
+        problems.append("package/Sdm845GpuAttach.c: the door refuses a root-less request even when it "
+                        "names a pool")
+    for needle in ("p.smmu_pool = pool;", "p.smmu_pool_bytes = 0x1000u;",
+                   "Sdm845GpuProbeSmmuTable", "table_built == 0u"):
+        if needle not in squeeze(probe_test):
+            problems.append("package/test_sdm845gpuprobe.c: the pool case does not pin " + repr(needle))
+    if "smmu_pool" not in squeeze(attach_test):
+        problems.append("package/test_sdm845gpuattach.c: no case names a pool")
+
 def main(argv: list[str]) -> int:
     del argv
     problems: list[str] = []
@@ -192,6 +249,17 @@ def main(argv: list[str]) -> int:
         check_test(test, problems)
     if recipe and runner:
         check_recipe(recipe, runner, problems)
+    probe = read(PROBE, problems)
+    probe_header = read(PROBE_HEADER, problems)
+    boot = read(BOOT, problems)
+    boot_header = read(BOOT_HEADER, problems)
+    attach = read(ATTACH, problems)
+    attach_header = read(ATTACH_HEADER, problems)
+    probe_test = read(PROBE_TEST, problems)
+    attach_test = read(ATTACH_TEST, problems)
+    if probe and probe_header and boot and boot_header and attach and attach_header:
+        check_pool(probe, probe_header, boot, boot_header, attach, attach_header,
+                   probe_test, attach_test, problems)
     if problems:
         for problem in problems:
             print(f"fail: {problem}")
@@ -199,8 +267,9 @@ def main(argv: list[str]) -> int:
     print(
         "ok: the GMU's context tables are built by kits/ArmSmmu4K and not by a second walker, the "
         "four spans are writeable and outer-shareable inside a 32-bit input and 40-bit output "
-        "profile rooted in the caller's pool, and the leaves select the write-back index "
-        "Sdm845GmuSmmuConfiguration's MAIR0 describes"
+        "profile rooted in the caller's pool, a caller with no walker names a pool and the probe "
+        "builds, gates on MAIR0 and refuses an empty root, and the leaves select the write-back "
+        "index Sdm845GmuSmmuConfiguration's MAIR0 describes"
     )
     return 0
 

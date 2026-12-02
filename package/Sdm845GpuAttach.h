@@ -127,7 +127,12 @@ typedef struct {
     void *arena;
     uint32_t arena_bytes;
     uint32_t poll_budget; /* 0: SDM845_GPU_ATTACH_POLL_BUDGET */
-    uint64_t ttbr0;       /* the SMMU's root table; 0 is refused */
+    /* The SMMU's root table, or a pool for the board to build one from.  One of the two is
+     * required: ttbr0 wins, and a zero ttbr0 with a pool given is built here. */
+    uint64_t ttbr0;
+    void *smmu_pool;
+    uint32_t smmu_pool_bytes;
+    uint64_t smmu_pool_physical;
     uint32_t smmu_sid;    /* 0: 5, the stream dts/sdm845.dtsi gives the GMU */
     unsigned smmu_cbndx;  /* 0: context bank 0 */
     const Sdm845GpuAttachTables *tables;

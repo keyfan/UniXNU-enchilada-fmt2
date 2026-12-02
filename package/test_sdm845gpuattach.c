@@ -78,6 +78,9 @@ static Span g_spans[Sdm845GpuAttachWindowCount];
 
 static uint32_t g_arena[0x1c000u / 4u] __attribute__((aligned(4096)));
 
+/* A caller's table pool: the attach passes it to the probe, which owns the build. */
+static uint32_t g_pool[0x8000u / 4u] __attribute__((aligned(4096)));
+
 static uint64_t g_now_us;
 static unsigned g_waits;
 
@@ -275,6 +278,21 @@ static void expect_refusals(void)
     request.ttbr0 = 0;
     CHECK_EQ(Sdm845GpuAttach(&request, &result), Sdm845GpuAttachArgument);
     CHECK_EQ(result.io.writes, 0u);
+
+    /* A root or a pool, one of the two: a caller that names a pool instead is not refused at the door
+     * but reaches the probe, which builds the root it will install. */
+    reset_windows();
+    request = make_request();
+    request.ttbr0 = 0;
+    request.smmu_pool = g_pool;
+    request.smmu_pool_bytes = sizeof g_pool;
+    request.smmu_pool_physical = 0x90000000u;
+    CHECK(Sdm845GpuAttach(&request, &result) != Sdm845GpuAttachArgument);
+    CHECK_EQ(result.io.writes, 0u);
+    /* This host's arena sits above the forty-bit output window, so the identity builder refuses there
+     * before the first stage runs; package/test_sdm845gmusmmutable.c proves the build itself. */
+    CHECK_EQ(result.probe.status, Sdm845GpuProbeSmmuTable);
+    CHECK_EQ(result.probe.table_built, 0u);
     CHECK(guards_intact());
 }
 

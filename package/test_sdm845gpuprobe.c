@@ -223,8 +223,7 @@ static int expect_board_config(void)
 }
 
 static int expect_smmu_config(void)
-{
-    AdrenoHfiStartupConfig startup = new_startup();
+{    AdrenoHfiStartupConfig startup = new_startup();
     Sdm845GpuProbePlan plan = new_plan(&startup);
     Sdm845GpuProbeResult result;
 
@@ -240,6 +239,45 @@ static int expect_smmu_config(void)
     CHECK(Sdm845GpuProbe(&p, &g_ops, &result) == Sdm845GpuProbeSmmuConfig);
     p = plan;
     p.smmu_cbndx = 64u;
+    CHECK(Sdm845GpuProbe(&p, &g_ops, &result) == Sdm845GpuProbeSmmuConfig);
+    CHECK(g_calls == 0);
+    return 0;
+}
+
+static int expect_smmu_table(void)
+{
+    /* No root, but a pool: the probe builds the root the caller does not have. This host's arena sits
+     * above the forty-bit output window the context uses, so the identity builder refuses here before
+     * the first stage runs; package/test_sdm845gmusmmutable.c proves the build itself, and the phone's
+     * payload is where the arena's addresses are its physical ones. */
+    static uint32_t pool[0x8000u / 4u] __attribute__((aligned(4096)));
+    AdrenoHfiStartupConfig startup = new_startup();
+    Sdm845GpuProbePlan plan = new_plan(&startup);
+    Sdm845GpuProbeResult result;
+
+    reset_stubs();
+    Sdm845GpuProbePlan p = plan;
+    p.ttbr0 = 0;
+    p.smmu_pool = pool;
+    p.smmu_pool_bytes = sizeof pool;
+    p.smmu_pool_physical = 0x90000000u;
+    CHECK(Sdm845GpuProbe(&p, &g_ops, &result) == Sdm845GpuProbeSmmuTable);
+    CHECK(result.table_built == 0u);
+    CHECK(result.smmu.ttbr0 == 0ull);
+    CHECK(g_calls == 0);
+
+    /* A pool below the page floor is still a pool: the table build refuses it by name, not the door. */
+    p = plan;
+    p.ttbr0 = 0;
+    p.smmu_pool = pool;
+    p.smmu_pool_bytes = 0x1000u;
+    CHECK(Sdm845GpuProbe(&p, &g_ops, &result) == Sdm845GpuProbeSmmuTable);
+    CHECK(result.table_built == 0u);
+    CHECK(g_calls == 0);
+
+    /* Neither a root nor a pool is the context's own refusal, and it comes first. */
+    p = plan;
+    p.ttbr0 = 0;
     CHECK(Sdm845GpuProbe(&p, &g_ops, &result) == Sdm845GpuProbeSmmuConfig);
     CHECK(g_calls == 0);
     return 0;
@@ -283,6 +321,7 @@ int main(void)
     if (expect_argument()) return 1;
     if (expect_board_config()) return 1;
     if (expect_smmu_config()) return 1;
+    if (expect_smmu_table()) return 1;
     if (expect_stage_failure()) return 1;
     if (expect_default_ops()) return 1;
     puts("sdm845-gpu-probe: the plan joins, the SMMU defaults, the stop-at-first-failure order and nine "
