@@ -61,7 +61,7 @@ Read from the phone in recovery with a root shell, serial `27f4f45d`, slot `_a`:
 
 | partition | block device | sectors | sha256 |
 | --- | --- | --- | --- |
-| `boot_a` | `/dev/block/sde11` | 131,072 (64 MiB) | `8b6b62d619122a4a5ecf8cf18a068b017ec06a6cd2a89f0ea26167db6523beff` |
+| `boot_a` | `/dev/block/sde11` | 131,072 (64 MiB) | `7e37e6dff9391f7f15c7d42c4b000ebdf5319692ef9d4faead61475e8bbab50f` (`boot_a.twrp-7e37e6df.img`) |
 | `boot_b` | `/dev/block/sde39` | 131,072 (64 MiB) | `81845a81da542db512de6d0c6736e4e7fd65d84486c633df9c9f4297d8b795b7` |
 | `dtbo_a` | `/dev/block/sde18` | 16,384 (8 MiB) | `34c44c67b498af5bdafcb71c9ed5854f5b186d2cceb6ebbc23b064bb38007159` |
 
@@ -71,3 +71,9 @@ version 1 -- the values `[bootimg]` already carries. Both stock boot images are
 saved outside the repository under `oneplus6-ios/work/device-backup/` and their
 host-side hashes match the device-side ones. The flash plan and its rollback
 commands are in `docs/FLASHING.md`.
+
+`boot_a` no longer carries the OnePlus stock image: on 2026-12-02 the owner
+re-flashed their own TWRP 3.4.0-3 build and asked that it be the recovery kept
+from then on, so `7e37e6df...` replaced the stock `8b6b62d6...` in this table.
+`docs/recovery-baseline.toml` is the one place that image, its size and its
+hash are written, and the flash tool reads it instead of carrying a literal.

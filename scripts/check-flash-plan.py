@@ -56,10 +56,23 @@ PARTITIONS = {
 
 # The rollback copies, hashed on the phone and again on the host.
 STOCK = {
-    "boot_a": "8b6b62d619122a4a5ecf8cf18a068b017ec06a6cd2a89f0ea26167db6523beff",
+    "boot_a": "",  # filled in below from docs/recovery-baseline.toml
     "boot_b": "81845a81da542db512de6d0c6736e4e7fd65d84486c633df9c9f4297d8b795b7",
     "dtbo_a": "34c44c67b498af5bdafcb71c9ed5854f5b186d2cceb6ebbc23b064bb38007159",
 }
+
+# The recovery image the phone falls back to, written in one place so the tool,
+# the documents and the porting record cannot drift apart one edit at a time.
+RECOVERY_PATH = ROOT / "docs" / "recovery-baseline.toml"
+
+
+def recovery_baseline() -> dict:
+    with RECOVERY_PATH.open("rb") as handle:
+        return tomllib.load(handle)
+
+
+RECOVERY = recovery_baseline()
+STOCK["boot_a"] = RECOVERY["sha256"]
 
 # The stock boot_a header fields that make the layout parse.
 HEADER = ("13,436,699", "18,376,167", "0x8000", "0x1000000", "0x100", "4096")
@@ -143,7 +156,7 @@ def check_flash_doc(text, problems):
     first = text.split("## The first boot", 1)[-1]
     if payload_write in first and boot_write in first and first.index(boot_write) < first.index(payload_write):
         problems.append("docs/FLASHING.md writes boot_a before writing system_a; the payload has to be there first")
-    if "dd if=/sdcard/boot_a.stock.img of=/dev/block/by-name/boot_a" not in text:
+    if f"dd if=/sdcard/{RECOVERY['image']} of=/dev/block/by-name/boot_a" not in text:
         problems.append("docs/FLASHING.md has no rollback command that writes the saved boot_a image back")
     # The measured refusal is the reason the plan writes boot_a, so a document
     # that stopped recording it would be describing a plan nobody can run.
@@ -151,8 +164,8 @@ def check_flash_doc(text, problems):
         need(text, needle, "docs/FLASHING.md", problems)
     if re.search(r"Nothing is written to `boot_a`", text):
         problems.append("docs/FLASHING.md still claims the first boot writes no boot_a, which this ABL makes impossible")
-    if not re.search(r"fastboot flash boot_a ../device-backup/boot_a\.stock\.img", text):
-        problems.append("docs/FLASHING.md does not show the rollback write that puts the stock boot_a back")
+    if f"fastboot flash boot_a ../device-backup/{RECOVERY['image']}" not in text:
+        problems.append("docs/FLASHING.md does not show the rollback write that puts the saved boot_a back")
     # A probe must leave a way back that rewrites nothing, so the document has
     # to carry the boot_b route and the slot switch that returns from it.
     for needle in ("fastboot flash boot_b", "fastboot --set-active=b", "fastboot --set-active=a",
@@ -208,8 +221,12 @@ def check_tool(problems):
             ("the tool boots the slot the plan assumes", getattr(module, "BOOT_SLOT", None), "a"),
             ("a probe writes the other boot slot", getattr(module, "PROBE_TARGET", None), "boot_b"),
             ("a probe switches to the other slot", getattr(module, "PROBE_SLOT", None), "b"),
-            ("a probe writes the payload volume the probe slot boots",
-             getattr(module, "PROBE_PAYLOAD_TARGET", None), "system_b"),
+            ("a probe writes the payload volume of slot b",
+             getattr(module, "payload_partition", lambda slot: None)('b'), "system_b"),
+            ("a probe writes the payload volume of slot a",
+             getattr(module, "payload_partition", lambda slot: None)('a'), "system_a"),
+            ("a probe writes the boot image of slot b",
+             getattr(module, "boot_partition", lambda slot: None)('b'), "boot_b"),
             ("a fast return is not read as a probe verdict",
              getattr(module, "PROBE_STAYED_SECONDS", None) is not None
              and getattr(module, "PROBE_STAYED_SECONDS") >= 15.0, True),
@@ -219,6 +236,11 @@ def check_tool(problems):
     ):
         if value != wanted:
             problems.append(f"{label}: {value!r}, not {wanted!r}")
+    # A probe on slot a replaces the recovery image, so the tool has to carry the
+    # one sequence that puts it back without the payload or a slot assumption.
+    if not hasattr(module, "restore"):
+        problems.append("scripts/flash-first-boot.py has no restore(): a probe on slot a would leave the phone "
+                        "without the recovery image it replaced")
     for name in ("settle", "watch_return", "RECOVERY_HINT"):
         if not hasattr(module, name):
             problems.append(f"scripts/flash-first-boot.py has no {name}(): a tool that refuses the moment the "
@@ -240,6 +262,38 @@ def check_tool(problems):
         problems.append(f"scripts/flash-first-boot.py: {problem}")
 
 
+def check_recovery_baseline(flash, baseline, migration, porting, problems):
+    digest = RECOVERY.get("sha256", "")
+    if not re.fullmatch(r"[0-9a-f]{64}", str(digest)):
+        problems.append(f"docs/recovery-baseline.toml: sha256 {digest!r} is not a lowercase sha256")
+    if RECOVERY.get("bytes") != 67108864:
+        problems.append(f"docs/recovery-baseline.toml: bytes {RECOVERY.get('bytes')!r} is not the 64 MiB boot partition")
+    image = str(RECOVERY.get("image", ""))
+    if not image.endswith(".img"):
+        problems.append(f"docs/recovery-baseline.toml: image {image!r} is not an image name")
+    if digest and digest[:8] not in image:
+        problems.append("docs/recovery-baseline.toml: the image name does not carry the hash it is held to, "
+                        "so two recovery builds would share one name")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(RECOVERY.get("measured", ""))):
+        problems.append("docs/recovery-baseline.toml: measured is not a date")
+    tool = read(ROOT / "scripts" / "flash-first-boot.py", "scripts/flash-first-boot.py", problems)
+    if "recovery-baseline.toml" not in tool or "def recovery_baseline(" not in tool:
+        problems.append("scripts/flash-first-boot.py does not read docs/recovery-baseline.toml")
+    literal = re.search(r"STOCK_BOOT_A\s*=\s*['\"][0-9a-f]{64}", tool)
+    if literal:
+        problems.append("scripts/flash-first-boot.py carries its own copy of the recovery hash, which is the "
+                        "drift docs/recovery-baseline.toml exists to remove")
+    for name, text in (("docs/FLASHING.md", flash), ("docs/device-baseline.md", baseline)):
+        if digest and digest not in text:
+            problems.append(f"{name} does not quote the recovery sha256 {digest[:12]}")
+        if image and image not in text:
+            problems.append(f"{name} does not name the recovery image {image}")
+    for name, text in (("MIGRATION.md", migration), ("porting.toml", porting)):
+        if "docs/recovery-baseline.toml" not in text:
+            problems.append(f"{name} does not name docs/recovery-baseline.toml as the place the recovery "
+                            "image is written")
+
+
 def main():
     problems = []
     try:
@@ -255,6 +309,9 @@ def main():
     check_flash_doc(flash, problems)
     check_baseline(baseline, problems)
     check_tool(problems)
+    migration = read(ROOT / "MIGRATION.md", "MIGRATION.md", problems)
+    porting = read(ROOT / "porting.toml", "porting.toml", problems)
+    check_recovery_baseline(flash, baseline, migration, porting, problems)
     for problem in problems:
         print(f"FAIL: {problem}")
     if problems:
@@ -266,14 +323,17 @@ def main():
           "the boot image because the firmware maps only 0x8454D000-0x856FEF79 (17.7 MiB) of initrd, the "
           "first boot writes system_a and then boot_a (this ABL refuses fastboot boot with 'Failed to "
           "load/authenticate boot image: Load Error' for every image measured on 2026-12-01), every partition "
-          "this plan does write has its stock copy saved and hashed, and scripts/flash-first-boot.py refuses "
+          "this plan does write has its recovery copy saved and hashed, docs/recovery-baseline.toml is the one "
+          "place that image, its size and its hash are written (the owner's TWRP 3.4.0-3 build, sha256 "
+          "7e37e6df, 64 MiB), and scripts/flash-first-boot.py refuses "
           "what the prose refuses: a b-slot phone, a transfer limit below the payload, a boot image that is v0, "
           "carries a ramdisk or carries no kernel, a rollback image that is missing, the wrong size or not the "
-          "stock boot_a, and a FAILED line even when fastboot exits 0; it waits for a phone that is being "
+          "image the manifest names, and a FAILED line even when fastboot exits 0; it waits for a phone that is being "
           "power-cycled by hand and reports where the phone went after the reboot; a probe writes system_b "
           "and boot_b because a format-2 boot image only carries the firmware and the kernel runs from the "
-          "slot's payload volume, and a return in under fifteen seconds is reported as too quick to be a "
-          "probe verdict; slot-successful:a is a warning because this phone measured it at no)")
+          "slot's payload volume, --probe-slot a covers the only slot that starts this image here, --restore "
+          "writes the recovery image back, and a return in under fifteen seconds is reported as too quick to "
+          "be a probe verdict; slot-successful:a is a warning because this phone measured it at no)")
     return 0
 
 

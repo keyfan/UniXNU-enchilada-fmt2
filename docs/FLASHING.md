@@ -96,9 +96,9 @@ remembered:
 
 ```
 python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img \
-    --rollback ../device-backup/boot_a.stock.img --dry-run
+    --rollback ../device-backup/boot_a.twrp-7e37e6df.img --dry-run
 python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img \
-    --rollback ../device-backup/boot_a.stock.img
+    --rollback ../device-backup/boot_a.twrp-7e37e6df.img
 ```
 
 It refuses before writing anything unless there is exactly one fastboot
@@ -143,7 +143,7 @@ host; the two hashes agree:
 
 | partition | file (outside the repository) | sha256 |
 | --- | --- | --- |
-| `boot_a` | `oneplus6-ios/work/device-backup/boot_a.stock.img` | `8b6b62d619122a4a5ecf8cf18a068b017ec06a6cd2a89f0ea26167db6523beff` |
+| `boot_a` | `oneplus6-ios/work/device-backup/boot_a.twrp-7e37e6df.img` | `7e37e6dff9391f7f15c7d42c4b000ebdf5319692ef9d4faead61475e8bbab50f` |
 | `boot_b` | `oneplus6-ios/work/device-backup/boot_b.stock.img` | `81845a81da542db512de6d0c6736e4e7fd65d84486c633df9c9f4297d8b795b7` |
 | `dtbo_a` (hashed, not written) | `oneplus6-ios/work/device-backup/dtbo_a.stock.img` | `34c44c67b498af5bdafcb71c9ed5854f5b186d2cceb6ebbc23b064bb38007159` |
 
@@ -156,9 +156,9 @@ table itself.
 Restore a slot from the host:
 
 ```sh
-adb push oneplus6-ios/work/device-backup/boot_a.stock.img /sdcard/boot_a.stock.img
-adb shell 'sha256sum /sdcard/boot_a.stock.img'      # must print 8b6b62d6...
-adb shell 'dd if=/sdcard/boot_a.stock.img of=/dev/block/by-name/boot_a bs=1048576'
+adb push oneplus6-ios/work/device-backup/boot_a.twrp-7e37e6df.img /sdcard/boot_a.twrp-7e37e6df.img
+adb shell 'sha256sum /sdcard/boot_a.twrp-7e37e6df.img'      # must print 7e37e6df...
+adb shell 'dd if=/sdcard/boot_a.twrp-7e37e6df.img of=/dev/block/by-name/boot_a bs=1048576'
 adb shell 'sha256sum /dev/block/by-name/boot_a'     # 8b6b62d6...
 ```
 
@@ -188,7 +188,7 @@ fastboot reboot
 ```
 
 `scripts/flash-first-boot.py --probe` now carries exactly those four commands,
-in that order. It still demands `--rollback ../device-backup/boot_a.stock.img`,
+in that order. It still demands `--rollback ../device-backup/boot_a.twrp-7e37e6df.img`,
 because that file is the proof of what `boot_a` keeps.
 
 But the second and third measurements above say something worse, and the
@@ -200,7 +200,19 @@ code under test -- the firmware never ran -- so the tool now prints it as
 
 Until slot b is understood, a probe has two honest shapes: on `boot_a`, which
 costs the recovery image on `boot_a` until it is written back, or not at all.
-The rest of this section is about the way back.
+The tool carries both:
+
+```sh
+# probe on the slot that does start this image; boot_a's recovery is replaced
+python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img \
+    --rollback ../device-backup/boot_a.twrp-7e37e6df.img --probe --probe-slot a
+# put the recovery image back and point the bootloader at it
+python scripts/flash-first-boot.py --rollback ../device-backup/boot_a.twrp-7e37e6df.img --restore
+```
+
+`--restore` needs nothing but the saved image: it writes `boot_a` and sets the
+active slot back to `a`, so the way back does not depend on the payload, the
+probe build or the slot the phone happens to be on.
 
 What the way back is, measured on 2026-12-01 and again on 2026-12-02, is **the
 key chord and not a fastboot command**:
@@ -225,7 +237,7 @@ consumes and clears the command it was given.
 
 So the runbook does not promise that a fastboot switch restores the phone. It
 promises that `boot_a` holds the recovery image again after
-`fastboot flash boot_a ../device-backup/boot_a.stock.img`, and that a power
+`fastboot flash boot_a ../device-backup/boot_a.twrp-7e37e6df.img`, and that a power
 cycle plus the chord reaches fastboot from which that write can be made.
 
 Three pieces of slot state are worth reading before a probe run, because they
@@ -246,7 +258,7 @@ The saved stock images stay on `/sdcard` as the last line of defence, and they
 can be written from TWRP's own shell with no fastboot at all:
 
 ```sh
-adb shell 'dd if=/sdcard/boot_a.stock.img of=/dev/block/by-name/boot_a bs=1048576'
+adb shell 'dd if=/sdcard/boot_a.twrp-7e37e6df.img of=/dev/block/by-name/boot_a bs=1048576'
 ```
 
 ## The first boot
@@ -270,7 +282,7 @@ above), so the saved stock image is part of the plan rather than advice.
    three-second countdown. Capture the console from the serial output and the
    log ring.
 5. If it does not reach a console, put the stock image back:
-   `fastboot flash boot_a ../device-backup/boot_a.stock.img` (sha256
+   `fastboot flash boot_a ../device-backup/boot_a.twrp-7e37e6df.img` (sha256
    `8b6b62d6...`), then `fastboot reboot`. TWRP comes back and `adb` works.
 6. For the GPU attempt, flash `payload-gpu-on.img` to `system_a` and reboot
    again -- the same boot image, a different payload.

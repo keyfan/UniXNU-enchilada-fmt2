@@ -1,0 +1,19 @@
+# The recovery image this phone boots when a first-boot probe is not running.
+#
+# It is the TWRP build the owner keeps on the handset (Android 16.1.0, TWRP
+# 3.4.0-3), read out of /dev/block/bootdevice/by-name/boot_a on 2026-12-02 and
+# hashed on the phone and again here.  The file itself lives outside the
+# repository, beside the older OnePlus stock image it replaced, because both are
+# 64 MiB partitions:
+#
+#   oneplus6-ios/work/device-backup/boot_a.twrp-7e37e6df.img   this image
+#   oneplus6-ios/work/device-backup/boot_a.stock.img           the OnePlus stock one
+#
+# scripts/flash-first-boot.py refuses to undo a probe with any file whose digest
+# is not this one, and scripts/check-flash-plan.py holds the tool, both
+# documents and the porting record to this file, so the number is written once.
+image = "boot_a.twrp-7e37e6df.img"
+bytes = 67108864
+sha256 = "7e37e6dff9391f7f15c7d42c4b000ebdf5319692ef9d4faead61475e8bbab50f"
+measured = "2026-12-02"
+label = "TWRP 3.4.0-3"
