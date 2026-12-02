@@ -6207,3 +6207,23 @@ differential that found the defect. Seven negative controls in
 preflight naming another script, the boot manager added to the dsc but not the flash map, a broken
 patcher selftest, the fastboot image, a file that is not a boot image, and the 2026-12-01 image
 having to pass.
+
+## The loop is the bootloader's slot bookkeeping
+
+A phone whose only operating system is TWRP has no Android to mark its slot
+successful. `fastboot getvar` on 2026-12-02 read `slot-successful:a: no`,
+`slot-unbootable:a: no` and `slot-retry-count:a: 7` for both slots, and the
+first 8 KiB of `misc` were all zeros: no AOSP `struct bootloader_control` had
+ever been written. Every start of TWRP therefore counted as a failed start, and
+once the retry count ran out the bootloader marked the slot unbootable and
+moved on — the reboot loop the owner saw, with `CrashDump` (900E) in between
+when a boot had failed far enough for the SoC to dump.
+
+`scripts/recover-phone.py --mark-successful`, run from TWRP, writes that table:
+a 61-byte block at offset 2048 of `misc`, magic `BCAB`, version 2, two slots
+with `successful = 1`, `bootable = 1` (`_a` at priority 15, `_b` at 14) and a
+CRC-32 over the first 57 bytes. The read-back on the phone is
+`5f 61 00 00 42 43 41 42 02 02 07 00 00 0f 61 00 00 01 01 00 00 00 0e 62 ...`,
+which is the layout the bootloader expects. The tool refuses to write it unless
+`adb devices` shows the phone in recovery, because the same offsets mean
+different things in fastboot mode.

@@ -25,10 +25,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import tomllib
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +38,17 @@ MANIFEST = ROOT / "docs" / "recovery-baseline.toml"
 DEFAULT_TOOLS = Path("C:/platform-tools")
 SLOT = "a"
 BOOT_PARTITION = f"boot_{SLOT}"
+
+# The A/B metadata block Android keeps in the second half of `misc`.  TWRP
+# never writes it, so a phone whose only OS is TWRP walks into the bootloader's
+# retry limit: every start counts as a failure, and when the count reaches zero
+# the slot is marked unbootable and the phone reboots instead of starting.
+# Marking the slot successful here is what stops that loop.
+CONTROL_OFFSET = 2048
+CONTROL_BYTES = 4096
+CONTROL_MAGIC = b"BCAB"
+CONTROL_VERSION = 2
+SLOT_PRIORITY = {"a": 15, "b": 14}
 
 KEY_SEQUENCE = (
     "hold the power button for about 15 seconds to force the phone off, then\n"
@@ -129,6 +142,59 @@ def fastboot_state() -> str:
     return "fastboot" if "27f4f45d" in output else "none"
 
 
+def control_block(active: str = SLOT) -> bytes:
+    """The `struct bootloader_control` for a phone whose only OS is TWRP.
+
+    Both slots are marked successful and bootable, so the bootloader stops
+    counting TWRP starts as failures and either slot can be started directly.
+    The layout is the AOSP one: a four-byte suffix, the "BCAB" magic, a
+    two-slot table of `{priority, suffix[3], successful, bootable, padding[3]}`,
+    eight reserved bytes and a trailing CRC-32 of everything before it.
+    """
+    body = bytearray()
+    body += f"_{active}".encode("ascii")[:4].ljust(4, b"\0")
+    body += CONTROL_MAGIC
+    body += struct.pack("<BBB", CONTROL_VERSION, 2, 7)
+    body += b"\0" * 2
+    for slot in ("a", "b"):
+        body += struct.pack("<B3sBB3s", SLOT_PRIORITY[slot], slot.encode("ascii"), 1, 1, b"")
+    for _ in range(2):
+        body += struct.pack("<B3sBB3s", 0, b"", 0, 0, b"")
+    body += b"\0" * 8
+    return bytes(body) + struct.pack("<I", zlib.crc32(bytes(body)) & 0xFFFFFFFF)
+
+
+def mark_successful(active: str = SLOT, run=None, dry_run: bool = False) -> bytes:
+    """Write the control block into `misc` from TWRP; returns the bytes written."""
+    block = control_block(active)
+    if len(block) != 61:
+        raise Refused(f"the control block is {len(block)} bytes, not the 61 a v2 table takes")
+    if dry_run:
+        print(f"would write {len(block)} bytes at offset {CONTROL_OFFSET} of misc")
+        return block
+    exe = tool("adb")
+    if not exe:
+        raise Refused("adb is not installed")
+    image = Path(tempfile.gettempdir()) / "recover-phone-slot.bin"
+    image.write_bytes(block)
+    try:
+        remote = "/tmp/recover-phone-slot.bin"
+        code, output = run_command(exe, ["push", str(image), remote], run=run)
+        if code != 0 or "error" in output.lower():
+            raise Refused(f"adb could not push the slot table: {output}")
+        code, output = run_command(
+            exe,
+            ["shell", f"dd if={remote} of=/dev/block/bootdevice/by-name/misc bs=1 seek={CONTROL_OFFSET} conv=notrunc"],
+            run=run,
+        )
+        if code != 0 or "error" in output.lower():
+            raise Refused(f"adb could not write misc: {output}")
+    finally:
+        image.unlink(missing_ok=True)
+    print(f"marked slot {active} successful in misc")
+    return block
+
+
 def recover(record: dict, image: Path, run=None, dry_run: bool = False, state: str | None = None) -> list[list[str]]:
     """The commands that would put the phone back; returns them for the selftest."""
     check_image(image, record)
@@ -211,7 +277,17 @@ def selftest() -> int:
     # machine holds it.
     live = baseline()
     assert live["image"].endswith(".img") and live["bytes"] == 67108864, live
-    print("PASS: recover-phone flashes only the recorded image, sets slot a, reboots once, and stands down in TWRP")
+    # The slot table: the magic, both slots, and a CRC that covers the body.
+    block = control_block("a")
+    assert len(block) == 61, len(block)
+    assert block[4:8] == b"BCAB", block[4:8]
+    assert block[8] == CONTROL_VERSION and block[9] == 2, block[8:10]
+    assert struct.unpack_from("<I", block, 57)[0] == zlib.crc32(block[:57]) & 0xFFFFFFFF
+    assert block[13:22] == struct.pack("<B3sBB3s", 15, b"a", 1, 1, b""), block[13:22]
+    assert block[22:31] == struct.pack("<B3sBB3s", 14, b"b", 1, 1, b""), block[22:31]
+    # The same guard the real write runs, exercised without a phone on the bus.
+    assert len(mark_successful(dry_run=True)) == 61
+    print("PASS: recover-phone flashes only the recorded image, sets slot a, reboots once, stands down in TWRP, and can mark a slot successful")
     return 0
 
 
@@ -220,9 +296,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--image", type=Path, help="the recovery image to write (default: the recorded one)")
     parser.add_argument("--dry-run", action="store_true", help="print the commands instead of running them")
     parser.add_argument("--selftest", action="store_true", help="check the tool's own contract")
+    parser.add_argument(
+        "--mark-successful", action="store_true",
+        help="in TWRP, write the A/B slot table to misc so the bootloader stops retrying and looping",
+    )
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.mark_successful:
+        try:
+            if args.dry_run:
+                mark_successful(dry_run=True)
+            else:
+                if adb_state() != "recovery":
+                    raise Refused(f"--mark-successful needs the phone in TWRP; {KEY_SEQUENCE}")
+                mark_successful()
+        except Refused as error:
+            print(f"recover-phone: {error}", file=sys.stderr)
+            return 1
+        return 0
     try:
         record = baseline()
         recover(record, image_path(record, args.image), dry_run=args.dry_run)

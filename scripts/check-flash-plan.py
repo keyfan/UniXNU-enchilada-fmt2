@@ -310,6 +310,19 @@ def check_recovery_baseline(flash, baseline, migration, porting, problems):
     if re.search(r'"--set-active"\s*,\s*SLOT', recover):
         problems.append("scripts/recover-phone.py passes --set-active as two arguments, which this "
                         "phone's fastboot rejects as an unknown command")
+    # TWRP never marks its slot successful, so every start counts as a failure
+    # against slot-retry-count and the bootloader marks the slot unbootable once
+    # the count runs out: that loop is what a phone with no Android on either
+    # slot does.  Measured on the phone on 2026-12-02 (`slot-successful:a: no`,
+    # `slot-retry-count:a: 7`, misc's first 8 KiB all zeros).  The tool must
+    # therefore be able to write the AOSP `struct bootloader_control` itself.
+    if "def control_block(" not in recover or "bootloader_control" not in recover:
+        problems.append("scripts/recover-phone.py cannot write the A/B slot table, so a phone whose "
+                        "slots TWRP never marked successful loops until the retry count runs out")
+    if "CONTROL_MAGIC = b\"BCAB\"" not in recover:
+        problems.append("scripts/recover-phone.py does not carry the BCAB magic of the slot table")
+    if "--mark-successful" not in recover:
+        problems.append("scripts/recover-phone.py has no way to mark a slot successful from TWRP")
     if (ROOT / "scripts" / "recover-phone.py").is_file():
         import contextlib
         import importlib.util
