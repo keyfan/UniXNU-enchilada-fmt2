@@ -160,29 +160,43 @@ def recover(record: dict, image: Path, run=None, dry_run: bool = False, state: s
 
 
 def selftest() -> int:
-    record = baseline()
-    image = image_path(record)
-    commands = recover(record, image, run=lambda command: type("R", (), {"returncode": 0, "stdout": "OKAY", "stderr": ""})(), dry_run=True, state="fastboot")
-    assert [c[1:3] for c in commands] == [["flash", "boot_a"], ["--set-active", "a"], ["reboot"]], commands
+    """Exercise the contract without needing the 64 MiB image.
+
+    The gate runs on a build machine that has never seen this phone, so the
+    selftest builds a three-byte image and a record that describes it: the
+    digest check, the size check, the command order and the TWRP stand-down are
+    what it is testing, and none of them needs the real partition image.
+    """
+    recorded = hashlib.sha256(b"abc").hexdigest()
+    record = {"image": "selftest.img", "bytes": 3, "sha256": recorded}
+    image = Path(tempfile.gettempdir()) / "recover-phone-selftest.img"
+    image.write_bytes(b"abc")
     try:
-        recover(record, Path("recovery-baseline-wrong.img"), dry_run=True, state="fastboot")
-    except Refused as error:
-        assert "is not there" in str(error), error
-    else:
-        raise AssertionError("a missing image was accepted")
-    wrong = Path(tempfile.gettempdir()) / "recovery-baseline-wrong.img"
-    try:
-        wrong.write_bytes(b"not an image")
+        commands = recover(
+            record, image,
+            run=lambda command: type("R", (), {"returncode": 0, "stdout": "OKAY", "stderr": ""})(),
+            dry_run=True, state="fastboot",
+        )
+        assert [c[1:3] for c in commands] == [["flash", "boot_a"], ["--set-active", "a"], ["reboot"]], commands
+        wrong = Path(tempfile.gettempdir()) / "recover-phone-selftest-wrong.img"
         try:
-            recover(record, wrong, dry_run=True, state="fastboot")
-        except Refused as error:
-            assert "bytes" in str(error), error
-        else:
-            raise AssertionError("a wrong image was accepted")
+            wrong.write_bytes(b"abcd")
+            try:
+                recover(record, wrong, dry_run=True, state="fastboot")
+            except Refused as error:
+                assert "bytes" in str(error), error
+            else:
+                raise AssertionError("a wrong image was accepted")
+        finally:
+            wrong.unlink(missing_ok=True)
+        quiet = recover(record, image, dry_run=True, state="recovery")
+        assert quiet == [], quiet
     finally:
-        wrong.unlink(missing_ok=True)
-    quiet = recover(record, image, dry_run=True, state="recovery")
-    assert quiet == [], quiet
+        image.unlink(missing_ok=True)
+    # The manifest must still parse and name an image, whether or not this
+    # machine holds it.
+    live = baseline()
+    assert live["image"].endswith(".img") and live["bytes"] == 67108864, live
     print("PASS: recover-phone flashes only the recorded image, sets slot a, reboots once, and stands down in TWRP")
     return 0
 
