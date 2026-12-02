@@ -156,6 +156,16 @@ fd = "Build/enchiladaPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
 source = "https://github.com/Project-Silicium/Mu-Silicium"
 revision = "8471e47f5248ebbffc2e6196b683204163efe155"
 
+# The pinned checkout ships enchiladaPkg (display, UFS, USB) but not the boot path:
+# no boot manager application, no driver that publishes its boot option, no XNU
+# loader, and no block device for the boot image ramdisk.  scripts/patch-firmware.py
+# adds all four to the checkout before EDK II runs, the same edit the format-1
+# repository made.  Without it the firmware builds, comes out at the right size,
+# reaches BDS with nothing to run and returns to fastboot in four seconds; the
+# 2026-12-01 image that reached the menu carries the four modules, the CI image
+# that did not carries none of them (scripts/check-firmware-modules.py reads both).
+preflight = ["scripts/patch-firmware.py"]
+
 # Mu-Silicium's own patches against the shared edk2 checkout, applied for the
 # build and reverted afterwards (scripts/unixnu/firmware.py:56-70 reads exactly
 # this key).  All four exist in the pinned checkout under Resources/MuPatches/.

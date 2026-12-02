@@ -299,7 +299,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: seventy-five checks in the table, `all-checks True` over
+Measured on this host: seventy-six checks in the table, `all-checks True` over
 the seventy-seven rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
@@ -6153,3 +6153,50 @@ hold.  So the earlier note in `scripts/flash-first-boot.py` that slot `b`
 empty, not a property of the slot.  Slot `a` holds the recovery image this
 handset cannot be left without and slot `b` takes it into a dump, so the plan
 flashes `a` and keeps the baseline beside it; there is no free slot to probe.
+
+## The firmware had no boot path
+
+The pinned Mu-Silicium checkout ships `Platforms/OnePlus/enchiladaPkg` — display, UFS, USB — and
+nothing else of this board's boot. `board.toml` asked for the UniXNU payload with
+`ENABLE_SECUREBOOT = 0`, `MEMORY_PROTECTION = TRUE` and `UNIXNU_PAYLOAD = 1`, and the comment above
+those defines said the UniXNU modules came from "the companion Mu-Silicium patch". There was no
+companion patch: the format-1 repository carried `scripts/make-enchilada-uefi.py`, which copies
+`uefi/EnchiladaBootMemoryDxe` into the checkout and adds four INF lines to `enchilada.dsc`,
+`enchilada.fdf` and `Include/DXE.inc`; the format-2 repository inherited the `preflight` hook in
+`scripts/unixnu/firmware.py:39-43` and never ported the script.
+
+Measured, comparing the two firmware volumes by their FFS UI names (`work/tmp/r552_ffs.py`,
+`work/tmp/r560_walk.py`):
+
+| | 2026-12-01 image (reached the menu) | CI image (returned to fastboot in 4 s) |
+|---|---|---|
+| files | 94 | 90 |
+| `UniXNU` (APPLICATION) | 105,520 B | — |
+| `UniXNUDxe` (DRIVER) | 24,688 B | — |
+| `DarwinBoot` (DRIVER) | 34,358 B | — |
+| `EnchiladaBootMemoryDxe` (DRIVER) | 26,214 B | — |
+
+`only in the older volume: ['DarwinBoot', 'EnchiladaBootMemoryDxe', 'UniXNU', 'UniXNUDxe']`;
+`only in the current volume: []`. A firmware with no boot manager application and no
+`UniXNUDxe` boot option reaches BDS with nothing to run, which is what a four-second return to
+fastboot with no menu and no kernel execution looks like.
+
+`scripts/patch-firmware.py` is the format-1 edit carried over: it copies
+`uefi/EnchiladaBootMemoryDxe` into the checkout when it is missing, appends the UniXNU application
+and driver plus `EnchiladaBootMemoryDxe` to `enchilada.dsc` with `[LibraryClasses]` entries for
+`UniXNULib` and `FdtLib`, appends `DarwinBootPkg/Driver/DarwinBoot.inf` after `UniXNUDxe`, adds the
+two application lines and the loader to `enchilada.fdf`, and loads the boot-memory driver in
+`Include/DXE.inc` after `DevicePathDxe` (a FAT volume needs the device-path protocol). It is
+idempotent and refuses a checkout whose anchors moved. `board.toml` runs it as
+`preflight = ["scripts/patch-firmware.py"]`.
+
+`scripts/check-firmware-modules.py` holds both halves: the source rule (the prerelease hook is
+named, every module's INF is added to at least two files — a package entry and a flash-map entry —
+and the patcher's selftest passes) and the artifact rule (with `UNIXNU_BOOT_IMAGE`, unpack the boot
+image's kernel field, decompress the firmware volume and require the four UI names). It fails on
+the CI image naming all four missing modules and passes on `work/tmp/boot-v1.img`, which is the
+differential that found the defect. Seven negative controls in
+`work/tmp/firmware_module_negatives.py` are each caught: the preflight entry dropped, the
+preflight naming another script, the boot manager added to the dsc but not the flash map, a broken
+patcher selftest, the fastboot image, a file that is not a boot image, and the 2026-12-01 image
+having to pass.

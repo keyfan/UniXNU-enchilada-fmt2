@@ -37,7 +37,7 @@ evidence = [{ kind = "source", reference = "board.toml", result = "Schema-2 boar
 
 [[area]]
 id = "firmware"
-status = "planned"
+status = "implemented"
 components = ["DarwinBoot"]
 paths = [
   "board.toml",
@@ -46,22 +46,29 @@ paths = [
   "scripts/check-adt-contract.py",
   "tests/data/enchilada.adt",
   "scripts/check-adt-topology.py",
+  "scripts/patch-firmware.py",
+  "scripts/check-firmware-modules.py",
+  "uefi/EnchiladaBootMemoryDxe/EnchiladaBootMemoryDxe.c",
+  "uefi/EnchiladaBootMemoryDxe/EnchiladaBootMemoryDxe.inf",
 ]
 inputs = ["Mu-Silicium enchiladaPkg (revision pinned in board.toml).", "Format-1 ADT facts (enchilada-facts/) and scripts/make-enchilada-adt.py.", "Reference dts/enchilada.dts from the dragon120820 format-2 board."]
 configuration = ["[firmware] keeps config = enchilada, the enchiladaPkg dsc and the SILICIUM_UEFI.fd output path.", "[firmware.defines] sets ENABLE_SECUREBOOT = 0, MEMORY_PROTECTION = TRUE and UNIXNU_PAYLOAD = 1.", "[device_tree] source = device:dts/enchilada.dts with soc:dts on the include path."]
-procedure = ["Build the firmware payload with the pinned Mu-Silicium revision.", "Boot the resulting FD on the device and capture the boot log.", "Run `python scripts/check-adt-contract.py` against tests/data/enchilada.adt: the ADT the payload volume carries is not an FDT, so its six root properties, seven children, the chosen node's DRAM fold and the eight cpu nodes are checked here instead."]
+procedure = ["Build the firmware payload with the pinned Mu-Silicium revision; the preflight runs scripts/patch-firmware.py inside the checkout before EDK II starts.", "Boot the resulting FD on the device and capture the boot log.", "Run `python scripts/check-adt-contract.py` against tests/data/enchilada.adt: the ADT the payload volume carries is not an FDT, so its six root properties, seven children, the chosen node's DRAM fold and the eight cpu nodes are checked here instead."]
 findings = [
   "The reference DTS does not describe this board's UFS LUNs, display, touch or GPU wiring, so it cannot be used as-is.",
   "The kernel command line must stay under 1000 bytes because DarwinBoot copies it into a 1024-byte buffer.",
   "The ADT is not a flattened device tree: magic 0x06000000, every property a 32-byte name and a length before its data, and every child node carrying its own name as its first property, so dtc and every FDT reader here refuse it. Nothing checked its contents until check-adt-contract.py, and the dram-size it carries is the one number the earlier 133 MiB overclaim would have moved: chosen.dram-size has to equal board.toml payload.dram_size (0x80000000 + 0x17d4a0000), the eight cpu nodes have to carry the MPIDR affinities 0x000..0x700 with the 19200000 Hz timebase and cpu0 running, and the root has to keep the six properties and seven children XNU walks (arm-io, chosen, cpus, defaults, options, product, psci).",
+  "The firmware volume had no boot path: the pinned checkout carries the four enchiladaPkg drivers but not UniXNU, UniXNUDxe, DarwinBoot or EnchiladaBootMemoryDxe, and the companion Mu-Silicium patch that board.toml cited did not exist in this repository. Measured by UI name, the 2026-12-01 volume has 94 files including all four, the CI volume has 90 and none of them; BDS then has nothing to run and the phone returns to fastboot in four seconds with no menu."
 ]
-completion = ["Firmware image boots to the UniXNU payload on hardware and prints the boot log."]
+completion = ["Firmware image boots to the UniXNU payload on hardware and prints the boot log.", "The firmware volume carries the four modules the boot path needs, checked on every image."]
 limits = ["Only the reference DTS is present; the board DTS has not been authored yet."]
 next_action = ["Author dts/enchilada.dts from the format-1 ADT facts and add the board-specific reserved-memory and UFS nodes."]
 evidence = [
   { kind = "source", reference = "dts/enchilada.dts", result = "Reference format-2 DTS carried over from the dragon120820 board; still to be replaced by the generated board tree." },
   { kind = "source", reference = "scripts/check-adt-contract.py", result = "ok: enchilada.adt is an Apple device tree (13344 bytes) whose root carries the 6 properties and 7 children XNU walks, whose chosen node maps 0x80000000 + 0x17d4a0000 -- the same fold board.toml payload.dram_size declares -- whose arm-io node declares the two-cell bus geometry, whose product node names the pad, and whose 8 cpu nodes carry the MPIDR affinities, the 19200000 Hz timebase and the running/waiting states the kernel reads. Thirteen negative controls in work/tmp/adt_contract_negatives.py are each caught: dram-size back to the old 0x1fc8a0000, dram-base moved off 0x80000000, a cpu timebase of 24 MHz, a cpu reg of 0x900, cpu0 waiting instead of running, psci claiming arm,psci-0.2, a model that is not an iPad, a compatible that is not J120AP, a darwinboot-memory-size below the 256 MiB floor the generator accepts, arm-io renamed to arm-xi, its #address-cells cut to one, kern.maxvnodes renamed out of defaults and a blanked product-id." },
     { kind = "source", reference = "scripts/check-adt-topology.py", result = "Measured ok: payload.adt.cpu_topology reaches the schema-2 generator, board.toml asks for one logical cluster and the ADT fixture carries no cluster-type, so the XNU topology parser sees CLUSTER_TYPE_SMP; six mutations (generator stops reading the key, smp not legal, smp branch gone, board asks for hardware, a schema-1 key returns, the fixture grows a cluster-type) each exit 1." },
+  { kind = "source", reference = "scripts/check-firmware-modules.py", result = "ok: board.toml runs scripts/patch-firmware.py before EDK II, the patch adds the four boot-path modules to a package and a flash map, and its selftest patches a fixture and is idempotent; with --image it requires UniXNU, UniXNUDxe, DarwinBoot and EnchiladaBootMemoryDxe in the firmware volume (89 files in the CI image, none named). Seven negative controls in work/tmp/firmware_module_negatives.py are each caught, and work/tmp/boot-v1.img passes." },
+  { kind = "source", reference = "scripts/patch-firmware.py", result = "Measured on a copy of the pinned checkout: five edits across enchilada.dsc, enchilada.fdf and Include/DXE.inc, the second run a no-op, and a missing anchor stops the script; the four INFs are UniXNUPkg/Application/UniXNU/UniXNU.inf, UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf, DarwinBootPkg/Driver/DarwinBoot.inf and enchiladaPkg/Drivers/EnchiladaBootMemoryDxe/EnchiladaBootMemoryDxe.inf." }
 ]
 
 [[area]]
