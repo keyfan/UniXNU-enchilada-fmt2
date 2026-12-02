@@ -71,6 +71,15 @@ BOOT_SLOT = 'a'
 # one in the payload volume of the slot the firmware picks, and that volume is
 # system_b, which still held the previous build.  So a probe writes system_b as
 # well, and a return this quick is never read as a probe verdict.
+#
+# Measured later the same day, with a known-good image: a 2026-12-01 boot image
+# written to boot_b and selected with --set-active=b did not come back to
+# fastboot at all -- the screen read "CrashDump Mode" (the SoC's 900E dump) for
+# over ninety seconds with nothing on USB.  So slot b is not a spare: it does not
+# merely fail to start the image, it takes the phone into a dump that only a
+# fifteen-second power hold leaves.  Neither slot is free for probing -- slot a
+# holds the recovery image this handset cannot be left without -- and that is why
+# the plan below flashes slot a and keeps docs/recovery-baseline.toml beside it.
 PROBE_SLOT = 'b'
 
 

@@ -302,8 +302,14 @@ def check_recovery_baseline(flash, baseline, migration, porting, problems):
         problems.append("scripts/recover-phone.py does not read docs/recovery-baseline.toml")
     if re.search(r"STOCK_BOOT_A\s*=\s*['\"][0-9a-f]{64}", recover):
         problems.append("scripts/recover-phone.py carries its own copy of the recovery hash")
-    if "\"--set-active\", SLOT" not in recover and '"--set-active", SLOT' not in recover:
+    if "--set-active={SLOT}" not in recover:
         problems.append("scripts/recover-phone.py does not set the active slot back to a")
+    # fastboot parses "--set-active a" as the command "--set-active" followed by
+    # the command "a" and answers "unknown command a"; only the joined form
+    # works.  Measured on the phone's fastboot on 2026-12-02.
+    if re.search(r'"--set-active"\s*,\s*SLOT', recover):
+        problems.append("scripts/recover-phone.py passes --set-active as two arguments, which this "
+                        "phone's fastboot rejects as an unknown command")
     if (ROOT / "scripts" / "recover-phone.py").is_file():
         import contextlib
         import importlib.util
@@ -350,6 +356,8 @@ def main():
           "place that image, its size and its hash are written (the owner's TWRP 3.7.0_11-0 build, sha256 "
           "7e37e6df, 64 MiB), scripts/recover-phone.py is the one command that puts the phone back on it "
           "from fastboot (or stands down in TWRP, or prints the key sequence when the phone is off the bus), "
+          "and it sets the active slot with the one argument this fastboot accepts (--set-active=a; the "
+          "two-argument form answers 'unknown command a' and changes nothing), "
           "and scripts/flash-first-boot.py refuses "
           "what the prose refuses: a b-slot phone, a transfer limit below the payload, a boot image that is v0, "
           "carries a ramdisk or carries no kernel, a rollback image that is missing, the wrong size or not the "

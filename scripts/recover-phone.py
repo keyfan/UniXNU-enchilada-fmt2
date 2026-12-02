@@ -146,7 +146,11 @@ def recover(record: dict, image: Path, run=None, dry_run: bool = False, state: s
         raise Refused("fastboot is not installed")
     commands = [
         [fastboot, "flash", BOOT_PARTITION, str(image)],
-        [fastboot, "--set-active", SLOT],
+        # One argument with the value joined by '=', because fastboot treats a
+        # bare "--set-active" as a command that takes no argument and reports
+        # "unknown command <slot>" for the token after it.  Measured on this
+        # phone's fastboot on 2026-12-02.
+        [fastboot, f"--set-active={SLOT}"],
         [fastboot, "reboot"],
     ]
     if dry_run:
@@ -180,7 +184,14 @@ def selftest() -> int:
             run=lambda command: type("R", (), {"returncode": 0, "stdout": "OKAY", "stderr": ""})(),
             dry_run=True, state="fastboot",
         )
-        assert [c[1:3] for c in commands] == [["flash", "boot_a"], ["--set-active", "a"], ["reboot"]], commands
+        assert [c[1:3] for c in commands] == [["flash", "boot_a"], ["--set-active=a"], ["reboot"]], commands
+        # fastboot's own argument form: "--set-active a" is parsed as the
+        # command "--set-active" followed by the command "a", which is what the
+        # phone answered with "unknown command b" on 2026-12-02.
+        for command in commands:
+            if any(part.startswith("--set-active") for part in command):
+                assert "=" in command[1], command
+                assert len(command) == 2, command
         wrong = Path(tempfile.gettempdir()) / "recover-phone-selftest-wrong.img"
         try:
             wrong.write_bytes(b"abcd")

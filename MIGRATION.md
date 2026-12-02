@@ -6132,3 +6132,24 @@ or sitting in a boot loop to answer.  The key sequence is the only input that
 reaches the bootloader from those states, and it needs a human.  The script's
 job is to make the state after that input one command, not to remove the
 human.
+
+The first version of that command did not work, and the way it failed is worth
+keeping.  It passed `--set-active a` as two arguments; this phone's fastboot
+answers `fastboot: usage: unknown command b` and changes nothing, so the tool
+would have flashed `boot_a` and then rebooted into whatever slot was already
+active.  The selftest asserted exactly that argument list, and the gate pinned
+it, so both agreed with the mistake.  What found it was running the same
+argument by hand: `--set-active=b` returned `Setting current slot to 'b' OKAY`.
+The command now carries one argument with the value joined by `=`, the selftest
+asserts the joined form and the one-argument shape, and
+`scripts/check-flash-plan.py` fails if the two-argument form comes back.
+
+The same session measured what slot `b` is: not a spare.  A known-good
+2026-12-01 boot image written to `boot_b` and selected with `--set-active=b` did
+not come back to fastboot in four seconds — the screen read **CrashDump Mode**
+and nothing appeared on USB for ninety seconds, until a fifteen-second power
+hold.  So the earlier note in `scripts/flash-first-boot.py` that slot `b`
+"returns to fastboot in four seconds" described a phone whose `boot_b` was
+empty, not a property of the slot.  Slot `a` holds the recovery image this
+handset cannot be left without and slot `b` takes it into a dump, so the plan
+flashes `a` and keeps the baseline beside it; there is no free slot to probe.
