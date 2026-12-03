@@ -299,10 +299,11 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: seventy-nine checks in the table, `all-checks True` over
-the seventy-nine rows the wrapper runs, and a workflow whose hand-written
-`python scripts/...` lines are the two firmware generators and the board test
-runner — every other step delegates to `scripts/run-checks.py`.
+Measured on this host: eighty checks in the table, `all-checks False` over the
+eighty rows the wrapper runs while `check-publishing.py` is red (the device
+checkout carries commits `devices.toml` does not publish yet), and a workflow
+whose hand-written `python scripts/...` lines are the two firmware generators and
+the board test runner — every other step delegates to `scripts/run-checks.py`.
 
 ### The record is a claim about the tree
 
@@ -6721,6 +6722,34 @@ the loader is now the instrument's subject, and the source under test is not the
 one the catalogue pins -- the format-2 firmware has been building whatever
 `components.toml` names, and that name has been moving.
 
-The honest boundary: this says where the fault is not, by elimination of a
-probe that did not fire.  It does not name the faulting instruction, because the
-only camera on that screen is a person holding a phone.
+The instrument was in the image.  The probe writes into the zero padding after
+the kernel entry -- one 0x60-byte cave per stage -- and a cave that was never
+written stays zero, so the kernel is its own record of which question it can
+answer.  Read out of the artifact that was flashed:
+
+| kernel                                  | stage 1 | stage 2 | stage 3 | stage 4 |
+| --------------------------------------- | ------- | ------- | ------- | ------- |
+| `work/tmp/probe3_kernel.macho` (today)  | written | written | written | zero    |
+| `stage5_..._kernel.macho` (2026-12-01)  | written | written | zero    | written |
+
+The 2026-12-01 build was asked the stage-4 question (reset after
+`_pmap_bootstrap`); today's was asked the stage-3 one (reset eight seconds after
+the MMU is on).  So the silence from the phone is a fact about the kernel, not
+about the tool chain -- which is the exact confusion that cost the last four
+rounds elsewhere in this document.
+
+`scripts/check-probe-installed.py` reads those caves and holds them against
+`board.toml`: every armed stage must have been written, and every written stage
+must be armed.  It rebases the patcher's site constants by the same
+`entry pc - 0xFFFFFFF00B9D0488` delta the patcher uses, so a kernel linked at
+another address still reads correctly.  Five controls
+(`work/tmp/probe_installed_negatives.py`): today's kernel against today's board
+passes; the 2026-12-01 kernel against today's board fails on both counts; today's
+kernel against a board that arms stage 4 fails; a copy of today's kernel with
+cave 3 zeroed fails; a file that is not a Mach-O is refused.
+
+The honest boundary runs both ways.  This says the question was installed, not
+that the question is well chosen: a stage-3 probe that never fires tells you the
+kernel did not reach the MMU enable, but not why.  And by elimination of a probe
+that did not fire it says where the fault is not; it does not name the faulting
+instruction, because the only camera on that screen is a person holding a phone.

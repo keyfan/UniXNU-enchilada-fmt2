@@ -121,6 +121,7 @@ CHECKS = [
     ("early-boot-patches", "check-early-boot-patches.py", [], ("pre",), False),
     ("bootstrap-pool", "check-bootstrap-pool.py", [], ("pre",), False),
     ("probe-knobs", "check-probe-knobs.py", [], ("pre",), False),
+    ("probe-installed", "check-probe-installed.py", ["--selftest"], ("pre",), False),
     ("adt-topology", "check-adt-topology.py", [], ("pre",), False),
     ("panic-log", "check-panic-log.py", [], ("pre",), False),
     ("panic-reset", "check-panic-reset.py", [], ("pre",), False),
