@@ -6569,6 +6569,21 @@ above had to be read off the handset by its owner. Second, an idle poll inside
 manufactured a "0 s" return, which was then read as "the probe never started".
 A measurement with no instrument behind it invents its own answer.
 
+Third, and this one settles what the screen can say at all: the string
+`DataAbort` does not exist anywhere in the firmware volume. Walking every FFS
+file of the menu build's uncompressed DXE volume (94 modules, 6,799,368 bytes)
+finds no `DataAbort`, no `Synchronous Exception`, no `Address Size Abort`. What
+the volume does carry is one exception printer, in `ArmCpuDxe`:
+`%a Exception at 0x%016lx` followed by the register dump, where `%a` is a fault
+description from a table that includes `Data abort` with a lower-case `b`.
+`Out of Resources` is in the same volume, but as EDK2's status-string table entry
+for `EFI_OUT_OF_RESOURCES`, not as a message from this port's own path. So the
+wording read off the handset is the owner's paraphrase of an EDK2 exception
+report, not a literal line, and any argument that quotes it as text -- including
+"the strings are not in the volume, so it must be XNU" -- is arguing about a
+transcription. The instrument for the hand-off is the reset probe, whose answers
+are a reboot or a crash screen and never a string.
+
 The same run exposed a defect in the tool that had been hiding this: after
 `fastboot reboot`, `watch_return()` polled at once and the phone was still
 enumerating on the bus, so every run reported "came back to fastboot after 0 s"
@@ -6670,3 +6685,42 @@ only when an artifact is downloaded.  The on volume is built in CI, so a host
 that has never downloaded one cannot prove its command line -- and the check
 says so by being silent about volumes it was not given.
 
+## The 8-second probe never fired, and what answered was the crash dump
+
+`board.toml` was changed to arm the third probe: `entry_probe_reset_delay = 8`,
+which resets the phone eight seconds after XNU turns its MMU on.  The question it
+asks is narrow -- does the kernel start at all -- and the two answers are
+different shapes.  Eight seconds and a reboot means the kernel ran and the fault
+is later; a crash screen means the fault is before the MMU is on.  A third
+outcome is possible and it is the one that happened.
+
+The run: CI `47090676888` built `payload-gpu-on.img` from commit `5934533`, and
+`scripts/check-payload-args.py --image ... --role on` confirmed it carries all 27
+arguments `board.toml` declares -- the first artifact since 2026-12-01 whose
+command line matches the tree.  Flashed to slot b with the boot image from the
+same run (`1,740,800` bytes, the vendor tree, the format-2 firmware), the phone
+left the bus and did not come back for the full 120 s watch.
+
+Then the host said what it was: `Qualcomm HS-USB Diagnostics 900E (COM3)` on the
+same port the phone always uses.  Not an eight-second reset loop, not the
+fastboot prompt -- the crash dump.  The probe arms inside XNU, after the MMU is
+on, so an eight-second reboot would have been the kernel answering; what came
+back instead was the phone giving up, which is a different answer.
+
+What that bounds, exactly: the kernel did not reach the point where the probe
+arms.  It does not say the kernel was never entered -- the host cannot see the
+gap between "the loader jumped" and "the kernel turned the MMU on", and a null
+call in either one ends the same way from here.  What it does say is that the
+fault lives in the window between choosing a boot entry and the MMU coming up,
+and that window is the one a probe can still bisect.
+
+Two things follow.  First, every probe experiment from here on measures the
+kernel, so none of them can fire until the hand-off stops faulting; the probe
+stays armed because it is the cleanest way to notice when that changes.  Second,
+the loader is now the instrument's subject, and the source under test is not the
+one the catalogue pins -- the format-2 firmware has been building whatever
+`components.toml` names, and that name has been moving.
+
+The honest boundary: this says where the fault is not, by elimination of a
+probe that did not fire.  It does not name the faulting instruction, because the
+only camera on that screen is a person holding a phone.
