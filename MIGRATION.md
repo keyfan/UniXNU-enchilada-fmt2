@@ -299,7 +299,7 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: seventy-six checks in the table, `all-checks True` over
+Measured on this host: seventy-seven checks in the table, `all-checks True` over
 the seventy-seven rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
@@ -6314,3 +6314,5 @@ Two things follow, and they are different:
 The recovery after each attempt is the recorded TWRP image
 (`scripts/recover-phone.py`), and the phone has to be keyed out of 900E first:
 a 10-second power hold, then power+volume-down for fastboot.
+
+`scripts/check-boot-dtb.py` is the gate now.  It reads `[bootimg] dtb` from `board.toml`, requires the image job to pass `--dtb ../uefi/<that tree>`, and, when `scripts/run-checks.py` hands it a built image, walks the tree appended after the kernel field: the FDT magic must be there, the tree must be bigger than the compiled skeleton, and it must have a `/soc` node.  The CI image from run 250 fails all three of the second half (`16,216` B, 106 node names, no `/soc`); `work/tmp/boot-debugFV-fullDTB.img` passes (`555,398` B, `/soc` present).  Six negative controls in `work/tmp/boot_dtb_negatives.py` break the job, the board key and the image in turn and all six are caught.

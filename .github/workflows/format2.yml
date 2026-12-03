@@ -486,7 +486,7 @@ jobs:
           set -euo pipefail
           fd="$(find ../uefi/Build/enchiladaPkg -name SILICIUM_UEFI.fd | head -1)"
           [ -n "$fd" ] || { echo "::error::the firmware job produced no SILICIUM_UEFI.fd"; exit 1; }
-          python ../UniXNU-fmt2/unixnu bootimg --fd "$fd" --uefi ../uefi --ramdisk none -D "$PWD"
+          python ../UniXNU-fmt2/unixnu bootimg --fd "$fd" --uefi ../uefi --dtb ../uefi/Resources/DTBs/enchilada.dtb --ramdisk none -D "$PWD"
 
       # Read the image back with the same checker that holds this job to the
       # board.  The header is what the bootloader acts on before any of this

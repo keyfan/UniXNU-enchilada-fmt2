@@ -81,7 +81,7 @@ def check_job(text, board, problems):
     # name exactly as the firmware step does: measured, the first run reached
     # the payload and the firmware and then stopped at "the firmware needs a
     # Mu-Silicium checkout: --uefi DIR (or UNIXNU_UEFI)".
-    ('makes the boot image without a ramdisk from the checkout', 'unixnu bootimg --fd "$fd" --uefi ../uefi --ramdisk none'),
+    ('makes the boot image without a ramdisk from the checkout', 'unixnu bootimg --fd "$fd" --uefi ../uefi --dtb ../uefi/Resources/DTBs/enchilada.dtb --ramdisk none'),
         ('downloads the kernel the kernel job built', 'name: kernel-macho'),
         ('uploads the images', 'name: boot-images'),
         ('treats a missing image as an error', 'if-no-files-found: error'),

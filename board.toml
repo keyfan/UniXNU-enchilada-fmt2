@@ -256,6 +256,16 @@ SHIP_MODE = "FALSE"
 # dead define this table used to carry read as if the DSC had a switch.
 
 [bootimg]
+# The tree the boot image appends after the kernel field.  This is a path
+# inside the Mu-Silicium checkout, not inside this repository: the vendor tree
+# is 555,398 bytes, has 3,265 nodes and a /soc, and hands the firmware the
+# memory map every driver walks.  Measured 2026-12-03 with one DEBUG volume and
+# one payload: the 16,216-byte tree `unixnu tree` compiles from
+# dts/enchilada.dts brings the phone back to fastboot within ten seconds with no
+# screen; this tree keeps it off USB for twenty seconds and then into the
+# payload.  The image job must pass --dtb ../uefi/<this>; scripts/check-boot-dtb.py
+# refuses a job that passes none or an image that appends the skeleton.
+dtb = "Resources/DTBs/enchilada.dtb"
 pagesize = 4096
 kernel_offset = 0x8000
 ramdisk_offset = 0x1000000
