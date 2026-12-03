@@ -6521,3 +6521,10 @@ when the bootloader is elsewhere, and the probe comment records that
 slot `a` is left alone: switching it would have cost the flag that says Android
 is the good slot.
 
+Slot `b` has the same problem from the other side: it holds Android's own boot
+image, and `adbd` on this build cannot open partitions, so there is no way to
+take a copy before a probe overwrites it. `flash-first-boot.py` therefore
+refuses a slot-b probe until `--overwrite-slot-b-boot` says that the loss is
+accepted, needs no `--rollback` for that shape because nothing writes `boot_a`,
+and reports `--set-active=a` plus a reboot as the way back rather than a flash.
+

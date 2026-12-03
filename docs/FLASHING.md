@@ -246,8 +246,14 @@ fastboot reboot
 ```
 
 `scripts/flash-first-boot.py --probe` now carries exactly those four commands,
-in that order. It still demands `--rollback ../device-backup/boot_a.twrp-7e37e6df.img`,
-because that file is the proof of what `boot_a` keeps.
+in that order. It writes neither `boot_a` nor `system_a`, so it needs no
+`--rollback` at all; the way back is `--set-active=a` and a reboot.
+
+What it *does* cost is the copy of Android's own boot image that sits in
+`boot_b`. On a production build `adbd` cannot open partitions, so that copy
+cannot be read back before it is overwritten; the tool therefore refuses a
+slot-b probe until `--overwrite-slot-b-boot` says so in as many words. Slot
+`a` keeps Android and the plan never writes to it.
 
 But the second and third measurements above say something worse, and the
 runbook has to say it too: **on this handset a probe image on slot b does not
@@ -256,12 +262,16 @@ back to fastboot in four seconds. A return that fast is not a verdict about the
 code under test -- the firmware never ran -- so the tool now prints it as
 "too quick for a kernel to have started" instead of "the probe did not stay up".
 
-Until slot b is understood, a probe has two honest shapes: on `boot_a`, which
-costs the recovery image on `boot_a` until it is written back, or not at all.
+Until slot b is understood, a probe has two honest shapes: on `boot_b`, which
+costs the Android boot image that lives there, or on `boot_a`, which costs the
+recovery image until it is written back -- and that one needs `--replace-android`.
 The tool carries both:
 
 ```sh
-# probe on the slot that does start this image; boot_a's recovery is replaced
+# probe slot b: Android keeps slot a, boot_b's Android image is given up
+python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img \
+    --probe --overwrite-slot-b-boot
+# or probe on the slot that does start this image; boot_a's recovery is replaced
 python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img \
     --rollback ../device-backup/boot_a.twrp-7e37e6df.img --probe --probe-slot a
 # put the recovery image back and point the bootloader at it

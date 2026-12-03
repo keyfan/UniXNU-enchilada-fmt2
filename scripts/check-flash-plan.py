@@ -180,7 +180,8 @@ def check_flash_doc(text, problems):
     # The slot switch is not free: measured 2026-12-03, --set-active=a clears
     # slot a's successful flag and slot b's retry budget was zero, so the runbook
     # has to carry both numbers.
-    for needle in ("slot-retry-count:b", "slot-successful:a", "clears the", "successful flag"):
+    for needle in ("slot-retry-count:b", "slot-successful:a", "clears the", "successful flag",
+                   "--overwrite-slot-b-boot", "cannot be read back"):
         need(text, needle, "docs/FLASHING.md", problems)
     if "--probe" in first and "--replace-android" in first and \
             first.index("--probe") > first.index("--replace-android"):
