@@ -6349,3 +6349,53 @@ The recovery after each attempt is the recorded TWRP image
 a 10-second power hold, then power+volume-down for fastboot.
 
 `scripts/check-boot-dtb.py` is the gate now.  It reads `[bootimg] dtb` from `board.toml`, requires the image job to pass `--dtb ../uefi/<that tree>`, and, when `scripts/run-checks.py` hands it a built image, walks the tree appended after the kernel field: the FDT magic must be there, the tree must be bigger than the compiled skeleton, and it must have a `/soc` node.  The CI image from run 250 fails all three of the second half (`16,216` B, 106 node names, no `/soc`); `work/tmp/boot-debugFV-fullDTB.img` passes (`555,398` B, `/soc` present).  Six negative controls in `work/tmp/boot_dtb_negatives.py` break the job, the board key and the image in turn and all six are caught.
+
+## Four artifacts, and only one of them reached the menu
+
+Names I had been using were wrong, and the wrong name sent two rounds after the
+loader pin. `work/tmp/art-dec02`, `art-debug-1` and `art-debug-250` are one file:
+`boot.img` 1,204,224 B, sha256 `17e5ea6449d5f752...`, `fd_sha256
+502b56afe2909d56...`, `dtb_sha256 f003d50c8373dec2...`. It is the `-b DEBUG`
+artifact of run 250 (`ef4943c`) -- the image the section above records as **back
+in fastboot within ten seconds**. It never reached the menu.
+
+| artifact | boot.img | sha256 | fd_sha256 | appended tree | what the phone did |
+| --- | --- | --- | --- | --- | --- |
+| `work/tmp/boot-v1.img`, 2026-12-01, Windows host `X:/work/UniXNU`, `DEBUG_CLANGPDB` | 1,732,608 B | `19b5f2f9...` | -- | 555,398 B vendor `enchilada.dtb` | reached the UniXNU menu |
+| run 250 `ef4943c` (`art-debug-250`, `art-dec02`, `art-debug-1`) | 1,204,224 B | `17e5ea64...` | `502b56af...` | 16,216 B skeleton | back in fastboot in 10 s |
+| run `3be8dc9` (`art-47030740532`) | 1,736,704 B | `dc548495...` | `f2be63dd...` | 555,398 B | 900E after about 26 s |
+| the pin revert `71ca035` (`art-pin`) | 1,736,704 B | `8f8c8fe7...` | `d30ff5cc...` | 555,398 B | not flashed |
+
+Each firmware volume holds the same 93 modules. Compared pairwise, through
+`check-firmware-modules.py`'s own reader rather than a scan of the raw file (the
+volume is gzip, then an LZMA `FV_IMAGE` section, so nothing outside it is
+readable):
+
+- `art-pin` against `art-47030740532`: **one** module differs and it has the same
+  size -- the difference is a PDB path string inside it. Reverting
+  `components.toml`'s DarwinBoot revision to `3c757340` therefore changed no
+  module at all: the firmware build does not read that pin. The revert has been
+  undone (`4cf142a6`). That is the second time the same pair of images exonerated
+  the pin.
+- `boot-v1.img` against any CI image: **47 of 93** modules differ, and **14** of
+  them differ in size -- `AcpiTableDxe` 44,114 / 43,602, `ArmCpuDxe` 42,572 /
+  43,596, `BdsDxe` 381,582 / 382,094, `BootManagerMenuApp` 94,308 / 94,820,
+  `DarwinBoot` 34,358 / 35,894, `EnchiladaBootMemoryDxe` 26,214 / 25,702,
+  `HiiDatabase` 123,984 / 123,472, `PrintDxe` 23,626 / 24,138,
+  `SecurityStubDxe` 39,000 / 40,024, `SetupBrowser` 108,678 / 109,190,
+  `SmbiosDxe` 31,308 / 30,796, `StatusCodeHandlerRuntimeDxe` 21,632 / 21,120,
+  `UniXNU` 105,520 / 117,296, `UniXNUDxe` 24,688 / 24,176.
+
+So the menu build is a different firmware tree, not a different pin, and the
+largest single change in it is `UniXNU` itself: the format-2 package adds
+`FontOcLike.c` and `UiOcLike.c`, and the module is 11,776 B larger. The next
+variable is that module, and the three board/fork modules after it -- not the
+loader revision.
+
+There is deliberately no gate on module identity beyond the four names
+`check-firmware-modules.py` requires. No CI image has ever reached the menu, so a
+rule that demanded "the module a menu image had" would name a build this
+repository cannot reproduce. An earlier draft of this round added exactly that
+rule, keyed on four `unixnu.toml` option names only the newest loader carries; it
+was withdrawn when the table above showed the menu image's loader carries none of
+them.
