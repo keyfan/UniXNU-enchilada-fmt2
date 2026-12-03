@@ -6431,3 +6431,37 @@ The readings it made on the artifacts this round had:
 The tool is registered in the check table as `check-boot-images --selftest`,
 so the comparison is held even when no artifact is on disk; the artifact path is
 what a boot failure should be read with.
+
+### The loader version is not the difference, measured three ways
+
+The tool settles the question the last two rounds kept circling. Run against
+`work/tmp/art-dec02` (run 250, `ef4943c`, 1,204,224 B, 16,216-byte skeleton
+tree) and `work/tmp/art-47030740532` (run `3be8dc9`, 1,736,704 B, 555,398-byte
+vendor tree):
+
+```
+boot.img: 1204224 B, tree 16216 B
+boot.img: 1736704 B, tree 555398 B
+tree: differs (16216 vs 555398 B, sha256 f003d50c8373dec2 vs 91b5ebf57d69fb22)
+modules: 93 vs 93
+  size: DarwinBoot 45622 -> 35894 (-9728, growth)
+  size deltas: 0 of 1 within one 512-byte page (rounding), the rest are real: DarwinBoot -9728
+  body: PcdDxe
+summary: 2 module(s) differ (1 resized, 1 in the body, 0 build stamp only)
+```
+
+Three data points now say the same thing:
+
+| pair | modules that differ | what the phone did |
+| --- | --- | --- |
+| `art-pin` vs `art-47030740532` (the pin revert) | 1, `PcdDxe`, same size | neither flashed |
+| `art-dec02` vs `art-47030740532` (two framework revisions apart) | 2, `DarwinBoot` -9,728 B and `PcdDxe` | back in fastboot in 10 s vs 900E |
+| `boot-v1.img` vs `art-47030740532` (menu build vs CI) | 47, 14 by size | reached the menu vs 900E |
+
+`DarwinBoot` differs by 9,728 B between the two CI runs, so the loader did move
+between them -- and both of those images fail, one in ten seconds and one in
+twenty-six. The one image that reached the menu is 47 modules away from either,
+`UniXNU` by 11,776 B among them. The loader revision is therefore a red herring:
+it changes between failing builds as much as it changes between a failing build
+and the menu build. What separates the menu build is the whole firmware tree, and
+`UniXNU` is its largest single module.
