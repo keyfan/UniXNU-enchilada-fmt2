@@ -250,10 +250,12 @@ in that order. It writes neither `boot_a` nor `system_a`, so it needs no
 `--rollback` at all; the way back is `--set-active=a` and a reboot.
 
 What it *does* cost is the copy of Android's own boot image that sits in
-`boot_b`. On a production build `adbd` cannot open partitions, so that copy
-cannot be read back before it is overwritten; the tool therefore refuses a
-slot-b probe until `--overwrite-slot-b-boot` says so in as many words. Slot
-`a` keeps Android and the plan never writes to it.
+`boot_b`. Neither road to a copy works on this handset: `adbd` on a production
+build cannot open partitions, and `fastboot fetch boot_b` answers `Device does
+not support fetch command` on fastboot 37.0.0 (measured 2026-12-03). That image
+**cannot be read back**, so it is gone for good once a probe is written over it;
+the tool refuses a slot-b probe until `--overwrite-slot-b-boot` says so in as many
+words. Slot `a` keeps Android and the plan never writes to it.
 
 But the second and third measurements above say something worse, and the
 runbook has to say it too: **on this handset a probe image on slot b does not

@@ -6533,3 +6533,8 @@ recovery image into `boot_a` without asking, and after the factory reset that
 partition holds the stock Android boot image. It now needs `--replace-android`
 too, so every path that costs Android a partition says so in the same word.
 
+And there is no way to save that boot image first: on fastboot 37.0.0 `fastboot fetch
+boot_b` answers `Device does not support fetch command` (measured 2026-12-03), and
+`adbd` on a production build cannot open partitions, so the consent flag is the only
+gate a slot-b probe has.
+
