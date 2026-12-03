@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: seventy-eight checks in the table, `all-checks True` over
-the seventy-eight rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: seventy-nine checks in the table, `all-checks True` over
+the seventy-nine rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -6622,4 +6622,51 @@ The honest limit: this repository cannot build the kernel XNU needs. Producing a
 prelinked one requires the iPadOS kernelcache as an input, which is not carried
 here, so the port's device ceiling today is "menu, then hand-off". Every claim
 about GPU work beyond that ceiling is host-verified only.
+
+## The payload carries a command line nobody compared
+
+The payload volume holds `unixnu.toml`, and one key of it is the command line
+XNU receives.  `board.toml`'s `[payload] kernel_args` declares 27 arguments; the
+image job builds two volumes from it -- `payload-gpu-off.img` with
+`--kernel-arg gpu-bringup=0`, and `payload-gpu-on.img` with no `--kernel-arg` of
+its own so that it inherits the whole table -- and nothing compared either
+volume with the table or the two steps with each other.
+
+Measured on 2026-12-03 against the volumes already on disk
+(`work/tmp/payload-stage5.img` and `payload-armvm.img`, both 150,994,944 bytes):
+
+| argument       | `board.toml` | the volumes carry |
+| -------------- | ------------ | ----------------- |
+| `debug`        | `0x8`        | `0xc`             |
+| `gpu-bringup`  | `1`          | `0`               |
+| `panic-reset`  | `1`          | absent            |
+
+So the volumes flashed between 2026-12-01 and today ran a different command line
+than the tree declares: a louder debug mask, the GPU bring-up off, and no panic
+reset.  Neither fact explains the `DataAbort` the menu produces, but it does mean
+every screen reading taken from those runs was taken with a command line the
+repository does not describe, and any conclusion that leans on `debug=` or on
+the GPU being on has to be re-read against the volume that was actually flashed.
+
+`scripts/check-payload-args.py` holds both halves.  The source rule walks the
+image job's steps in order, binds each `cp .../payload-gpu-{off,on}.img` to the
+last `build payload` line above it, requires the off volume's build command to
+name `gpu-bringup=0`, and forbids the on volume's build command from naming
+`gpu-bringup` at all.  The volume rule reads a FAT32 payload without mounting
+it, finds `/EFI/UniXNU/unixnu.toml`, and compares its `args` against the
+declared table argument by argument -- with `--role off` skipping the
+`gpu-bringup` comparison, because that volume is supposed to differ exactly
+there, and `--role on` requiring `gpu-bringup=1` and `gpu-asid=1`.
+
+Eight mutations of the tree fail it (`work/tmp/payload_args_negatives.py`): the
+off build passing `gpu-bringup=0` changed to `1`, the on build naming
+`gpu-bringup` itself, either `cp` step deleted, `board.toml` losing `gpu-asid=1`,
+`board.toml` declaring `gpu-bringup=0`, a volume carrying a louder `debug` mask,
+and a volume that lost an argument.  The last two edit a copy of a real payload
+in place, so the FAT stays valid and only the command line changes.
+
+The honest boundary: the source side is checked on every run, the volume side
+only when an artifact is downloaded.  The on volume is built in CI, so a host
+that has never downloaded one cannot prove its command line -- and the check
+says so by being silent about volumes it was not given.
 
