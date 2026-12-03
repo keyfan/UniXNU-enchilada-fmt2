@@ -6465,3 +6465,37 @@ twenty-six. The one image that reached the menu is 47 modules away from either,
 it changes between failing builds as much as it changes between a failing build
 and the menu build. What separates the menu build is the whole firmware tree, and
 `UniXNU` is its largest single module.
+
+## Android owns slot a, and the tool refuses to write it
+
+The 2026-12-03 factory reset left a phone that boots Android 10
+(`QKQ1.190716.003/2101210427:user/release-keys`) from slot `_a` with
+`ro.boot.verifiedbootstate=orange`. That is an install this repository cannot
+copy: the build is `user`, so `adb root` answers `adbd cannot run as root in
+production builds`, and `dd if=/dev/block/by-name/boot_a` from the shell is
+refused. There is no saved stock boot image to restore from, which makes the
+partition the one piece of state a mistake cannot undo.
+
+The tool wrote it by default. `scripts/flash-first-boot.py` put the payload into
+`system_a` and the firmware into `boot_a` -- the Android system partition and the
+stock kernel -- because the port had been developed against a phone with no
+Android left on it. On a phone that has Android, that default is the whole
+mistake.
+
+`first_boot()` now refuses a plan that writes `system_a` or `boot_a` unless
+`replace_android` is true, and the parameter defaults to false:
+`this plan writes system_a and boot_a, which hold the stock Android install;
+probe slot b instead, or pass --replace-android to give the install up`. A probe
+on slot `a` is refused the same way, because `--probe-slot a` also writes
+`boot_a`. The way back writes nothing: `android_floor()` sends
+`fastboot --set-active=a` and `fastboot reboot`, and the next boot lands in
+Android because Android was never moved. `--android` is that command.
+
+`docs/FLASHING.md` now opens with who owns the slot, and `check-flash-plan.py`
+refuses a runbook that does not (`## Android owns slot a`, `--replace-android`,
+`flash-first-boot.py --android`, the `adb root` refusal), a checker that does not
+see `android_floor()`, a `first_boot()` without the parameter, or one whose
+default is not false. The selftest grew three cases: the plan is refused without
+the flag, the `--probe-slot a` plan is refused without it, and `--android` plans
+exactly `['--set-active=a', 'reboot']` and nothing else.
+

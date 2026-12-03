@@ -171,6 +171,16 @@ def check_flash_doc(text, problems):
     for needle in ("fastboot flash boot_b", "fastboot --set-active=b", "fastboot --set-active=a",
                    "flash-first-boot.py --probe"):
         need(text, needle, "docs/FLASHING.md", problems)
+    # Android owns slot a and the handset cannot back it up (a user build refuses
+    # adb root), so the runbook has to say who owns the slot and which flag is the
+    # only way in.
+    for needle in ("## Android owns slot a", "--replace-android", "flash-first-boot.py --android",
+                   "adbd cannot run as root in production builds"):
+        need(text, needle, "docs/FLASHING.md", problems)
+    if "--probe" in first and "--replace-android" in first and \
+            first.index("--probe") > first.index("--replace-android"):
+        problems.append("docs/FLASHING.md offers --replace-android before --probe; probing slot b is the "
+                        "default and giving Android up is the exception")
     # A format-2 boot.img carries the firmware, not XNU: the kernel runs from
     # Payloads/kernel.macho in the slot's payload volume.  A probe that writes
     # only the boot slot probes the previous build, which is what happened on
@@ -241,6 +251,19 @@ def check_tool(problems):
     if not hasattr(module, "restore"):
         problems.append("scripts/flash-first-boot.py has no restore(): a probe on slot a would leave the phone "
                         "without the recovery image it replaced")
+    # The guard that keeps Android is the only protection slot a has, so the tool
+    # has to carry it and it has to default to refusing.
+    import inspect
+    if not hasattr(module, "android_floor"):
+        problems.append("scripts/flash-first-boot.py has no android_floor(): the way back to Android would "
+                        "rewrite a partition instead of switching to it")
+    parameters = inspect.signature(module.first_boot).parameters
+    if "replace_android" not in parameters:
+        problems.append("scripts/flash-first-boot.py's first_boot() has no replace_android parameter: a plan "
+                        "that overwrites Android cannot be refused")
+    elif parameters["replace_android"].default is not False:
+        problems.append("scripts/flash-first-boot.py's replace_android does not default to false: the "
+                        "plan that overwrites Android would be the default")
     for name in ("settle", "watch_return", "RECOVERY_HINT"):
         if not hasattr(module, name):
             problems.append(f"scripts/flash-first-boot.py has no {name}(): a tool that refuses the moment the "

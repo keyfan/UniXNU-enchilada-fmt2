@@ -11,8 +11,34 @@ from the recovery shell (`uid=0(root)`).
 | --- | --- | --- | --- |
 | `boot_a` | `/dev/block/sde11` | 64 MiB (131,072 x 512 B) | `boot.img`. This is the only way to start the port: the ABL refuses `fastboot boot` for every image (measured, below) |
 | `boot_b` | `/dev/block/sde39` | 64 MiB (131,072 x 512 B) | write it only to probe, and write TWRP back afterwards; as of 2026-12-02 it holds the last probe build because slot b was the probe slot |
-| `system_a` | `/dev/block/sda13` | 2.79 GiB (5,857,280 x 512 B) | `payload-gpu-off.img` (first boot) or `payload-gpu-on.img` (after the console) at offset 0: the 144 MiB `ENCHILADAESP` FAT32 volume |
-| `system_b` | `/dev/block/sda14` | 2.79 GiB (5,857,280 x 512 B) | the probe slot's payload volume: 2026-12-02 wrote `payload-gpu-off.img` here, and a probe that boots `boot_b` must keep it current |
+| `system_a` | `/dev/block/sda13` | 2.79 GiB (5,857,280 x 512 B) | **Android's system partition.** Untouched unless `--replace-android` is given; a replacing run writes `payload-gpu-off.img` (first boot) or `payload-gpu-on.img` (after the console) at offset 0, the 144 MiB `ENCHILADAESP` FAT32 volume, over it |
+| `system_b` | `/dev/block/sda14` | 2.79 GiB (5,857,280 x 512 B) | the probe slot's payload volume, and the default target: a probe writes `payload-gpu-off.img` here instead of over Android |
+
+## Android owns slot a
+
+Measured 2026-12-03, after a factory reset: the phone boots Android 10
+(`QKQ1.190716.003/2101210427:user/release-keys`) from slot `_a` with
+`ro.boot.verifiedbootstate=orange`. The build is `user`, so `adb root` answers
+`adbd cannot run as root in production builds` and a `dd` of
+`/dev/block/by-name/boot_a` from an `adb shell` is refused. There is no way to
+save the stock boot image from Android, and the only ways to write a partition
+are fastboot and a recovery that boots.
+
+So slot `a` holds an install this repository cannot back up, and the rule is
+that nothing here writes it:
+
+- `system_a` and `boot_a` belong to Android. `scripts/flash-first-boot.py`
+  refuses a plan that would write them, and says why: `this plan writes system_a
+  and boot_a, which hold the stock Android install; probe slot b instead, or
+  pass --replace-android to give the install up`.
+- A probe writes `system_b` and `boot_b`, switches to slot `b` and reboots. Slot
+  `b` is not proven to start this port on this handset, so the way back is part
+  of the run, not an afterthought.
+- The way back writes nothing: `python scripts/flash-first-boot.py --android`
+  sends `fastboot --set-active=a` and `fastboot reboot`, and the next boot lands
+  in Android because Android was never moved.
+- Giving Android up is one explicit flag, `--replace-android`, and it is the
+  only way into slot `a`.
 
 ## Why the boot image carries no ramdisk
 
@@ -277,29 +303,33 @@ adb shell 'dd if=/sdcard/boot_a.twrp-7e37e6df.img of=/dev/block/by-name/boot_a b
 
 ## The first boot
 
-The first boot writes `boot_a`, because `fastboot boot` is refused here (see
-above), so the saved stock image is part of the plan rather than advice.
+Android owns slot `a` (above), so the first boot of this port is a probe on slot
+`b`: the recovery image and the Android install stay where they are, and the
+only writes are the probe slot's two partitions.
 
 1. `adb reboot bootloader`, then `fastboot getvar current-slot` (expect `a`) and
-   `fastboot getvar slot-successful:a` / `:b`. If `a` is not the successful slot,
-   stop: the payload step below assumes `system_a` is the slot this phone does
-   not boot.
-2. `fastboot flash system_a payload-gpu-off.img` -- the volume write. The image
-   job builds two volumes from the same kernel: `payload-gpu-off.img` carries
-   `gpu-bringup=0` and is the one that belongs to the first boot, because a
-   collapsed GX rail or a wrong SMMU bank takes the phone off the bus without a
-   console line; `payload-gpu-on.img` is the second boot, after the console has
-   proved the kernel gets that far.
-3. `fastboot flash boot_a boot.img` -- the firmware volume is in the kernel
-   field and the ramdisk is empty by policy (see above).
-4. `fastboot reboot`. The boot reaches the UniXNU menu and hands over after its
-   three-second countdown. Capture the console from the serial output and the
-   log ring.
-5. If it does not reach a console, put the stock image back:
-   `fastboot flash boot_a ../device-backup/boot_a.twrp-7e37e6df.img` (sha256
-   `8b6b62d6...`), then `fastboot reboot`. TWRP comes back and `adb` works.
-6. For the GPU attempt, flash `payload-gpu-on.img` to `system_a` and reboot
-   again -- the same boot image, a different payload.
+   `fastboot getvar slot-successful:a`. `a` has to be the successful slot: that
+   is what makes it worth keeping.
+2. `python scripts/flash-first-boot.py --probe --payload payload-gpu-off.img
+   --boot boot.img --rollback ../device-backup/boot_a.twrp-7e37e6df.img` --
+   it writes `system_b` first, then `boot_b`, then `fastboot --set-active=b` and
+   reboots. The payload goes first because it carries `gpu-bringup=0` and is the
+   one that belongs to a boot with no console yet: a collapsed GX rail or a
+   wrong SMMU bank takes the phone off the bus without a console line, and the
+   console is what `payload-gpu-on.img` is for, on the second boot.
+3. When the run is over, `python scripts/flash-first-boot.py --android` points
+   the bootloader back at slot `a` and reboots into Android. It writes nothing.
+4. Only when you are ready to give Android up does the same tool with
+   `--replace-android` write into the slot the phone boots:
+   `fastboot flash system_a payload-gpu-off.img` and
+   `fastboot flash boot_a boot.img`, then `fastboot reboot`. That is the run
+   that reaches the UniXNU menu and hands over after its three-second countdown.
+5. If a slot-a run does not come back to a console, the fastest way to a working
+   phone is the recovery image, not Android: `fastboot flash boot_a
+   ../device-backup/boot_a.twrp-7e37e6df.img` (sha256 `8b6b62d6...`), then
+   `fastboot reboot`. TWRP comes back and `adb` works. The Android install is
+   what `--android` returns to; once `--replace-android` has written over it,
+   only the recovery route is left.
 
 
 ## What this file does not claim
