@@ -40,6 +40,24 @@ that nothing here writes it:
 - Giving Android up is one explicit flag, `--replace-android`, and it is the
   only way into slot `a`.
 
+### What `--set-active` does to the slot table
+
+Measured on 2026-12-03 with `fastboot getvar all` on the handset:
+
+| step | `current-slot` | `slot-retry-count:b` | `slot-successful:a` |
+| --- | --- | --- | --- |
+| before | `a` | **0** | `yes` |
+| `fastboot --set-active=b` | `b` | 7 | `yes` |
+| `fastboot --set-active=a` | `a` | 7 | **`no`** |
+| one Android boot later | `a` | 7 | `yes` |
+
+Two consequences, and both are in the tool now. A probe has to send
+`--set-active=b`, because slot b's retry budget was zero and the bootloader
+would never have tried it. And the way back must **not** send
+`--set-active=a` when the phone is already there: the switch clears the
+successful flag it would otherwise keep. `android_floor()` reads `current-slot`
+first and only switches when it has to; `restore()` does the same.
+
 ## Why the boot image carries no ramdisk
 
 `board.toml` `[payload] in_boot_image = false`, and the number behind it is the

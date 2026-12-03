@@ -6504,3 +6504,20 @@ twenty-five seconds with `sys.boot_completed=1`, slot `_a` and fingerprint
 `OnePlus/OnePlus6/OnePlus6:10/QKQ1.190716.003/2101210427:user/release-keys`, so
 the floor is a measurement and not a hope.
 
+Then the same day, `fastboot getvar all` showed why the floor must be careful and
+why a probe had never started at all: slot b's retry budget was **0**, and
+`--set-active=a` **clears** slot a's `slot-successful` flag:
+
+| step | `current-slot` | `slot-retry-count:b` | `slot-successful:a` |
+| --- | --- | --- | --- |
+| before | `a` | 0 | `yes` |
+| `--set-active=b` | `b` | 7 | `yes` |
+| `--set-active=a` | `a` | 7 | `no` |
+| one Android boot later | `a` | 7 | `yes` |
+
+`android_floor()` and `restore()` now read `current-slot` first and switch only
+when the bootloader is elsewhere, and the probe comment records that
+`--set-active=b` is what gives slot b its seven tries. A phone that is already on
+slot `a` is left alone: switching it would have cost the flag that says Android
+is the good slot.
+

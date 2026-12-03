@@ -80,6 +80,9 @@ BOOT_SLOT = 'a'
 # fifteen-second power hold leaves.  Neither slot is free for probing -- slot a
 # holds the recovery image this handset cannot be left without -- and that is why
 # the plan below flashes slot a and keeps docs/recovery-baseline.toml beside it.
+# Measured 2026-12-03: slot b had slot-retry-count:b of 0, so the bootloader
+# had no budget to try it at all -- a probe has to send --set-active=b, which
+# resets the counter to 7, or slot b is never attempted.
 PROBE_SLOT = 'b'
 
 
@@ -317,10 +320,11 @@ def restore(fastboot: str, rollback: Path, run=None, dry_run=False) -> list[list
     if digest != STOCK_BOOT_A:
         raise Refused(f'rollback image {rollback} hashes to {digest}, not the recovery image {STOCK_BOOT_A} '
                       'measured on this handset')
-    commands = [
-        [fastboot, 'flash', BOOT_TARGET, str(rollback)],
-        [fastboot, '--set-active=' + BOOT_SLOT],
-    ]
+    commands = [[fastboot, 'flash', BOOT_TARGET, str(rollback)]]
+    if dry_run:
+        commands.append([fastboot, '--set-active=' + BOOT_SLOT])
+    elif getvar(run, fastboot, 'current-slot') != BOOT_SLOT:
+        commands.append([fastboot, '--set-active=' + BOOT_SLOT])
     for command in commands:
         print(' '.join(command))
         if dry_run:
@@ -334,11 +338,22 @@ def restore(fastboot: str, rollback: Path, run=None, dry_run=False) -> list[list
 def android_floor(fastboot: str, run=None, dry_run=False) -> list[list[str]]:
     """Point the bootloader back at the Android slot and reboot into it.
 
-    Nothing is written: the Android install on slot a is intact, and this is
-    the pair of commands that makes the next boot land in it again.
+    Nothing is written.  The switch is sent only when the bootloader is not
+    already on slot a: measured on 2026-12-03, `--set-active=a` clears slot a's
+    `slot-successful` flag, so a tool that always sent it would downgrade a
+    phone that was already booting Android.
     """
     run = run or _run
-    commands = [[fastboot, '--set-active=' + BOOT_SLOT], [fastboot, 'reboot']]
+    commands = []
+    if dry_run:
+        commands.append([fastboot, '--set-active=' + BOOT_SLOT])
+    else:
+        current = getvar(run, fastboot, 'current-slot')
+        if current == BOOT_SLOT:
+            print(f'already on slot {current}; leaving the slot table alone')
+        else:
+            commands.append([fastboot, '--set-active=' + BOOT_SLOT])
+    commands.append([fastboot, 'reboot'])
     for command in commands:
         print(' '.join(command))
         if dry_run:
@@ -513,6 +528,14 @@ def selftest() -> list[str]:
         floor = android_floor('fastboot', Fake(), dry_run=True)
         check('going back to Android switches to slot a and reboots, writing nothing',
               [c[1] for c in floor] == ['--set-active=a', 'reboot'])
+        # --set-active=a clears slot a's successful flag (measured 2026-12-03),
+        # so a phone already on slot a must not be switched at all.
+        stayed = android_floor('fastboot', Fake(slot='a'))
+        check('the floor leaves a phone that is already on slot a alone',
+              [c[1] for c in stayed] == ['reboot'])
+        moved = android_floor('fastboot', Fake(slot='b'))
+        check('the floor switches a phone on slot b back to slot a',
+              [c[1] for c in moved] == ['--set-active=a', 'reboot'])
 
         # The plan writes the only boot partition the phone boots, so the stock
         # image that undoes it is part of the plan, not advice.
@@ -661,7 +684,8 @@ def main(argv=None):
               'defaulting to '
               'boot_b without touching boot_a, with --probe-slot a for the slot that does start this image and '
               '--restore to write the recovery image back into boot_a, and --android to point the bootloader back at '
-              'slot a and reboot into it without writing anything'
+              'slot a and reboot into it without writing anything, and leaves a phone already on slot a '
+              'alone because --set-active=a clears the successful flag it would otherwise keep'
               if not problems else f'{len(problems)} problem(s)')
         return 1 if problems else 0
     try:
