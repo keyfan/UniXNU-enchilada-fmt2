@@ -190,9 +190,13 @@ def check_flash_doc(text, problems):
     # A format-2 boot.img carries the firmware, not XNU: the kernel runs from
     # Payloads/kernel.macho in the slot's payload volume.  A probe that writes
     # only the boot slot probes the previous build, which is what happened on
-    # 2026-12-02, so the document has to carry both halves and the four-second
-    # measurement that makes a fast return meaningless.
-    for needle in ("fastboot flash system_b", "Payloads/kernel.macho", "four seconds"):
+    # 2026-12-02, so the document has to carry both halves.  It also has to say
+    # what the four seconds of 2026-12-02 actually were: slot-retry-count:b was 0,
+    # so the bootloader never tried the slot.  Measured 2026-12-03 with the
+    # counter reset to 7, the same probe boots and dies in the same CrashDump as
+    # slot a, so the crash does not depend on the slot.
+    for needle in ("fastboot flash system_b", "Payloads/kernel.macho", "four seconds",
+                   "slot-retry-count:b` at **0**", "does not depend on the slot"):
         need(text, needle, "docs/FLASHING.md", problems)
 
 
@@ -406,7 +410,7 @@ def main():
           "image the manifest names, and a FAILED line even when fastboot exits 0; it waits for a phone that is being "
           "power-cycled by hand and reports where the phone went after the reboot; a probe writes system_b "
           "and boot_b because a format-2 boot image only carries the firmware and the kernel runs from the "
-          "slot's payload volume, --probe-slot a covers the only slot that starts this image here, --restore "
+          "slot's payload volume, a probe on slot b boots when slot-retry-count:b is not zero (measured 2026-12-03: the same image reaches the same CrashDump on either slot, so the crash does not depend on the slot), --restore "
           "writes the recovery image back but needs --replace-android because boot_a holds Android now, "
           "and a return in under fifteen seconds is reported as too quick to "
           "be a probe verdict; slot-successful:a is a warning because this phone measured it at no)")

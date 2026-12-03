@@ -6538,3 +6538,40 @@ boot_b` answers `Device does not support fetch command` (measured 2026-12-03), a
 `adbd` on a production build cannot open partitions, so the consent flag is the only
 gate a slot-b probe has.
 
+## Slot b was never tried, and the crash does not depend on the slot
+
+For three rounds the record said a probe image on slot `b` does not start on this
+handset, because every attempt came back to fastboot in about four seconds. That
+reading was wrong, and the mistake is worth keeping: `fastboot getvar all` on
+2026-12-02 reported `slot-retry-count:b: 0`. A slot with no retries left is not
+attempted at all, so the bootloader returned to its menu without loading
+anything, and the four seconds were a verdict about the slot table, not about
+the image.
+
+Measured on 2026-12-03, in this order, on serial 27f4f45d:
+
+1. `slot-retry-count:b` was still 0; `--set-active=b` set it to 7.
+2. `scripts/flash-first-boot.py --payload payload-stage5.img --boot boot-v1.img
+   --probe --overwrite-slot-b-boot` flashed `system_b` and `boot_b`, switched to
+   slot `b` and rebooted. The phone left the USB bus, reached DXE, and died in
+   `QUALCOMM CrashDump Mode` (USB `VID_05C6&PID_F000`, 900E) -- the same crash
+   the identical image produces on slot `a`.
+
+So slot `b` boots, and the crash is a property of the image rather than of the
+slot. That removes the slot from the list of variables and leaves the firmware
+volume and the payload as the things to explain.
+
+The same run exposed a defect in the tool that had been hiding this: after
+`fastboot reboot`, `watch_return()` polled at once and the phone was still
+enumerating on the bus, so every run reported "came back to fastboot after 0 s"
+and printed "too quick for a kernel to have started" for a phone that had in
+fact left the bus and crashed. It now waits for the device to leave before it
+starts counting, and says plainly when the phone never left at all.
+
+The way back from that state is the key chord, not a fastboot command: hold
+power about fifteen seconds, then power + volume-down for fastboot, then
+`fastboot --set-active=a` and `fastboot reboot`. Measured 2026-12-03: Android 10
+came up on slot `_a` again with `sys.boot_completed=1` and the same
+fingerprint. `boot_b` no longer holds Android's own boot image -- a slot-b probe
+gives that up, which is why the tool demands `--overwrite-slot-b-boot` -- but
+slot `a`, the one Android boots from, was never written.

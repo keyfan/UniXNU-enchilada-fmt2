@@ -180,13 +180,28 @@ def settle(run, fastboot: str, budget: float, sleep=time.sleep) -> str:
 
 
 def watch_return(run, fastboot: str, budget: float, sleep=time.sleep):
-    """Return how long the phone took to come back to fastboot, or None."""
+    """Return how long the phone took to come back to fastboot, or None.
+
+    The phone is still on the bus for a moment after `fastboot reboot` returns,
+    so the wait starts by watching it leave.  Measured 2026-12-03: without that
+    step every run reported a return of 0 s, which reads as "too quick for a
+    kernel" and hides whether the image ever started.
+    """
     waited = 0.0
+    left = False
     while waited < budget:
-        if devices(run, fastboot):
+        present = bool(devices(run, fastboot))
+        if not left:
+            if not present:
+                left = True
+                waited = 0.0
+        elif present:
             return waited
         sleep(POLL_SECONDS)
         waited += POLL_SECONDS
+    if not left:
+        # It never left the bus: the reboot command did not take.
+        return 0.0
     return None
 
 
@@ -722,7 +737,7 @@ def main(argv=None):
               'defaulting to '
               'boot_b without touching boot_a, refusing a slot-b probe until --overwrite-slot-b-boot says that '
               'the Android boot image there cannot be read back and is gone for good, needing no recovery image '
-              'for that shape, with --probe-slot a for the slot that does start this image and '
+              'for that shape, with --probe-slot a when boot_b must be left alone and '
               '--restore (which needs --replace-android too, because boot_a is Android now) to write the recovery '
               'image back into boot_a, and --android to point the bootloader back at '
               'slot a and reboot into it without writing anything, and leaves a phone already on slot a '

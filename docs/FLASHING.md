@@ -220,7 +220,7 @@ touching anything; when the phone is off the bus it prints the key sequence
 (hold power about 15 seconds, then power alone for TWRP, or power +
 volume-down for fastboot) and exits 1.
 
-## A probe run carries its own payload, and slot b does not start one here
+## A probe run carries its own payload, and slot b does start one here
 
 Measured on serial 27f4f45d on 2026-12-02, in this order:
 
@@ -229,6 +229,15 @@ Measured on serial 27f4f45d on 2026-12-02, in this order:
 - The same after `fastboot flash system_a payload-gpu-off.img` -- and the same
   again after flashing the payload to `system_b`.
 - The same from `boot_a` with the probe build: four seconds, fastboot again.
+
+Those three readings were taken with `slot-retry-count:b` at **0**. A slot with
+no retries left is not tried at all, so the bootloader went straight back to the
+UI without loading anything: the four seconds were a verdict about the slot
+table, not about the image. Measured on 2026-12-03, `fastboot --set-active=b`
+resets the counter to 7, and the same probe -- `boot-v1.img` on `boot_b`,
+`payload-stage5.img` on `system_b` -- **boots**: the phone leaves the USB bus,
+reaches DXE, and dies in the same CrashDump (900E) the identical image produces
+on slot `a`. The crash does not depend on the slot.
 
 The first of those is explained by what a format-2 `boot.img` carries: the
 kernel field holds the UniXNU firmware, and the kernel that runs is
@@ -257,17 +266,15 @@ not support fetch command` on fastboot 37.0.0 (measured 2026-12-03). That image
 the tool refuses a slot-b probe until `--overwrite-slot-b-boot` says so in as many
 words. Slot `a` keeps Android and the plan never writes to it.
 
-But the second and third measurements above say something worse, and the
-runbook has to say it too: **on this handset a probe image on slot b does not
-start at all**. Even with a fresh payload in `system_b`, the bootloader came
-back to fastboot in four seconds. A return that fast is not a verdict about the
-code under test -- the firmware never ran -- so the tool now prints it as
-"too quick for a kernel to have started" instead of "the probe did not stay up".
+A slot that is not tried and a slot that is tried and fails look the same from
+the host if you only count seconds. They are not the same: the first says
+nothing about the image, the second says the image is what fails. The four
+seconds of 2026-12-02 were the first kind, and `slot-retry-count:b` is the
+reading that tells them apart -- check it before believing a fast return.
 
-Until slot b is understood, a probe has two honest shapes: on `boot_b`, which
-costs the Android boot image that lives there, or on `boot_a`, which costs the
-recovery image until it is written back -- and that one needs `--replace-android`.
-The tool carries both:
+A probe has two honest shapes: on `boot_b`, which costs the Android boot image
+that lives there, or on `boot_a`, which costs the recovery image until it is
+written back -- and that one needs `--replace-android`. The tool carries both:
 
 ```sh
 # probe slot b: Android keeps slot a, boot_b's Android image is given up
