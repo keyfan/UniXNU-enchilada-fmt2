@@ -48,6 +48,13 @@ CONTROL_OFFSET = 2048
 CONTROL_BYTES = 4096
 CONTROL_MAGIC = b"BCAB"
 CONTROL_VERSION = 2
+# `struct bootloader_control` is 32 bytes, and the AOSP header asserts exactly
+# that (`static_assert(sizeof(struct bootloader_control) == 32)`); the CRC-32 at
+# offset 28 covers the 28 bytes before it.  Writing 61 bytes here was the bug
+# that kept this phone looping: the bootloader parsed priority 0 for slot a,
+# called the block invalid, and started counting every TWRP boot as a failure.
+CONTROL_SIZE = 32
+CONTROL_CRC_OFFSET = 28
 SLOT_PRIORITY = {"a": 15, "b": 14}
 
 KEY_SEQUENCE = (
@@ -145,30 +152,38 @@ def fastboot_state() -> str:
 def control_block(active: str = SLOT) -> bytes:
     """The `struct bootloader_control` for a phone whose only OS is TWRP.
 
-    Both slots are marked successful and bootable, so the bootloader stops
-    counting TWRP starts as failures and either slot can be started directly.
-    The layout is the AOSP one: a four-byte suffix, the "BCAB" magic, a
-    two-slot table of `{priority, suffix[3], successful, bootable, padding[3]}`,
-    eight reserved bytes and a trailing CRC-32 of everything before it.
+    The layout is the AOSP one and it is 32 bytes, not 61: a four-byte suffix,
+    the "BCAB" magic, a version byte, one byte of `nb_slot:3 | recovery:3 |
+    merge:3`, one reserved byte, four two-byte `slot_metadata` entries, eight
+    reserved bytes, and a trailing CRC-32 of the **28** bytes before it.
+
+    A `slot_metadata` is two bytes, and that is what the first version of this
+    function got wrong: it wrote `{priority, suffix[3], successful, bootable,
+    padding[3]}` per slot, which is nine bytes, which pushed the CRC to offset
+    57 and told the bootloader that slot a had priority 0 -- "unbootable".  The
+    phone then discarded the block and fell back to its defaults on every
+    start.  The bit layout below is transcribed from
+    `struct slot_metadata`/`struct bootloader_control` in
+    `system/core/bootloader_message/include/bootloader_message/bootloader_control.h`.
     """
-    body = bytearray()
-    body += f"_{active}".encode("ascii")[:4].ljust(4, b"\0")
-    body += CONTROL_MAGIC
-    body += struct.pack("<BBB", CONTROL_VERSION, 2, 7)
-    body += b"\0" * 2
-    for slot in ("a", "b"):
-        body += struct.pack("<B3sBB3s", SLOT_PRIORITY[slot], slot.encode("ascii"), 1, 1, b"")
-    for _ in range(2):
-        body += struct.pack("<B3sBB3s", 0, b"", 0, 0, b"")
-    body += b"\0" * 8
+    body = bytearray(28)
+    body[0:4] = f"_{active}".encode("ascii")[:4].ljust(4, b"\0")
+    body[4:8] = CONTROL_MAGIC
+    body[8] = CONTROL_VERSION
+    body[9] = (2 & 0x7) | (0 << 3) | (0 << 6)  # nb_slot = 2, recovery = 0, merge = 0
+    body[11] = 0  # reserved0
+    for index, slot in enumerate(("a", "b")):
+        # priority:4 | tries_remaining:3 | successful_boot:1, then verity:1 | reserved:7
+        body[12 + index * 2] = (SLOT_PRIORITY[slot] & 0xF) | (7 << 4) | (1 << 7)
+        body[13 + index * 2] = 0
     return bytes(body) + struct.pack("<I", zlib.crc32(bytes(body)) & 0xFFFFFFFF)
 
 
 def mark_successful(active: str = SLOT, run=None, dry_run: bool = False) -> bytes:
     """Write the control block into `misc` from TWRP; returns the bytes written."""
     block = control_block(active)
-    if len(block) != 61:
-        raise Refused(f"the control block is {len(block)} bytes, not the 61 a v2 table takes")
+    if len(block) != CONTROL_SIZE:
+        raise Refused(f"the control block is {len(block)} bytes, not the {CONTROL_SIZE} a v2 table takes")
     if dry_run:
         print(f"would write {len(block)} bytes at offset {CONTROL_OFFSET} of misc")
         return block
@@ -177,21 +192,36 @@ def mark_successful(active: str = SLOT, run=None, dry_run: bool = False) -> byte
         raise Refused("adb is not installed")
     image = Path(tempfile.gettempdir()) / "recover-phone-slot.bin"
     image.write_bytes(block)
+    target = "/dev/block/bootdevice/by-name/misc"
     try:
         remote = "/tmp/recover-phone-slot.bin"
         code, output = run_command(exe, ["push", str(image), remote], run=run)
         if code != 0 or "error" in output.lower():
             raise Refused(f"adb could not push the slot table: {output}")
+        # Write, flush, then read the same bytes back: a write that returns 0
+        # but leaves the page cache on disk is exactly how the first attempt at
+        # this ate a reboot without changing anything.
         code, output = run_command(
             exe,
-            ["shell", f"dd if={remote} of=/dev/block/bootdevice/by-name/misc bs=1 seek={CONTROL_OFFSET} conv=notrunc"],
+            [
+                "shell",
+                f"dd if={remote} of={target} bs=1 seek={CONTROL_OFFSET} conv=notrunc 2>&1; sync; "
+                f"dd if={target} bs=1 skip={CONTROL_OFFSET} count={CONTROL_SIZE} 2>/dev/null | od -An -v -t x1",
+            ],
             run=run,
         )
         if code != 0 or "error" in output.lower():
             raise Refused(f"adb could not write misc: {output}")
+        got = bytes.fromhex("".join(part for part in output.split() if len(part) == 2 and all(c in "0123456789abcdefABCDEF" for c in part)))
+        if got[:CONTROL_SIZE] != block:
+            raise Refused(
+                f"misc did not take the slot table: wrote {block.hex()}, read back {got[:CONTROL_SIZE].hex() or 'nothing'}"
+            )
+        if struct.unpack_from("<I", got, CONTROL_CRC_OFFSET)[0] != zlib.crc32(got[:CONTROL_CRC_OFFSET]) & 0xFFFFFFFF:
+            raise Refused("the slot table read back with a CRC that does not cover it")
     finally:
         image.unlink(missing_ok=True)
-    print(f"marked slot {active} successful in misc")
+    print(f"marked slot {active} successful in misc ({CONTROL_SIZE} bytes at offset {CONTROL_OFFSET}, read back and CRC-checked)")
     return block
 
 
@@ -279,14 +309,17 @@ def selftest() -> int:
     assert live["image"].endswith(".img") and live["bytes"] == 67108864, live
     # The slot table: the magic, both slots, and a CRC that covers the body.
     block = control_block("a")
-    assert len(block) == 61, len(block)
-    assert block[4:8] == b"BCAB", block[4:8]
-    assert block[8] == CONTROL_VERSION and block[9] == 2, block[8:10]
-    assert struct.unpack_from("<I", block, 57)[0] == zlib.crc32(block[:57]) & 0xFFFFFFFF
-    assert block[13:22] == struct.pack("<B3sBB3s", 15, b"a", 1, 1, b""), block[13:22]
-    assert block[22:31] == struct.pack("<B3sBB3s", 14, b"b", 1, 1, b""), block[22:31]
+    assert len(block) == CONTROL_SIZE, len(block)
+    assert block[4:8] == CONTROL_MAGIC, block[4:8]
+    assert block[8] == CONTROL_VERSION, block[8]
+    assert block[9] & 0x7 == 2, block[9]
+    assert struct.unpack_from("<I", block, 28)[0] == zlib.crc32(block[:28]) & 0xFFFFFFFF
+    # priority 15, seven tries, successful -- packed into one byte, not spread
+    # across the nine-byte entry the first version of this table used.
+    assert block[12] == 0xF | (7 << 4) | (1 << 7), block[12]
+    assert block[14] == 0xE | (7 << 4) | (1 << 7), block[14]
     # The same guard the real write runs, exercised without a phone on the bus.
-    assert len(mark_successful(dry_run=True)) == 61
+    assert len(mark_successful(dry_run=True)) == CONTROL_SIZE
     print("PASS: recover-phone flashes only the recorded image, sets slot a, reboots once, stands down in TWRP, and can mark a slot successful")
     return 0
 

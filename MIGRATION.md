@@ -6208,25 +6208,58 @@ preflight naming another script, the boot manager added to the dsc but not the f
 patcher selftest, the fastboot image, a file that is not a boot image, and the 2026-12-01 image
 having to pass.
 
-## The loop is the bootloader's slot bookkeeping
+## The slot table was 61 bytes and the bootloader never read it
 
 A phone whose only operating system is TWRP has no Android to mark its slot
-successful. `fastboot getvar` on 2026-12-02 read `slot-successful:a: no`,
+successful. `fastboot getvar` read `slot-successful:a: no`,
 `slot-unbootable:a: no` and `slot-retry-count:a: 7` for both slots, and the
-first 8 KiB of `misc` were all zeros: no AOSP `struct bootloader_control` had
-ever been written. Every start of TWRP therefore counted as a failed start, and
-once the retry count ran out the bootloader marked the slot unbootable and
-moved on — the reboot loop the owner saw, with `CrashDump` (900E) in between
-when a boot had failed far enough for the SoC to dump.
+first 8 KiB of `misc` were all zeros: no `struct bootloader_control` had ever
+been written there.
 
-`scripts/recover-phone.py --mark-successful`, run from TWRP, writes that table:
-a 61-byte block at offset 2048 of `misc`, magic `BCAB`, version 2, two slots
-with `successful = 1`, `bootable = 1` (`_a` at priority 15, `_b` at 14) and a
-CRC-32 over the first 57 bytes. The read-back on the phone is
-`5f 61 00 00 42 43 41 42 02 02 07 00 00 0f 61 00 00 01 01 00 00 00 0e 62 ...`,
-which is the layout the bootloader expects. The tool refuses to write it unless
-`adb devices` shows the phone in recovery, because the same offsets mean
-different things in fastboot mode.
+The first version of `scripts/recover-phone.py` wrote a 61-byte block at offset
+2048 (per slot `{priority, suffix[3], successful, bootable, padding[3]}`, CRC-32
+at offset 57). That is not the structure. AOSP's
+`system/core/bootloader_message/include/bootloader_message/bootloader_control.h`
+asserts `sizeof(struct bootloader_control) == 32`, with a two-byte
+`slot_metadata` (`priority:4 | tries_remaining:3 | successful_boot:1`, then
+`verity_corrupted:1 | reserved:7`) and the CRC at offset 28 covering the 28 bytes
+before it. Read as 32 bytes, the 61-byte block said slot a had priority 0, which
+means "do not boot this".
+
+The tool now writes the 32-byte block, flushes with `sync`, reads the bytes back
+off the partition and refuses if they differ from what it wrote or if the CRC
+does not cover them. Its selftest pins the size, the magic, `nb_slot = 2`, the
+packed slot bits (`0xFF` for slot a, `0xFE` for slot b) and the CRC.
+
+It did not stop the loop. With the correct 32-byte table on the device and read
+back byte for byte, `fastboot getvar` still answered `slot-successful:a: no` and
+`slot-retry-count:a: 7`. This bootloader does not take its A/B decision from the
+`BCAB` block at `misc + 2048`. So the 61-byte table was a real defect in the
+tool and is fixed, but it was not the cause of the reboot loop, and `misc` is
+not where to look next.
+
+## The port does not re-enumerate without a VBUS cycle
+
+Every reboot, into TWRP or into fastboot, left the host with no device until the
+cable was pulled and put back.
+
+Measured on the host (Windows 10.0.26300): the phone sits on the only root hub,
+`USB\ROOT_HUB30\4&6970116&0&0`, at `Port_#0009.Hub_#0001`; the keyboard and its
+receiver are on ports 5 and 6 of that same hub. After `adb reboot bootloader`,
+113 seconds of polling found nothing. Port 9 read back `no device connected`, so
+the port was electrically empty rather than holding a stale device.
+
+The hub reports `wHubCharacteristic = 0x0000`: ganged power, no per-port
+switching. `IOCTL_USB_HUB_CYCLE_PORT` returns `ERROR_NOT_SUPPORTED` (50), and
+`pnputil /restart-device` on the root hub and on the xHCI controller
+(`PCI\VEN_8086&DEV_7AE0`) both succeeded and changed nothing. Restarting a hub
+drives SE0 on the lines; it does not take VBUS away, and the phone's `dwc3` only
+re-attaches after a real VBUS cycle. The stale `USB\VID_2A70&PID_90xx` nodes in
+the device tree are all `CM_PROB_PHANTOM` (code 45) "device not connected", so
+removing them accomplishes nothing either.
+
+Two remedies remain and there is no host-side third one: unplug the cable, or
+put the phone behind a hub that can switch port power (`uhubctl`-class).
 
 ## The target was inherited from a tree that could not boot
 
