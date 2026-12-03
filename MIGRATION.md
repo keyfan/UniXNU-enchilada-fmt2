@@ -6499,3 +6499,8 @@ default is not false. The selftest grew three cases: the plan is refused without
 the flag, the `--probe-slot a` plan is refused without it, and `--android` plans
 exactly `['--set-active=a', 'reboot']` and nothing else.
 
+Measured on the handset the same day: `adb reboot` came back to Android in about
+twenty-five seconds with `sys.boot_completed=1`, slot `_a` and fingerprint
+`OnePlus/OnePlus6/OnePlus6:10/QKQ1.190716.003/2101210427:user/release-keys`, so
+the floor is a measurement and not a hope.
+
