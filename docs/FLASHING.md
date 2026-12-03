@@ -258,6 +258,13 @@ fastboot reboot
 in that order. It writes neither `boot_a` nor `system_a`, so it needs no
 `--rollback` at all; the way back is `--set-active=a` and a reboot.
 
+One thing the host cannot tell you: a phone that crashed into `QUALCOMM
+CrashDump Mode` is absent from the USB bus in exactly the same way as a phone
+that is switched off, so "it left the bus and never came back" is not a result.
+Watch the screen -- measured 2026-12-03, the probe with `boot-v1.img` on slot
+`b` drew the UniXNU menu and then crashed at the hand-off, which no amount of
+`fastboot devices` polling would have shown.
+
 What it *does* cost is the copy of Android's own boot image that sits in
 `boot_b`. Neither road to a copy works on this handset: `adbd` on a production
 build cannot open partitions, and `fastboot fetch boot_b` answers `Device does

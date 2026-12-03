@@ -6538,7 +6538,7 @@ boot_b` answers `Device does not support fetch command` (measured 2026-12-03), a
 `adbd` on a production build cannot open partitions, so the consent flag is the only
 gate a slot-b probe has.
 
-## Slot b was never tried, and the crash does not depend on the slot
+## Slot b was never tried, and the menu is reached before the crash
 
 For three rounds the record said a probe image on slot `b` does not start on this
 handset, because every attempt came back to fastboot in about four seconds. That
@@ -6553,13 +6553,21 @@ Measured on 2026-12-03, in this order, on serial 27f4f45d:
 1. `slot-retry-count:b` was still 0; `--set-active=b` set it to 7.
 2. `scripts/flash-first-boot.py --payload payload-stage5.img --boot boot-v1.img
    --probe --overwrite-slot-b-boot` flashed `system_b` and `boot_b`, switched to
-   slot `b` and rebooted. The phone left the USB bus, reached DXE, and died in
-   `QUALCOMM CrashDump Mode` (USB `VID_05C6&PID_F000`, 900E) -- the same crash
-   the identical image produces on slot `a`.
+   slot `b` and rebooted. The phone left the USB bus, showed the **UniXNU menu**
+   on its own screen, and then died in `QUALCOMM CrashDump Mode` (900E).
 
-So slot `b` boots, and the crash is a property of the image rather than of the
-slot. That removes the slot from the list of variables and leaves the firmware
-volume and the payload as the things to explain.
+So slot `b` boots, the firmware and the payload are intact, and the crash is the
+**hand-off to XNU** -- which is exactly where the 2026-12-01 run also ended. The
+menu is reached; what fails is what runs after it.
+
+Two lessons about the instrument, both earned the hard way. First, a crashed
+phone is absent from the USB bus in precisely the same way as a phone that is
+off or was never powered, so no amount of polling tells the two apart: the
+screen is the only place a CrashDump is visible from this host, and the answer
+above had to be read off the handset by its owner. Second, an idle poll inside
+`watch_return()` (the phone still enumerating right after `fastboot reboot`)
+manufactured a "0 s" return, which was then read as "the probe never started".
+A measurement with no instrument behind it invents its own answer.
 
 The same run exposed a defect in the tool that had been hiding this: after
 `fastboot reboot`, `watch_return()` polled at once and the phone was still
