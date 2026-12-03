@@ -394,14 +394,15 @@ panic_screen = false
 # so a reboot means the call returned.  This key alone arms the probe -- it does
 # not need the delay, and setting both is refused by scripts/check-probe-knobs.py.
 #
-# The last completed experiment was "does PE_init_platform return?", and the one
-# this round arms is "does pmap_bootstrap return?" -- the question the bootstrap
-# pool raised: arm_vm_init.c:2254 calls it, it makes the two
-# create_bootstrap_mapping calls, and a pool that runs out spins in
-# Lbootstrap_tables_exhausted with the MMU off.  A reboot means the mapping was
-# built; a hang means it was not.  One run, then removed.
-entry_probe_reset_delay = 0
-entry_probe_reset_after = "_pmap_bootstrap"
+# The last completed experiment was "does PE_init_platform return?", and then
+# "does pmap_bootstrap return?" -- answered without a payload: the screen goes to
+# the cockpit and the diagnostic mode instead, so the kernel never returns from
+# anything.  The question this round asks is therefore earlier and cheaper: does
+# the kernel reach the MMU enable at all?  A reboot eight seconds in says yes and
+# moves the fault after arm_vm_init; the crash screen says no and puts it before
+# the first pmap call.  One run, then removed.
+entry_probe_reset_delay = 8
+# entry_probe_reset_after = "_pmap_bootstrap"
 entry_probe_reset_in = "_arm_vm_init"
 [payload.adt]
 # Read by scripts/unixnu/devicetree.py generate() in schema 2, and it decides what
