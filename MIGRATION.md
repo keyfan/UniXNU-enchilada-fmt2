@@ -6639,6 +6639,11 @@ prelinked one requires the iPadOS kernelcache as an input, which is not carried
 here, so the port's device ceiling today is "menu, then hand-off". Every claim
 about GPU work beyond that ceiling is host-verified only.
 
+The section at the end of this file measures the part of that limit which was a
+host question rather than a repository one: the cache is on this host and the
+graft runs.  The ceiling is still a ceiling until the volume is rebuilt and
+flashed, but the input it was blamed on is not missing.
+
 ## The payload carries a command line nobody compared
 
 The payload volume holds `unixnu.toml`, and one key of it is the command line
@@ -6753,3 +6758,55 @@ that the question is well chosen: a stage-3 probe that never fires tells you the
 kernel did not reach the MMU enable, but not why.  And by elimination of a probe
 that did not fire it says where the fault is not; it does not name the faulting
 instruction, because the only camera on that screen is a person holding a phone.
+
+## The prelink the workflow skips runs on this host
+
+The hand-off section above drew a ceiling: "this repository cannot build the
+kernel XNU needs", because prelink needs the iPadOS kernelcache and the
+repository carries neither it nor the 20H392 cache the board's own comment names.
+Half of that is still true -- the cache is not in the tree.  But the cache is on
+this host, the tool is plain Python, and the command `kernel.py:367` assembles
+runs here.
+
+Measured on 2026-12-03.  `work/tmp/kernelcache.decompressed` is 46,415,872 bytes
+and its sha256 is `f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7`
+-- the digest `profiles/os/ipados-17.7.11-21H461/profile.toml` records and
+`unixnu` compares against, so the check that guards the cache passes.  Run
+against the kernel that was flashed, with the 31 roots the OS profile lists:
+
+```
+python kits/XnuPrelink/emit_prelink.py --kernel probe3_kernel.macho \
+    --prelinked kernelcache.decompressed --slide=-0x1000000 \
+    --root <each of the 31 roots> \
+    --early-security-init com.apple.driver.AppleMobileFileIntegrity=0xfffffff005ab4ae0 \
+    --output r682_prelinked.macho
+```
+
+It exits 0 and prints `Experimental candidate: 51519488 bytes; executable bytes
+unchanged; runtime unqualified`.  The output is 51,519,488 bytes against the
+18,675,056 that went to the phone, and it carries the three segments the
+2026-11-03 kernel that reached launchd carried:
+
+| segment | `r682_prelinked.macho` | 2026-11-03 kernel |
+| --- | --- | --- |
+| `__TEXT` | `0xfffffff007004000+0x16c000` | `0xfffffff007004000+0x154000` |
+| entry | `0xfffffff00742d488` | `0xfffffff0073ec488` |
+| `__PRELINK_TEXT` | `0x6a4000` | `0x6a4000` |
+| `__PRELINK_INFO` | `0x76000` | `0x76000` |
+| `__PRELINK_DATA` | `0x154000` | `0x154000` |
+
+`scripts/check-kernel-image.py --require-prelink` passes on it, and the probe
+survives the graft: `scripts/check-probe-installed.py --kernel
+r682_prelinked.macho` still says stages 1, 2 and 3 are written against a board
+that arms the delay.  The kernel the payload step needs can therefore be
+produced on this host, which is one thing the earlier ceiling did not claim.
+
+The honest boundary is the word the tool prints itself: *unqualified*.  The kexts
+come from the 17.7.11 cache while the kernel is the XNU baseline built here, so
+whether those 31 roots graft onto this kernel without a version fault is the
+question a flash answers, not this paragraph.  Two steps also still sit between
+this file and the phone: the kernel has to go back into the payload's FAT32
+volume (`/EFI/UniXNU/Payloads/kernel`), and that volume has to be written to
+`system_a` from fastboot.  Nothing in `board.toml` or the workflow changes yet --
+the compile gate still builds `--skip-prelink` on purpose, because on CI it has
+no cache input.
