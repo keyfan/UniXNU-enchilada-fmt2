@@ -275,12 +275,16 @@ python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img
 python scripts/flash-first-boot.py --payload payload-gpu-off.img --boot boot.img \
     --rollback ../device-backup/boot_a.twrp-7e37e6df.img --probe --probe-slot a
 # put the recovery image back and point the bootloader at it
-python scripts/flash-first-boot.py --rollback ../device-backup/boot_a.twrp-7e37e6df.img --restore
+python scripts/flash-first-boot.py --rollback ../device-backup/boot_a.twrp-7e37e6df.img --restore \
+    --replace-android
 ```
 
-`--restore` needs nothing but the saved image: it writes `boot_a` and sets the
-active slot back to `a`, so the way back does not depend on the payload, the
-probe build or the slot the phone happens to be on.
+`--restore` needs nothing but the saved image and `--replace-android`: it writes
+`boot_a` and sets the active slot back to `a`, so the way back does not depend
+on the payload, the probe build or the slot the phone happens to be on. Since
+the 2026-12-03 factory reset `boot_a` holds the stock Android boot image, so
+writing the recovery image there costs Android that partition and is asked for
+the same way a probe on slot `a` is.
 
 What the way back is, measured on 2026-12-01 and again on 2026-12-02, is **the
 key chord and not a fastboot command**:

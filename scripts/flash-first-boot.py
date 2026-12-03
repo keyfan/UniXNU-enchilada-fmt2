@@ -315,7 +315,8 @@ def first_boot(fastboot: str, payload: Path, boot: Path, rollback: Path | None =
     return commands
 
 
-def restore(fastboot: str, rollback: Path, run=None, dry_run=False) -> list[list[str]]:
+def restore(fastboot: str, rollback: Path, run=None, dry_run=False,
+            replace_android=False) -> list[list[str]]:
     """Put the recovery image back into boot_a and point the bootloader at it.
 
     A probe on slot a replaces the only recovery this phone boots, so the way
@@ -323,6 +324,12 @@ def restore(fastboot: str, rollback: Path, run=None, dry_run=False) -> list[list
     the boot image or the slot the phone happens to be on.
     """
     run = run or _run
+    # After the 2026-12-03 factory reset boot_a holds the stock Android boot
+    # image, so writing the recovery image back is the same act as a probe on
+    # slot a: it costs Android that partition and has to be asked for.
+    if not replace_android:
+        raise Refused('--restore writes ' + BOOT_TARGET + ', which after the factory reset holds the stock ' +
+                      'Android boot image; pass --replace-android to give that up for the recovery image')
     if not rollback.is_file():
         raise Refused(f'rollback image {rollback} does not exist')
     size = rollback.stat().st_size
@@ -512,7 +519,13 @@ def selftest() -> list[str]:
                              probe=True, probe_slot='a', replace_android=True)
         check('a probe on slot a writes system_a and boot_a and switches to a',
               probe_a[0][2] == 'system_a' and probe_a[1][2] == 'boot_a' and probe_a[2][1] == '--set-active=a')
-        restored = restore('fastboot', rollback, Fake(), dry_run=True)
+        try:
+            restore('fastboot', rollback, Fake(), dry_run=True)
+            check('a restore without --replace-android is refused', False)
+        except Refused as refused:
+            check('a restore without --replace-android is refused (' + str(refused)[:60] + ')',
+                  'holds the stock Android boot image' in str(refused))
+        restored = restore('fastboot', rollback, Fake(), dry_run=True, replace_android=True)
         check('a restore writes the recovery image into boot_a and switches to a',
               [c[1] for c in restored] == ['flash', '--set-active=a'] and restored[0][2] == 'boot_a')
         for label, kwargs, needle in (
@@ -710,7 +723,8 @@ def main(argv=None):
               'boot_b without touching boot_a, refusing a slot-b probe until --overwrite-slot-b-boot says that '
               'the Android boot image there cannot be read back and is gone for good, needing no recovery image '
               'for that shape, with --probe-slot a for the slot that does start this image and '
-              '--restore to write the recovery image back into boot_a, and --android to point the bootloader back at '
+              '--restore (which needs --replace-android too, because boot_a is Android now) to write the recovery '
+              'image back into boot_a, and --android to point the bootloader back at '
               'slot a and reboot into it without writing anything, and leaves a phone already on slot a '
               'alone because --set-active=a clears the successful flag it would otherwise keep'
               if not problems else f'{len(problems)} problem(s)')
@@ -719,7 +733,8 @@ def main(argv=None):
         if args.android:
             android_floor(args.fastboot, dry_run=args.dry_run)
         elif args.restore:
-            restore(args.fastboot, Path(args.rollback), dry_run=args.dry_run)
+            restore(args.fastboot, Path(args.rollback), dry_run=args.dry_run,
+            replace_android=args.replace_android)
         else:
             first_boot(args.fastboot, Path(args.payload), Path(args.boot),
                    Path(args.rollback) if args.rollback else None,

@@ -6528,3 +6528,8 @@ refuses a slot-b probe until `--overwrite-slot-b-boot` says that the loss is
 accepted, needs no `--rollback` for that shape because nothing writes `boot_a`,
 and reports `--set-active=a` plus a reboot as the way back rather than a flash.
 
+The last hole in the same promise was the way back itself: `restore()` flashed the
+recovery image into `boot_a` without asking, and after the factory reset that
+partition holds the stock Android boot image. It now needs `--replace-android`
+too, so every path that costs Android a partition says so in the same word.
+

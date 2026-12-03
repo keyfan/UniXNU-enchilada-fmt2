@@ -407,7 +407,8 @@ def main():
           "power-cycled by hand and reports where the phone went after the reboot; a probe writes system_b "
           "and boot_b because a format-2 boot image only carries the firmware and the kernel runs from the "
           "slot's payload volume, --probe-slot a covers the only slot that starts this image here, --restore "
-          "writes the recovery image back, and a return in under fifteen seconds is reported as too quick to "
+          "writes the recovery image back but needs --replace-android because boot_a holds Android now, "
+          "and a return in under fifteen seconds is reported as too quick to "
           "be a probe verdict; slot-successful:a is a warning because this phone measured it at no)")
     return 0
 
