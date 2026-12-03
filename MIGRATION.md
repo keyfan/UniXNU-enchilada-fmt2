@@ -18,7 +18,7 @@ images until this path resolves and builds.
 | `kits/AdrenoFirmware/` | UniXNU `0251c95b`, pin `20ad3d7a` (15 files) | HFI protocol + startup sequences |
 | `kits/AdrenoPM4/` | UniXNU `0251c95b`, pin `282606b5` (18 files) | PM4 helpers |
 | `kits/ArmSmmu4K/` | UniXNU `0251c95b`, pin `83969cd8` (27 files) | SMMU 4 KiB tables |
-| `package/` | `FFT-infra/UniXNU-alioth` `A650Gmu.c/.h`, `GpuPowerBoard.h` | reference GMU cold start, not yet adapted |
+| `package/` | `FFT-infra/UniXNU-alioth` 的 `A650Gmu.c/.h`（SM8550/Adreno 740 参考，未适配）；SDM845 GMU 栈 `Sdm845{Gcc,Gpucc,Rsc,Rpmpd,CornerVote,CmdDb,Gmu,GmuSmmu,GmuSmmuTable,GmuBoardConfig,GmuPlatform,GpuWindows,GpuProbe,GpuAttach,GpuBringUp,GpuStart,GpuBoot}` 已在位并带 host test | 仅 `A650Gmu.*`/`GpuPowerBoard.h` 待适配；GPU/GMU/GPUCC/Adreno-SMMU 四个节点在 `UniXNU-sdm845-common/dts/sdm845.dtsi`（`gmu@506a000`、`gpu@5000000`、`iommu@5040000`、`clock-controller@5090000`），板级 `dts/enchilada.dts` 经第 18 行 `/include/ "sdm845.dtsi"` 取得，无需另写 |
 | `scripts/build-adreno650.py` | `FFT-infra/UniXNU-alioth` | the GPU archive recipe |
 | `scripts/package.sh` | upstream template | byte-identical, never edited |
 | `porting.toml` | rewritten | 13 schema-1 areas describing this format-2 tree; `porting-record.py check` passes |
@@ -6274,3 +6274,43 @@ build fits in the same 3 MiB descriptor and starts.
 The dead `UNIXNU_PAYLOAD = "1"` define went with it: the string appears nowhere
 in the pinned checkout, and the patcher inserts the module INF lines
 unconditionally, so the define read as if the DSC had a switch it does not have.
+
+## The device tree the boot image carries is the first gate
+
+The 2026-12-03 measurement, on this handset, with one firmware volume and two
+device trees. `work/tmp/art-debug-250` is the CI artifact of run 250
+(`ef4943c`, `-b DEBUG`, `Build/enchiladaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd`,
+`boot.img` 1,204,224 B, sha256 `17e5ea64…`). Its own appended tree is 16,216 B:
+the board's `dts/enchilada.dts` compiled by `unixnu tree`, which is a console
+skeleton with no `/chosen` and no `/soc`.
+
+| image | appended tree | what the phone did |
+| --- | --- | --- |
+| the CI artifact as built | 16,216 B skeleton | back in fastboot within 10 s, no 900E, no screen |
+| the same volume, tree replaced | 555,398 B `enchilada.dtb` | off USB for 20 s, then `Qualcomm HS-USB Diagnostics 900E (COM3)` and stays |
+
+Both were built from the same `gz` stream (1,180,438 B, byte-identical), so the
+only variable is the tree: `work/tmp/boot-debugFV-fullDTB.img` is 1,740,800 B
+with `kernel_size = 1,196,654` and `dtb_sha256 = 91b5ebf5…`, and its round trip
+was checked (`gz=True dtb=True`). The 555,398 B tree is
+`Mu-Silicium/Resources/DTBs/enchilada.dtb`, the same bytes `work/tmp/boot-v1.img`
+carries, and the image that reached the menu on 2026-12-01.
+
+Two things follow, and they are different:
+
+1. `unixnu tree` compiles the board's own `dts/enchilada.dts`, and
+   `cli.py`'s `cmd_bootimg` falls back to that compiled file when `--dtb` is not
+   passed. The CI job passes no `--dtb` (`format2.yml:489`), so every CI boot
+   image so far carried the skeleton — a tree that does not survive the
+   firmware's own DXE phase on this board. The skeleton is not wrong as a
+   description of the SoC; it is wrong as the tree a boot image hands to a
+   firmware whose drivers expect `/chosen` and `/soc`.
+2. The firmware volume itself is sound: with a tree that has those nodes it runs
+   past DXE and into the payload. The failure the phone then shows is the one
+   already recorded above — `Reports DataAbort at 0x0000000000000000` after the
+   countdown — so the remaining defect is in the payload path, not in the
+   volume's module list.
+
+The recovery after each attempt is the recorded TWRP image
+(`scripts/recover-phone.py`), and the phone has to be keyed out of 900E first:
+a 10-second power hold, then power+volume-down for fastboot.
