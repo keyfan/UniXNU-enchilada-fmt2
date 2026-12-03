@@ -149,7 +149,7 @@ It refuses before writing anything unless there is exactly one fastboot
 device, `current-slot` is `a`, `max-download-size` can hold 144 MiB in one
 transfer, the payload is exactly the volume size, the boot image is `ANDROID!`
 with 4096-byte pages, header version 1 and no ramdisk, and `--rollback` is the
-stock `boot_a` measured off this handset (64 MiB, sha256 `8b6b62d6...`) -- a
+stock `boot_a` measured off this handset (64 MiB, sha256 `7e37e6df...`) -- a
 plan that writes `boot_a` without the file that undoes the write is refused.
 `--selftest` exercises every refusal against a fake fastboot;
 `scripts/check-flash-plan.py` runs that selftest on every check pass.
@@ -338,9 +338,11 @@ explain failures that look like firmware bugs:
 | `slot-retry-count:a` / `:b` | `7` / `5` |
 | `slot-unbootable:b` | `no` -- the bootloader still lists the slot as bootable |
 
-`slot-unbootable:b: no` beside a four-second return to fastboot is the fact
-that matters for the next run: the slot is not refused, it simply does not
-start this image.
+`slot-unbootable:b: no` beside a four-second return to fastboot is **not** the
+reading I first published. On 2026-12-03 `slot-retry-count:b` was `0`, and a slot
+with no retries to spend is never attempted at all -- which looks exactly like an
+image that does not start. Once the counter was reset to `7`, the same kind of
+image drew the menu. Read the counter before drawing a conclusion from the clock.
 
 The saved stock images stay on `/sdcard` as the last line of defence, and they
 can be written from TWRP's own shell with no fastboot at all:
@@ -355,6 +357,12 @@ Android owns slot `a` (above), so the first boot of this port is a probe on slot
 `b`: the recovery image and the Android install stay where they are, and the
 only writes are the probe slot's two partitions.
 
+0. Gate the kernel before anything is written, because a kernel with no kexts
+   reaches the menu and dies at the hand-off:
+   `python scripts/check-kernel-image.py --kernel path/to/kernel.macho
+   --require-prelink`. It fails while the build runs `--skip-prelink`, and that
+   failure is the honest state of this port -- see the table in `MIGRATION.md`,
+   "The hand-off needs a prelinked kernel".
 1. `adb reboot bootloader`, then `fastboot getvar current-slot` (expect `a`) and
    `fastboot getvar slot-successful:a`. `a` has to be the successful slot: that
    is what makes it worth keeping.
@@ -374,7 +382,7 @@ only writes are the probe slot's two partitions.
    that reaches the UniXNU menu and hands over after its three-second countdown.
 5. If a slot-a run does not come back to a console, the fastest way to a working
    phone is the recovery image, not Android: `fastboot flash boot_a
-   ../device-backup/boot_a.twrp-7e37e6df.img` (sha256 `8b6b62d6...`), then
+   ../device-backup/boot_a.twrp-7e37e6df.img` (sha256 `7e37e6df...`), then
    `fastboot reboot`. TWRP comes back and `adb` works. The Android install is
    what `--android` returns to; once `--replace-android` has written over it,
    only the recovery route is left.
@@ -384,7 +392,10 @@ only writes are the probe slot's two partitions.
 
 The `boot.img` built by the image job was flashed to `boot_a` and reached the
 firmware menu; it has not reached a console. The CrashDump after the countdown
-is where the hand-off dies, and nothing here explains it yet. The serial
+is where the hand-off dies: the kernel in the payload carries no kexts (see
+"The hand-off needs a prelinked kernel" in `MIGRATION.md`). Getting past it needs
+an input this repository does not carry -- the iPadOS kernelcache -- not another
+flash. The serial
 console the payload expects is `serial=3` on the SoC's debug UART; no USB
 serial adapter was connected during the attempt, so the payload had no line to
 print to and the next attempt needs one.

@@ -6583,3 +6583,43 @@ came up on slot `_a` again with `sys.boot_completed=1` and the same
 fingerprint. `boot_b` no longer holds Android's own boot image -- a slot-b probe
 gives that up, which is why the tool demands `--overwrite-slot-b-boot` -- but
 slot `a`, the one Android boots from, was never written.
+
+## The hand-off needs a prelinked kernel
+
+The probe on 2026-12-03 settled where the port dies: the UniXNU menu is drawn, the
+countdown runs, and the phone drops into `QUALCOMM CrashDump Mode` at the moment
+the loader hands the kernel to XNU. That is one step later than the image
+discussion above assumed, and the kernel's own load commands say why.
+
+| kernel | bytes | `__TEXT` | entry | `__PRELINK_TEXT` | `__PRELINK_INFO` |
+| --- | --- | --- | --- | --- | --- |
+| `work/tmp/kernel-probe-r24.macho` (2026-11-03, booted XNU to launchd) | 51,822,592 | `0xfffffff007004000+0x154000` | `0xfffffff0073ec488` | `0x6a4000` | `0x76000` |
+| `kernel.macho` in every payload since 2026-12-01 | 18,673,240 | `0xfffffff007004000+0x16c000` | `0xfffffff00742d488` | `0x0` | `0x0` |
+
+The two numbers on the right are the prelinked kexts and the plist that describes
+them: 6.6 MiB of the kernel that started, nothing at all in the ones that do not.
+`unixnu build kernel --skip-prelink` strips them because prelink needs the iPadOS
+kernelcache, which comes from an IPSW and is not in this repository --
+`format2.yml:255` says so in the build step that runs it. A kernel without
+`__PRELINK_INFO` has no kexts to start from, so `_bsd_init` cannot happen, and the
+failure lands exactly where the phone shows it.
+
+This also explains why the slot and the firmware tree never mattered: `boot_a`
+with the format-2 firmware, slot `b` with the format-1 firmware, and the
+2026-12-01 image all reach the same point, because all three hand over the same
+kind of kernel.
+
+`scripts/check-kernel-image.py` now reports both segments in its ok line and
+carries `--require-prelink`, which fails with the 2026-11-03 numbers as its
+evidence. CI keeps calling it without the flag -- the compile gate builds
+`--skip-prelink` on purpose -- but prints the note that names the consequence, and
+the runbook asks for the flag before a payload is flashed. Six negative controls
+(`work/tmp/kernel_prelink_negatives.py`) hold it: the 2026-11-03 kernel passes,
+the current one fails, the current one passes without the flag, a segment whose
+name is corrupted fails, a zeroed entry fails, and a dylib fails.
+
+The honest limit: this repository cannot build the kernel XNU needs. Producing a
+prelinked one requires the iPadOS kernelcache as an input, which is not carried
+here, so the port's device ceiling today is "menu, then hand-off". Every claim
+about GPU work beyond that ceiling is host-verified only.
+
