@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: seventy-seven checks in the table, `all-checks True` over
-the seventy-seven rows the wrapper runs, and a workflow whose hand-written
+Measured on this host: seventy-eight checks in the table, `all-checks True` over
+the seventy-eight rows the wrapper runs, and a workflow whose hand-written
 `python scripts/...` lines are the two firmware generators and the board test
 runner — every other step delegates to `scripts/run-checks.py`.
 
@@ -6399,3 +6399,35 @@ repository cannot reproduce. An earlier draft of this round added exactly that
 rule, keyed on four `unixnu.toml` option names only the newest loader carries; it
 was withdrawn when the table above showed the menu image's loader carries none of
 them.
+
+## The image diff is a tool now
+
+`scripts/check-boot-images.py` answers the question a boot failure actually
+asks: which module changed.  It decompresses a boot image the way
+`check-firmware-modules.py` does -- Android header, gzip `kernel` field, the LZMA
+`FV_IMAGE` section, the DXE volume -- then reports, per module, only one image
+having it, a size change, or a same-size change split into a body edit and a
+trailing build stamp.  Size deltas carry a second label, because the linker pads
+to 512-byte pages: a delta within one page is rounding, anything larger is real.
+Artifacts stay out of the repository; the tool takes two paths, and `--selftest`
+builds two volumes in memory so the comparison is testable without any artifact.
+
+The readings it made on the artifacts this round had:
+
+- `work/tmp/boot-v1.img` against run `3be8dc9`: 47 of 93 modules differ, 14 by
+  size.  Ten of those fourteen are within one 512-byte page -- rounding, not
+  code.  Four are real: `ArmCpuDxe` +1024, `SecurityStubDxe` +1024,
+  `DarwinBoot` +1536 and `UniXNU` **+11776**.  Thirty-three more keep their size
+  and differ in the body, which is what a different toolchain does to every
+  object it compiles: the 2026-12-01 image came from `clang` on a Windows host
+  with `DEBUG_CLANGPDB`, every CI image from the Linux build.
+- The pin-revert artifact against run `3be8dc9`: **one** module differs,
+  `PcdDxe`, at equal size.  That is the whole effect of reverting the DarwinBoot
+  revision in `components.toml` -- the second independent statement that the
+  firmware build does not read that pin.
+- Both images carry the same 555,398-byte tree, byte for byte, so the tree is not
+  a variable between them.
+
+The tool is registered in the check table as `check-boot-images --selftest`,
+so the comparison is held even when no artifact is on disk; the artifact path is
+what a boot failure should be read with.

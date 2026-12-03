@@ -94,6 +94,7 @@ CHECKS = [
     ("image-job", "check-image-job.py", [], ("pre", "image"), False),
     ("firmware-modules", "check-firmware-modules.py", [], ("pre", "image"), False),
     ("boot-dtb", "check-boot-dtb.py", [], ("pre", "image"), False),
+    ("boot-images", "check-boot-images.py", ["--selftest"], ("pre",), False),
     ("flash-plan", "check-flash-plan.py", [], ("pre",), False),
     ("kext-matching", "check-kext-matching.py", [], ("pre",), False),
     ("gpu-boot", "check-gpu-boot.py", [], ("pre",), False),
