@@ -272,7 +272,12 @@ EnchiladaPanicRelayDxeEntry (
     }
     AsciiPrint ("\r\nPANICRELAY: end of record\r\n");
     PrintRecord ((CONST PANIC_RECORD *)Record);
-    gBS->Stall ((UINTN)(HOLD_US * 6));
+    /*
+      A record is the one answer worth stopping for: hold it on the panel for good, so
+      it can be read whenever somebody looks, and let the power button start the phone
+      again.  Nothing is gained by rebooting here -- the kernel has already panicked.
+    */
+    CpuDeadLoop ();
     return EFI_SUCCESS;
   }
 
