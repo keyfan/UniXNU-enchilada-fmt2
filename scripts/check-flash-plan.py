@@ -357,12 +357,20 @@ def check_recovery_baseline(flash, baseline, migration, porting, problems):
     if "--mark-successful" not in recover:
         problems.append("scripts/recover-phone.py has no way to mark a slot successful from TWRP")
     # Marking slot a successful is not enough to probe slot b: on 2026-12-04 this
-    # phone read `slot-unbootable:b: yes` with `slot-retry-count:b: 0`, and a slot
-    # the table calls unbootable is never tried even after `--set-active=b` is
-    # accepted -- the retry budget has to be written into the table itself.
-    if "--repair-slot" not in recover or "def probe_block(" not in recover:
-        problems.append("scripts/recover-phone.py cannot hand a probe to slot b: a slot the bootloader has "
-                        "marked unbootable is never tried, so the table itself has to carry a retry budget")
+    # phone read `slot-unbootable:b: yes` with `slot-retry-count:b: 0`.  A table
+    # written into `misc` for slot a did not change what `getvar` reported
+    # (`slot-retry-count:a: 3` went in, `7` came out), so the tool must use the
+    # lever that was measured to work -- `--set-active` -- and must require the
+    # bootloader's own read-back before calling the slot handed over.
+    if "--repair-slot" not in recover or "def repair_slot(" not in recover:
+        problems.append("scripts/recover-phone.py cannot hand a probe to slot b: --repair-slot is the "
+                        "measured lever on this bootloader and it has to read the result back")
+    if 'f"--set-active={slot}"' not in recover:
+        problems.append("scripts/recover-phone.py's --repair-slot does not use fastboot --set-active, which "
+                        "is the only slot lever this phone's bootloader was measured to honour")
+    if "slot-unbootable" not in recover or "slot-retry-count" not in recover:
+        problems.append("scripts/recover-phone.py's --repair-slot does not read slot-unbootable and "
+                        "slot-retry-count back, so an ignored write would look like a success")
     if (ROOT / "scripts" / "recover-phone.py").is_file():
         import contextlib
         import importlib.util
@@ -421,10 +429,10 @@ def main():
           "writes the recovery image back but needs --replace-android because boot_a holds Android now, "
           "and a return in under fifteen seconds is reported as too quick to "
           "be a probe verdict; slot-successful:a is a warning because this phone measured it at no; --repair-slot b "
-          "writes the A/B slot table that hands the next boot to slot b (priority 15, seven tries, not yet "
-          "successful, slot a 14 and successful) because this phone read slot-unbootable:b yes with "
-          "slot-retry-count:b 0 on 2026-12-04 and --set-active=b alone does not start a slot the table calls "
-          "unbootable)")
+          "hands the next boot to slot b with fastboot --set-active=b and refuses to report success unless the "
+          "bootloader reads back current-slot b, slot-unbootable:b no and at least one try left, because on "
+          "2026-12-04 a table written into misc for slot a (3 tries left) still read 7 afterwards while "
+          "--set-active=b cleared slot-unbootable:b and restored slot-retry-count:b: 7 across a reboot")
     return 0
 
 

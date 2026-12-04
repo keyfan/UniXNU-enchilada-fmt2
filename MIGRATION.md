@@ -6090,21 +6090,25 @@ because a bootloader that never started the image must not be read as code that
 failed. `scripts/check-flash-plan.py` holds both halves of that rule and the
 `Payloads/kernel.macho` sentence in `docs/FLASHING.md`.
 
-The rest is the uncomfortable part: **a probe image on slot b does not start on
-this handset**. With a verified-complete payload volume in `system_b`
-(`UNIXNU.TOM` 707 B, `KERNEL.ADT` 13,488 B, `KERNEL.MACHO` 18,675,056 B, read
-off the image's FAT32), `--set-active=b` was accepted, `slot-unbootable:b` read
-`no`, and the phone still returned to fastboot in four seconds. The slot is not
-refused; it simply does not start this image. That leaves a probe with two
-honest shapes — on `boot_a`, which costs the recovery image until it is written
-back, or not at all — and the runbook now says so instead of promising that
-`boot_b` is a free probe slot.  The tool carries both: `--probe-slot a` writes
-the payload and the boot image into slot a and says which recovery image it is
-about to replace, and `--restore` writes that image back into `boot_a` and sets
-the active slot to `a` without needing the payload, the probe build or any
-assumption about the slot the phone is on.
+The rest looked like the uncomfortable part — **a probe image on slot b, read as
+"does not start on this handset"** — and it is not. With a verified-complete
+payload volume in `system_b` (`UNIXNU.TOM` 707 B, `KERNEL.ADT` 13,488 B,
+`KERNEL.MACHO` 18,675,056 B, read off the image's FAT32), `--set-active=b` was
+accepted, `slot-unbootable:b` read `no`, and the phone still returned to
+fastboot in four seconds. That reading was taken with `slot-retry-count:b` at
+zero, and a slot with no retries left is not tried at all: the four seconds were
+a verdict about the slot state, not about the image. Measured on 2026-12-03,
+`--set-active=b` resets that counter, and the same probe then boots — the phone
+leaves the bus, reaches DXE, and dies in the same CrashDump the identical image
+produces on slot `a`. The next section is about the write that does the
+resetting. The tool still carries `--probe-slot a` for a probe that must not
+depend on slot b being handed over: it writes the payload and the boot image
+into slot a and says which recovery image it is about to replace, and
+`--restore` writes that image back into `boot_a` and sets the active slot to `a`
+without needing the payload, the probe build or any assumption about the slot the
+phone is on.
 
-### The slot the table calls unbootable is the one that is not tried
+### Naming the slot through fastboot is the write that clears the mark
 
 `fastboot getvar all` on 2026-12-04 read `slot-unbootable:b: yes` with
 `slot-retry-count:b: 0` on this handset, and `slot-unbootable:a: no` with
@@ -6112,29 +6116,37 @@ assumption about the slot the phone is on.
 2026-12-02 were telling: `--set-active=b` is accepted and still does not start
 `b`, because the bootloader only names an active slot — the choice it boots is
 the highest-priority slot that its own table calls bootable, and `b` is not.
-Naming the slot and clearing the mark are two different writes, and only the
-second one is in the table.
 
-So the probe's other half is a table write, and it is now a flag instead of a
-paragraph in a note:
+The obvious reading is that the 32-byte `struct bootloader_control` at
+`misc+2048` has to be rewritten by hand, and that reading is wrong.  On
+2026-12-04 the slot `a` table was written into `misc` — the whole 1 MiB
+partition from fastboot, 32 bytes with `dd` from TWRP — and read back holding
+the values that were already there (`slot-retry-count` still 7): the bootloader
+does not take its verdict from that copy.  What does move it is the command that
+names the slot.  `fastboot --set-active=b` cleared `slot-unbootable:b` and
+restored `slot-retry-count:b` to 7, and the same probe that had returned in four
+seconds then booted.  Naming the slot and clearing the mark are one write, and
+it is the bootloader's own.
+
+So the probe's other half is that command, and the tool runs it and reads the
+result back instead of claiming a table it wrote:
 
 ```sh
-python scripts/recover-phone.py --repair-slot b   # slot b: priority 15, seven tries, not yet successful
-python scripts/recover-phone.py --repair-slot a   # back to the table Android keeps
+python scripts/recover-phone.py --repair-slot b   # fastboot --set-active=b, then verify
+python scripts/recover-phone.py --repair-slot a   # fastboot --set-active=a, then verify
 ```
 
-`--repair-slot b` writes the 32-byte `struct bootloader_control` at `misc+2048`
-with `b` at priority 15 and seven tries and `successful_boot` at 0, `a` at 14 and
-successful.  Leaving `successful_boot` at 0 is the point: the bootloader spends
-one try per start and, when they run out, marks `b` unbootable and falls back to
-`a` by itself, so a probe that dies before it can say anything returns the phone
-to Android without a hand on the power key.  From fastboot the tool writes the
-whole 1 MiB `misc` partition — `fastboot` cannot patch 32 bytes in place — after
-checking `partition-size:misc` against the measured `0x100000`, and then reads
-`current-slot` back; from TWRP it writes the 32 bytes with `dd` and reads them
-back, which is the path the first version of this tool needed to stop the retry
-loop.  `--repair-slot a` is the way back: slot `a` at 15 and successful, `b` at
-14, which is the table Android keeps after a good boot.
+`--repair-slot b` issues `fastboot --set-active=b` and then reads `current-slot`,
+`slot-unbootable:b`, `slot-retry-count:b` and `slot-successful:b` back, failing
+if `current-slot` is not `b` or `slot-unbootable:b` is still `yes`.  From TWRP,
+where `fastboot` is not running, it stands down and says so rather than writing
+bytes whose effect is not there.  A trial slot spends one try per start and,
+when they run out, the bootloader marks `b` unbootable and falls back to `a` by
+itself, so a probe that dies before it can say anything returns the phone to
+Android without a hand on the power key.  `--repair-slot a` is
+`fastboot --set-active=a`: it restores slot `a`'s retry budget, and Android
+marks that slot successful again on its next boot (measured: `--set-active`
+clears `slot-successful` on the slot it names).
 
 ## One command puts the phone back
 

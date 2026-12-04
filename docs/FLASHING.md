@@ -220,23 +220,29 @@ touching anything; when the phone is off the bus it prints the key sequence
 (hold power about 15 seconds, then power alone for TWRP, or power +
 volume-down for fastboot) and exits 1.
 
-The same tool owns the other half of a probe, because the slot table is what
+The same tool owns the other half of a probe, because the slot state is what
 decides which slot the bootloader tries:
 
 ```sh
 python scripts/recover-phone.py --repair-slot b   # hand the next boots to slot b
-python scripts/recover-phone.py --repair-slot a   # put back the table Android keeps
+python scripts/recover-phone.py --repair-slot a   # back to slot a, the slot Android boots
 ```
 
-`--repair-slot b` writes the 32-byte `struct bootloader_control` at `misc+2048`
-with slot b at priority 15, seven tries and **not** marked successful, and slot a
-at 14 and successful. `getvar` on 2026-12-04 read `slot-unbootable:b: yes` and
-`slot-retry-count:b: 0` on this handset: a slot the table calls unbootable is not
-tried even when `--set-active=b` is accepted, so the retry budget has to be
-written, not just the active slot named. From fastboot it writes the whole 1 MiB
-`misc` partition (the measured `partition-size:misc`) and reads `current-slot`
-back; from TWRP it writes the 32 bytes and reads them back. A trial slot spends
-one try per start and falls back to slot a by itself once they run out.
+`--repair-slot b` runs `fastboot --set-active=b` and then reads the state back.
+`getvar` on 2026-12-04 read `slot-unbootable:b: yes` with `slot-retry-count:b: 0`
+on this handset: a slot it calls unbootable is not tried at all, which is what
+the four-second returns were reporting. Naming the slot is the write that clears
+that mark — `--set-active=b` was accepted, and the same probe could then boot
+(next section).
+
+Writing the 32-byte `struct bootloader_control` at `misc+2048` by hand does not
+do this. The slot `a` table was written into `misc` — the whole 1 MiB partition
+from fastboot, 32 bytes with `dd` from TWRP — and read back with the values that
+were already there, so the layout is worth knowing only because it is what
+`getvar` prints, not because it is an operation. The tool issues the fastboot
+command and fails if `current-slot` is not `b` or `slot-unbootable:b` is still
+`yes`. A trial slot spends one try per start and falls back to slot a by itself
+once they run out.
 
 ## A probe run carries its own payload, and slot b does start one here
 

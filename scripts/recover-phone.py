@@ -17,12 +17,17 @@ States it understands:
     recovery   already in TWRP: verify the recorded image is reachable and stop
     none       nothing on USB: print the key sequence that gets the phone back
 
-`--repair-slot` is the other half of the same job, and it exists because of what
-this handset measured on 2026-12-04: `slot-unbootable:b: yes` with
-`slot-retry-count:b: 0`.  A slot the table calls unbootable is never tried even
-after `--set-active=b` is accepted, so probing slot b means writing the table:
-slot b priority 15, seven tries, not yet successful; slot a priority 14 and
-successful.  `--repair-slot a` writes the table Android keeps after a good boot.
+`--repair-slot` is the other half of the same job, and it is one fastboot
+command, not a table write.  This handset measured both halves on 2026-12-04:
+`--set-active=b` cleared `slot-unbootable:b` and gave the slot its full retry
+budget back (`slot-retry-count:b: 7`), the state survived a restart into the
+bootloader, and the bootloader then really started `boot_b`; while a crafted
+`misc` image that said `slot-retry-count:a: 3` left `getvar` reporting 7, so the
+table this script used to write is not what this ABL reads.  `--repair-slot b`
+therefore runs `--set-active=b` and checks the three values back; `--repair-slot
+a` does the same for `a`.  What that costs is written in `docs/FLASHING.md`:
+`--set-active` clears `slot-successful` on the slot it names, so Android marks
+itself successful again on its next boot.
 
 Exit status is 0 when the phone is either recovered or already safe, 1 when it
 needs a human, and 2 when the inputs are wrong.
@@ -48,11 +53,16 @@ DEFAULT_TOOLS = Path("C:/platform-tools")
 SLOT = "a"
 BOOT_PARTITION = f"boot_{SLOT}"
 
-# The A/B metadata block Android keeps in the second half of `misc`.  TWRP
-# never writes it, so a phone whose only OS is TWRP walks into the bootloader's
-# retry limit: every start counts as a failure, and when the count reaches zero
-# the slot is marked unbootable and the phone reboots instead of starting.
-# Marking the slot successful here is what stops that loop.
+# The A/B metadata block Android keeps in the second half of `misc`, and the
+# reason `--mark-successful` exists at all: TWRP never writes it, so a phone
+# whose only OS is TWRP walks into the bootloader's retry limit, and when the
+# count reaches zero the slot is marked unbootable and the phone reboots instead
+# of starting.  `--mark-successful` is the TWRP-side attempt to break that loop.
+#
+# Read the measurement before trusting it: on 2026-12-04 a table written this way
+# for slot a (`3` tries left) left `getvar` reporting 7, so this ABL did not use
+# it.  `--repair-slot` deliberately does not depend on this code; the durable
+# lever measured on this phone is `fastboot --set-active=<slot>`.
 CONTROL_OFFSET = 2048
 CONTROL_BYTES = 4096
 CONTROL_MAGIC = b"BCAB"
@@ -67,12 +77,12 @@ CONTROL_CRC_OFFSET = 28
 SLOT_PRIORITY = {"a": 15, "b": 14}
 SLOT_TRIES = {"a": 7, "b": 7}
 SLOT_SUCCESSFUL = {"a": 1, "b": 1}
-# `partition-size:misc` on this phone, read with `fastboot getvar` on 2026-12-04.
-# fastboot writes a partition from a whole file, so the image has to be this big.
+# `partition-size:misc`, measured on this phone on 2026-12-04.  fastboot writes a
+# partition from a file and cannot patch 32 bytes in place, so a misc write has
+# to carry the whole partition.
 MISC_BYTES = 0x100000
-# A trial slot gets the bootloader's full retry budget: one try is spent per
-# start, and when they run out the slot is marked unbootable and the other slot
-# takes over by itself.
+# One more than the bootloader's own 7, because `probe_block` spends one try
+# getting the phone off Android and into the slot it is handing over.
 PROBE_TRIES = 7
 
 KEY_SEQUENCE = (
@@ -223,15 +233,17 @@ def describe_table(block: bytes) -> str:
 def probe_block(slot: str = "b") -> bytes:
     """A table that hands the next boots to `slot` as a trial, not as a success.
 
-    `successful_boot` is left at 0 on purpose: the bootloader spends one try per
-    start and, once the count runs out, marks the slot unbootable and falls back
-    to the other slot by itself, so a probe that dies before an OS can confirm
-    itself does not need a hand on the power key to get back to Android.
+    This is the TWRP-side table and it is kept for the record, not because it is
+    the lever that works: on 2026-12-04 a table written into `misc` for slot a
+    (`3` tries left) left `getvar` reporting 7, so this ABL did not adopt it.
+    What did work on the same phone, from fastboot, was `--set-active=b`: it
+    cleared `slot-unbootable:b` and restored `slot-retry-count:b: 7`, and the
+    bootloader then really started `boot_b` (TWRP's init died with
+    `Attempted to kill init! exitcode=0x0000000b`, which is a started kernel).
 
-    Measured on this phone on 2026-12-04: `slot-unbootable:b: yes` with
-    `slot-retry-count:b: 0`.  `--set-active=b` is accepted and b still does not
-    start, because the table calls it unbootable; writing the table is the only
-    lever that exists.
+    `successful_boot` is left at 0 on purpose: a slot that never confirms itself
+    spends one try per start, and when the count runs out the bootloader marks it
+    unbootable and falls back to the other slot by itself.
     """
     if slot not in ("a", "b"):
         raise Refused(f"slot {slot!r} is not one of a, b")
@@ -245,7 +257,7 @@ def probe_block(slot: str = "b") -> bytes:
 
 
 def slot_table(slot: str) -> bytes:
-    """The table `--repair-slot` writes: a trial for b, Android's own for a."""
+    """The table `--repair-slot` would write if this ABL read it (see probe_block)."""
     return control_block(slot) if slot == SLOT else probe_block(slot)
 
 
@@ -343,26 +355,65 @@ def fastboot_write_misc(block: bytes, slot: str, run=None, fastboot: str | None 
         image.unlink(missing_ok=True)
 
 
-def write_slot_table(block: bytes, slot: str = SLOT, run=None, dry_run: bool = False,
-                     state: str | None = None) -> bytes:
-    """Write the A/B table into `misc` from wherever the phone answers; returns it."""
-    if len(block) != CONTROL_SIZE:
-        raise Refused(f"the control block is {len(block)} bytes, not the {CONTROL_SIZE} a v2 table takes")
+def repair_slot(slot: str, run=None, dry_run: bool = False, state: str | None = None,
+                fastboot: str | None = None) -> list[list[str]]:
+    """Hand the next boots to `slot` with `fastboot --set-active`, then read it back.
+
+    Measured on this phone on 2026-12-04, after a table written into `misc` for
+    slot a (`3` tries left) left `getvar` reporting 7:
+
+        slot-unbootable:b: yes, slot-retry-count:b: 0
+        $ fastboot --set-active=b
+        slot-unbootable:b: no,  slot-retry-count:b: 7, slot-successful:b: no
+
+    and the three values survived `fastboot reboot bootloader`, so this is a
+    persistent lever, not a one-shot.  `--set-active` also clears
+    `slot-successful` on the slot it names; Android sets it again on its own
+    next successful boot, which is why the read-back does not require it.
+
+    Returns the commands, for the selftest.
+    """
+    if slot not in ("a", "b"):
+        raise Refused(f"slot {slot!r} is not one of a, b")
+    exe = fastboot or tool("fastboot")
+    if not exe:
+        if not dry_run:
+            raise Refused("fastboot is not installed")
+        exe = "fastboot"
+    commands = [[exe, f"--set-active={slot}"], [exe, "getvar", "current-slot"],
+                [exe, "getvar", f"slot-unbootable:{slot}"], [exe, "getvar", f"slot-retry-count:{slot}"],
+                [exe, "getvar", f"slot-successful:{slot}"]]
     if dry_run:
-        print(f"would write the slot table ({CONTROL_SIZE} bytes at offset {CONTROL_OFFSET} of misc, "
-              f"or a {MISC_BYTES}-byte misc image over fastboot): {describe_table(block)}")
-        return block
-    current = state or ("recovery" if adb_state() == "recovery" else fastboot_state())
-    if current == "recovery":
-        adb_write_misc(block, run)
-        print(f"wrote the slot table in misc from TWRP ({CONTROL_SIZE} bytes at offset {CONTROL_OFFSET}, "
-              f"read back and CRC-checked): {describe_table(block)}")
-    elif current == "fastboot":
-        fastboot_write_misc(block, slot, run)
-        print(f"wrote the slot table in misc from fastboot and read slot {slot} back: {describe_table(block)}")
-    else:
-        raise Refused(f"the phone is not on USB; {KEY_SEQUENCE}")
-    return block
+        print(f"would run {' '.join(commands[0])} and read back current-slot, "
+              f"slot-unbootable:{slot}, slot-retry-count:{slot}, slot-successful:{slot}")
+        return commands
+    current = state or fastboot_state()
+    if current != "fastboot":
+        raise Refused(f"--repair-slot needs the phone in fastboot, not {current}; {KEY_SEQUENCE}")
+    code, output = run_command(exe, [f"--set-active={slot}"], run=run)
+    if code != 0 or "FAILED" in output or "error:" in output.lower():
+        last = output.strip().splitlines()[-1] if output.strip() else "no output"
+        raise Refused(f"fastboot refused --set-active={slot}: {last}")
+    # `getvar` prints each value on a line prefixed with "(bootloader)" and exits
+    # non-zero when the variable is unknown, so the values are read from the text
+    # rather than from the exit code.
+    values = {}
+    for name in ("current-slot", f"slot-unbootable:{slot}", f"slot-retry-count:{slot}",
+                 f"slot-successful:{slot}"):
+        code, output = run_command(exe, ["getvar", name], run=run)
+        values[name] = getvar(output, name)
+    if values["current-slot"] != slot:
+        raise Refused(f"--set-active={slot} was accepted but current-slot reads {values['current-slot']!r}")
+    if (values[f"slot-unbootable:{slot}"] or "").lower() != "no":
+        raise Refused(f"--set-active={slot} was accepted but slot-unbootable:{slot} still reads "
+                      f"{values[f'slot-unbootable:{slot}']!r}, so the bootloader will not try it")
+    tries = values[f"slot-retry-count:{slot}"]
+    if not tries or not tries.isdigit() or int(tries) < 1:
+        raise Refused(f"--set-active={slot} was accepted but slot-retry-count:{slot} reads {tries!r}")
+    print(f"slot {slot} is next: current-slot {slot}, slot-unbootable:{slot} "
+          f"{values[f'slot-unbootable:{slot}']}, {tries} tries left, "
+          f"slot-successful:{slot} {values[f'slot-successful:{slot}']}")
+    return commands
 
 
 def mark_successful(active: str = SLOT, run=None, dry_run: bool = False) -> bytes:
@@ -474,12 +525,9 @@ def selftest() -> int:
     assert block[14] == 0xE | (7 << 4) | (1 << 7), block[14]
     # The same guard the real write runs, exercised without a phone on the bus.
     assert len(mark_successful(dry_run=True)) == CONTROL_SIZE
-    # The probe table: slot b gets priority 15 and the full retry budget but is
-    # not called successful, so a probe that never confirms itself is marked
-    # unbootable after seven starts and the phone falls back to slot a alone.
-    # This is the shape the bootloader needs after 2026-12-04 read
-    # slot-unbootable:b yes / slot-retry-count:b 0: --set-active=b is accepted
-    # and still does not start b, because only the table can say "bootable".
+    # The probe table and the misc carrier are kept as the record of what the
+    # misc route was; the route itself is not the lever on this bootloader (see
+    # probe_block and repair_slot).
     probe = probe_block("b")
     assert len(probe) == CONTROL_SIZE, len(probe)
     assert probe[0:4] == b"_b\0\0", probe[0:4]
@@ -521,7 +569,6 @@ def selftest() -> int:
     fastboot_write_misc(probe, "b", run=phone, fastboot="fastboot")
     assert calls == [MISC_BYTES], calls
     assert order == [["getvar", "partition-size:misc"], ["flash", "misc"], ["getvar", "current-slot"]], order
-    assert len(write_slot_table(probe, dry_run=True)) == CONTROL_SIZE
     # A refused flash must not be reported as a written table.
     def refusing(command):
         if command[1] == "flash":
@@ -533,8 +580,56 @@ def selftest() -> int:
         assert "refused" in str(error), error
     else:
         raise AssertionError("a FAILED flash was accepted as a written table")
+    # `--repair-slot` is `--set-active`, and the read-back is the contract: the
+    # values below are the ones this phone printed after `--set-active=b` on
+    # 2026-12-04, and the same call on a phone whose bootloader ignored it must
+    # be refused rather than reported as done.
+    handover = {}
+
+    def bootloader(command):
+        handover.setdefault("order", []).append(command[1:])
+        active = handover.get("active", "a")
+        if command[1].startswith("--set-active="):
+            handover["active"] = command[1].split("=", 1)[1]
+            return type("R", (), {"returncode": 0, "stdout": "Setting current slot to 'b'...\nOKAY", "stderr": ""})()
+        values = {"current-slot": active,
+                  "slot-unbootable:a": "no", "slot-unbootable:b": "no" if handover.get("cleared", True) else "yes",
+                  "slot-retry-count:a": "7", "slot-retry-count:b": "7",
+                  "slot-successful:a": "no", "slot-successful:b": "no"}
+        name = command[2]
+        return type("R", (), {"returncode": 0, "stdout": f"(bootloader) {name}: {values[name]}\nOKAY", "stderr": ""})()
+
+    commands = repair_slot("b", run=bootloader, fastboot="fastboot", state="fastboot")
+    assert commands[0][1] == "--set-active=b", commands
+    assert handover["order"][0] == ["--set-active=b"], handover["order"]
+    assert [c[0] for c in handover["order"][1:]] == ["getvar", "getvar", "getvar", "getvar"], handover["order"]
+    # A bootloader that takes the command and leaves the slot unbootable is the
+    # failure this phone showed when the table was written instead: refused.
+    stubborn = {"cleared": False}
+    def refusing_bootloader(command):
+        if command[1].startswith("--set-active="):
+            return type("R", (), {"returncode": 0, "stdout": "OKAY", "stderr": ""})()
+        name = command[2]
+        values = {"current-slot": "b", "slot-unbootable:b": "yes", "slot-retry-count:b": "7",
+                  "slot-successful:b": "no"}
+        return type("R", (), {"returncode": 0, "stdout": f"(bootloader) {name}: {values[name]}\nOKAY", "stderr": ""})()
+    try:
+        repair_slot("b", run=refusing_bootloader, fastboot="fastboot", state="fastboot")
+    except Refused as error:
+        assert "slot-unbootable:b" in str(error), error
+    else:
+        raise AssertionError("an unbootable slot was reported as handed over")
+    # And a phone that is not in fastboot is refused before anything is sent.
+    try:
+        repair_slot("b", dry_run=False, state="recovery", fastboot="fastboot")
+    except Refused as error:
+        assert "fastboot" in str(error), error
+    else:
+        raise AssertionError("--repair-slot ran against a phone that was not in fastboot")
+    assert repair_slot("b", dry_run=True)[0][1] == "--set-active=b"
     print("PASS: recover-phone flashes only the recorded image, sets slot a, reboots once, stands down in TWRP, "
-          "can mark a slot successful, and can hand the next boot to slot b by writing the A/B table")
+          "can mark a slot successful, and hands the next boot to a slot with --set-active only when the "
+          "bootloader's own read-back says the slot is bootable")
     return 0
 
 
@@ -549,16 +644,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--repair-slot", choices=("a", "b"), metavar="{a,b}",
-        help="write the A/B slot table so the bootloader tries this slot next: slot b gets priority 15, seven "
-             "tries and is not called successful until an OS in it does; slot a gets the table Android keeps. "
-             "Works from fastboot or TWRP",
+        help="hand the next boots to this slot with fastboot --set-active, then require the bootloader's own "
+             "read-back to say current-slot is that slot, slot-unbootable:<slot> is no and slot-retry-count is "
+             "at least 1. This is the lever measured on 2026-12-04; writing the A/B table into misc was not",
     )
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
     if args.repair_slot:
         try:
-            write_slot_table(slot_table(args.repair_slot), args.repair_slot, dry_run=args.dry_run)
+            repair_slot(args.repair_slot, dry_run=args.dry_run)
         except Refused as error:
             print(f"recover-phone: {error}", file=sys.stderr)
             return 1
