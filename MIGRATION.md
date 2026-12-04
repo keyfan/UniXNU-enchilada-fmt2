@@ -6860,3 +6860,39 @@ writes `system_a` and `boot_a` needs `--replace-android` and is the other
 decision, not this experiment.  Nothing in `board.toml` or the workflow changes
 yet -- the compile gate still builds `--skip-prelink` on purpose, because on CI
 it has no cache input.
+
+## What the phone did with the prelinked kernel (2026-12-04)
+
+Two runs, both on the probe slot, both leaving the Android 10 install on slot a
+untouched.
+
+**R684 -- does the kernel reach the MMU enable?**  The payload was
+`payload-gpu-on.img` with `kernel.macho` replaced by `r682_prelinked.macho`
+(stage-3 build), written to `system_b` together with a `boot_b` and selected with
+`--set-active=b`.  The phone left the bus for 120 s and came back to Android only
+after `slot-retry-count:b` fell from 7 to 0 -- seven boot attempts, roughly 17 s
+each -- and the panel showed the loader's handoff frame with the green, blue and
+magenta squares.  Stage 1 and stage 2 painted, then stage 3 reset the SoC eight
+seconds after the MMU came on: the kernel does reach the MMU enable at
+`_arm_vm_init`.
+
+**R685 -- where does it go after that?**  Same volume, kernel replaced by
+`r685_prelinked_panic.macho` (the panic screen, stages 1, 2 and the renderer in
+caves 3 and 4), `unixnu.toml` with `panic-reset=0`, `--set-active=b`.  Segment
+table is the one above; the `0xa1f` panic blob's sha is identical before and after
+the prelink, so the renderer crossed the graft intact.  The result was the same
+loader frame, the same three squares and **no panic text at all**, with the phone
+frozen rather than looping.  That is not a new fault and it is not proof the
+prelink failed: the kernel never reaches kext loading, so a prelinked kext table
+has nothing to do.  The screen is also silent when the renderer finds no 32-bit
+`v_baseaddr` -- it parks without drawing (`xnu-panic-screen.c`, the `park()` at
+`g.base == 0 || v->v_depth != 32`) -- so a frozen frame cannot tell "hung" from
+"panicked before the frame buffer was usable".
+
+**The next run removes both ambiguities.**  `panic_screen = true`,
+`entry_probe_reset_delay = 0` and `panic-reset=1`: a panic then resets the SoC,
+and the next boot's banner repaints the text the renderer copied into the
+panic-text region, so the message is readable even if the frame buffer write
+fails; a hang resets nothing, so the phone stays on the frozen frame and the
+missing reset is itself the answer.  `scripts/check-panic-reset.py` now accepts
+`panic-reset=0` only for the attended panic-screen run it was written to allow.

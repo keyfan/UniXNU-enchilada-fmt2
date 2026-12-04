@@ -65,12 +65,13 @@ BOOT_SLOT = 'a'
 # so a phone in a boot loop still comes back to TWRP, which is the one thing the
 # handset cannot be left without.
 #
-# The payload has to follow the boot image.  Measured on 2026-12-02: flashing only
-# boot_b and booting it came back to fastboot in four seconds, because the kernel a
-# format-2 boot.img carries is the firmware, not XNU; the kernel that runs is the
-# one in the payload volume of the slot the firmware picks, and that volume is
-# system_b, which still held the previous build.  So a probe writes system_b as
-# well, and a return this quick is never read as a probe verdict.
+# The payload has to follow the boot image.  A format-2 boot.img carries the
+# firmware, not XNU; the kernel that runs is the one in the payload volume of the
+# slot the firmware picks (system_b for slot b), so a probe writes the payload
+# too.  Measured 2026-12-03: the four seconds that looked like an image verdict on
+# 2026-12-02 were the slot's state -- slot-retry-count:b was 0, so the bootloader
+# never attempted b; with the counter reset the same image boots on b.  A return
+# this quick is still never read as a probe verdict.
 #
 # Measured later the same day, with a known-good image: a 2026-12-01 boot image
 # written to boot_b and selected with --set-active=b did not come back to
@@ -528,8 +529,8 @@ def selftest() -> list[str]:
         check('a probe switches the active slot to b', probed[2][1] == '--set-active=' + PROBE_SLOT)
         check('a probe ends with a reboot', probed[-1][1] == 'reboot')
         check('a probe never names boot_a', all(BOOT_TARGET not in c for c in probed))
-        # Slot b does not start this image on this handset, so a probe has to be
-        # able to use slot a -- and then the recovery image is what it costs.
+        # Slot b is a valid target once its A/B mark is clear, but slot a is the
+        # fallback and then the recovery image is what a probe costs.
         probe_a = plan('fastboot', payload, boot, rollback, Fake(), dry_run=True,
                              probe=True, probe_slot='a', replace_android=True)
         check('a probe on slot a writes system_a and boot_a and switches to a',
@@ -699,7 +700,7 @@ def main(argv=None):
                         help='write the payload and the boot image to one slot and switch to it; slot b does not '
                              'start this image on this handset, so a working probe has to use --probe-slot a')
     parser.add_argument('--probe-slot', choices=('a', 'b'), default=PROBE_SLOT,
-                        help='the slot a probe writes and boots (default b; slot b returns to fastboot in four seconds here)')
+                        help='the slot a probe writes and boots (default b; --set-active=<slot> clears the mark that kept b out of the boot attempt)')
     parser.add_argument('--overwrite-slot-b-boot', action='store_true',
                         help="accept that a slot-b probe burns the Android boot image in boot_b, "
                              "which cannot be read back on a production build")

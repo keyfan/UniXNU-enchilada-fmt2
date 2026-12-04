@@ -335,7 +335,11 @@ dram_size = "0x17d4a0000"
 # or a held power button frees it, which is what makes an unattended probe
 # possible.  panic-reset=0 restores the spin for a session that wants the crash
 # frozen; the driver treats a missing argument as armed, so this line only
-# documents the choice.
+# documents the choice.  This run keeps it at 1 on purpose: a panic then resets
+# the SoC, and the boot banner repaints the text the renderer copied into the
+# panic-text region, which survives the reset; a hang resets nothing, so the
+# phone simply stays on the frozen frame and the missing reset is itself the
+# answer.
 kernel_args = [
   "debug=0x8",
   "serial=3",
@@ -376,13 +380,17 @@ kernel_args = [
 # of kernel.macho: panic() and its common funnel are redirected to a freestanding
 # renderer that draws the formatted message on the frame buffer, so the next
 # attempt shows the faulting file and line instead of stopping silently.
-# Off while stage 3 runs: the probe prints "panic screen is 0xa1f bytes at
+# On for the run after stage 3: stage 3 answered "the kernel reaches the MMU
+# enable" (R684, 2026-12-04, with the prelinked kernel) and was removed, so its
+# cave is free.  The probe prints "panic screen is 0xa1f bytes at
 # 0xfffffff007404620, the padding ends at 0xfffffff007404ff0", i.e. the panic
-# screen alone overruns the whole cave and stage 3 has nowhere to go (run
-# 43034417057).  One instrument per run.
-panic_screen = false
+# screen fills the cave from stage 3's bar to the end of the padding, which is
+# why it cannot share a kernel with stage 3 (run 43034417057).  One instrument
+# per run.
+panic_screen = true
 
-# The entry probe has two reset modes and one rule: set ONE of them.
+# The entry probe has two reset modes and one rule: set ONE of them, and none
+# while the panic screen is on.
 #
 # Stage 3 (entry_probe_reset_delay, seconds): once the MMU is on the frame
 # buffer is not mapped yet, so the only signal that the CPU got past the MMU
@@ -394,14 +402,14 @@ panic_screen = false
 # so a reboot means the call returned.  This key alone arms the probe -- it does
 # not need the delay, and setting both is refused by scripts/check-probe-knobs.py.
 #
-# The last completed experiment was "does PE_init_platform return?", and then
-# "does pmap_bootstrap return?" -- answered without a payload: the screen goes to
-# the cockpit and the diagnostic mode instead, so the kernel never returns from
-# anything.  The question this round asks is therefore earlier and cheaper: does
-# the kernel reach the MMU enable at all?  A reboot eight seconds in says yes and
-# moves the fault after arm_vm_init; the crash screen says no and puts it before
-# the first pmap call.  One run, then removed.
-entry_probe_reset_delay = 8
+# Stage 3's job is done: on 2026-12-04 the prelinked kernel painted stage 1 and
+# stage 2 on the panel and then left the bus for 120 s, coming back only after the
+# slot's retry counter drained, so the kernel does reach the MMU enable at
+# arm_vm_init.  Earlier this session "does PE_init_platform return?" and "does
+# pmap_bootstrap return?" had already been answered without a payload (the screen
+# goes to the cockpit and the diagnostic mode instead).  The instrument is now the
+# panic screen, so the delay is 0 and the probe only keeps stages 1 and 2.
+entry_probe_reset_delay = 0
 # entry_probe_reset_after = "_pmap_bootstrap"
 entry_probe_reset_in = "_arm_vm_init"
 [payload.adt]

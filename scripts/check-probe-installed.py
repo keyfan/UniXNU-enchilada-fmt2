@@ -107,16 +107,28 @@ def cave_bytes(listed, data, va):
 
 
 def expected_stages(spec):
-    """Which stages board.toml asks the build for."""
+    """Which stages board.toml asks the build for, and where the panic screen lands.
+
+    The panic screen is not a stage of its own: the patcher puts it at the lowest
+    cave no armed stage occupies, and it is `0xa1f` bytes long, so it runs from
+    that cave into the next one.  On this kernel it starts at cave 3 and reaches
+    into cave 4, which is why both read as written while only stages 1 and 2 are
+    armed.  A panic-screen kernel is therefore told apart from a stage-3 kernel
+    (cave 3 written, cave 4 empty) and from a stage-4 kernel (cave 3 empty,
+    cave 4 written) by the *pair* being written.
+    """
     armed = set()
     if not (spec.get("panic_screen") or spec.get("entry_probe_reset_delay") or spec.get("entry_probe_reset_after")):
-        return armed
+        return armed, set()
     armed |= {1, 2}
     if spec.get("entry_probe_reset_after"):
         armed.add(4)
     elif spec.get("entry_probe_reset_delay"):
         armed.add(3)
-    return armed
+    if not spec.get("panic_screen"):
+        return armed, set()
+    start = max(armed) + 1
+    return armed, set(range(start, 5))
 
 
 def inspect(kernel, board):
@@ -127,7 +139,7 @@ def inspect(kernel, board):
     listed = segments(data)
     sites, delta = rebase(data)
     spec = tomllib.loads(board.read_text(encoding="utf-8"))["payload"]
-    armed = expected_stages(spec)
+    armed, screen = expected_stages(spec)
     written = set()
     for stage in sorted(CAVES):
         chunk = cave_bytes(listed, data, sites[stage])
@@ -141,23 +153,29 @@ def inspect(kernel, board):
             "stage %d is armed in board.toml but its cave is still zero, so the image cannot answer the question it "
             "was built for: %s" % (stage, WHAT[stage])
         )
-    for stage in sorted(written - armed):
+    for stage in sorted(screen - written):
+        problems.append(
+            "stage %d is where the panic screen starts but its cave is still zero, so panic() would draw nothing: "
+            "%s" % (stage, WHAT[stage])
+        )
+    for stage in sorted(written - armed - screen):
         problems.append(
             "stage %d is written into the kernel at 0x%x but board.toml does not arm it, so the flashed image answers "
             "a question the tree does not describe" % (stage, sites[stage])
         )
-    return problems, delta, armed, written
+    return problems, delta, armed, screen, written
 
 
 def selftest(problems):
     """The expectation table, on specs that have been written in board.toml."""
     cases = [
-        ({"entry_probe_reset_delay": 8}, {1, 2, 3}),
-        ({"entry_probe_reset_after": "_pmap_bootstrap"}, {1, 2, 4}),
-        ({"entry_probe_reset_delay": 8, "entry_probe_reset_after": "_arm_vm_init"}, {1, 2, 4}),
-        ({"panic_screen": True}, {1, 2}),
-        ({}, set()),
-        ({"panic_screen": False, "entry_probe_reset_delay": 0, "entry_probe_reset_after": None}, set()),
+        ({"entry_probe_reset_delay": 8}, ({1, 2, 3}, set())),
+        ({"entry_probe_reset_after": "_pmap_bootstrap"}, ({1, 2, 4}, set())),
+        ({"entry_probe_reset_delay": 8, "entry_probe_reset_after": "_arm_vm_init"}, ({1, 2, 4}, set())),
+        ({"panic_screen": True}, ({1, 2}, {3, 4})),
+        ({"panic_screen": True, "entry_probe_reset_delay": 8}, ({1, 2, 3}, {4})),
+        ({}, (set(), set())),
+        ({"panic_screen": False, "entry_probe_reset_delay": 0, "entry_probe_reset_after": None}, (set(), set())),
     ]
     for spec, want in cases:
         got = expected_stages(spec)
@@ -179,7 +197,10 @@ def main():
             print("FAIL:", problem)
         if problems:
             return 1
-        print("PASS: delay arms stage 3, a symbol arms stage 4, both arms stage 4 alone, and no knob arms nothing")
+        print(
+            "PASS: delay arms stage 3, a symbol arms stage 4, both arms stage 4 alone, the panic screen runs from the "
+            "lowest free cave into the next one, and no knob arms nothing"
+        )
         return 0
 
     if args.kernel is None:
@@ -191,14 +212,15 @@ def main():
             print("FAIL:", problem)
         return 1
 
-    problems, delta, armed, written = result
+    problems, delta, armed, screen, written = result
     for problem in problems:
         print("FAIL:", problem)
     if problems:
         return 1
 
-    spec = tomllib.loads(args.board.read_text(encoding="utf-8"))["payload"]
     asked = "no probe" if not armed else ", ".join(str(stage) for stage in sorted(armed))
+    if screen:
+        asked += "; panic screen from cave %d into cave %d" % (min(screen), max(screen))
     print(
         "ok: %s carries exactly the probe board.toml asks for (stages written %s, armed %s, entry shifted by 0x%x), so a "
         "flash of this kernel can answer that question and no other"

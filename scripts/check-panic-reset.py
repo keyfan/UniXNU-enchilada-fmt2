@@ -197,7 +197,13 @@ def kernel_args(problems):
     except ValueError:
         problems.append(f"board.toml [payload] kernel_args: {values[-1]!r} is not panic-reset=<number>")
         return None
-    if armed == 0:
+    # panic-reset=0 is refused because it leaves a panic spinning forever and no
+    # probe could run unattended -- except for the one instrument whose whole
+    # point is to stay halted: the panic screen renders the message on the frame
+    # buffer and then stops, so the SoC must NOT reset before the panel is
+    # photographed.  That run is attended, and the delay/stage instruments are
+    # off in it, so the exception is exactly `panic_screen = true`.
+    if armed == 0 and not board.get("payload", {}).get("panic_screen"):
         problems.append("board.toml [payload] kernel_args: panic-reset=0 leaves a panic spinning in "
                         "panic_spin_forever, which is the behaviour this unit removes")
     return armed
@@ -251,9 +257,16 @@ def main():
         if position
         else "is in the arm64 series"
     )
+    screen = bool(tomllib.loads(BOARD.read_text(encoding="utf-8")).get("payload", {}).get("panic_screen"))
+    armed_by = (
+        "panic-reset=0 on purpose, because this build draws the panic screen and the panel must not be "
+        "cleared before it is photographed"
+        if screen and armed == 0
+        else f"panic-reset={armed}"
+    )
     print("ok: native-panic-reset.patch resets through PSCI SYSTEM_RESET on the three restart types at "
           f"skip_to_haltRestart, {where}, and reaches both pe_init.o and IOPlatformExpert.cpo through "
-          f"XNU_PANIC_RESET=y, armed by panic-reset={armed} with a debug= value that leaves DB_NMI clear "
+          f"XNU_PANIC_RESET=y, armed by {armed_by} with a debug= value that leaves DB_NMI clear "
           "so osfmk/kern/debug.c:1556 reaches the reboot")
     return 0
 
