@@ -453,12 +453,12 @@ jobs:
           # FrameBufferSerialPortLib/Font.h from when board.toml turns the panic
           # screen on; without it the payload step stops with "Panic screen
           # requires Mu-Silicium FrameBufferSerialPortLib/Font.h".
-          python ../UniXNU-fmt2/unixnu build payload --uefi ../uefi --kernel "$kernel" --kernel-arg gpu-bringup=0 -D "$PWD"
+          python ../UniXNU-fmt2/unixnu build payload --kernel "$kernel" --kernel-arg gpu-bringup=0 -D "$PWD" --uefi ../uefi
           work="$(dirname "$(find ../UniXNU-fmt2/out -name payload.img | head -1)")"
           [ -n "$work" ] || { echo "::error::the payload step produced no payload.img"; exit 1; }
           cp "$work/payload.img" "$work/payload-gpu-off.img"
           cp "$work/payload.json" "$work/payload-gpu-off.json"
-          python ../UniXNU-fmt2/unixnu build payload --uefi ../uefi --kernel "$kernel" -D "$PWD"
+          python ../UniXNU-fmt2/unixnu build payload --kernel "$kernel" -D "$PWD" --uefi ../uefi
           cp "$work/payload.img" "$work/payload-gpu-on.img"
           cp "$work/payload.json" "$work/payload-gpu-on.json"
           ls -l "$work"
