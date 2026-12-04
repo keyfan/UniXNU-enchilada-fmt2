@@ -1,0 +1,29 @@
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = EnchiladaPanicRelayDxe
+  FILE_GUID                      = 7C4E1D62-9A31-4F0B-8E57-2D6B41C0A9F3
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = EnchiladaPanicRelayDxeEntry
+
+[Sources]
+  EnchiladaPanicRelayDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  DxeServicesTableLib
+  PrintLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+
+[Protocols]
+  gEfiSimpleTextOutProtocolGuid                 ## CONSUMES
+
+[Depex]
+  gEfiSimpleTextOutProtocolGuid

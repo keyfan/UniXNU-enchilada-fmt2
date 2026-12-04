@@ -83,6 +83,18 @@ EDITS = [
      '  INF MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf\n'
      '  INF enchiladaPkg/Drivers/EnchiladaBootMemoryDxe/EnchiladaBootMemoryDxe.inf\n',
      '  INF enchiladaPkg/Drivers/EnchiladaBootMemoryDxe/EnchiladaBootMemoryDxe.inf\n'),
+    # The panel relay: XNU's early panic has no console and no mapped panic log, so the panic
+    # screen hook leaves the text in DRAM and this driver puts it on the screen before the
+    # hand-off banner can paint over it. Separate edits, in the same shape as the two above, so a
+    # checkout patched before this driver existed picks it up.
+    ('enchilada.dsc', '  enchiladaPkg/Drivers/EnchiladaBootMemoryDxe/EnchiladaBootMemoryDxe.inf\n',
+     '  enchiladaPkg/Drivers/EnchiladaBootMemoryDxe/EnchiladaBootMemoryDxe.inf\n'
+     '  enchiladaPkg/Drivers/EnchiladaPanicRelayDxe/EnchiladaPanicRelayDxe.inf\n',
+     'enchiladaPkg/Drivers/EnchiladaPanicRelayDxe/EnchiladaPanicRelayDxe.inf\n'),
+    ('Include/DXE.inc', '  INF enchiladaPkg/Drivers/EnchiladaBootMemoryDxe/EnchiladaBootMemoryDxe.inf\n',
+     '  INF enchiladaPkg/Drivers/EnchiladaBootMemoryDxe/EnchiladaBootMemoryDxe.inf\n'
+     '  INF enchiladaPkg/Drivers/EnchiladaPanicRelayDxe/EnchiladaPanicRelayDxe.inf\n',
+     '  INF enchiladaPkg/Drivers/EnchiladaPanicRelayDxe/EnchiladaPanicRelayDxe.inf\n'),
 ]
 
 # SEC of SiliciumPkg, shared by every device of the checkout; the uefi-sheng fixes, unchanged for
@@ -214,8 +226,8 @@ SHIM_EDITS = [
 # Every edit this script can apply, for the selftest's expected count.
 TOTAL = len(EDITS) + len(SEC_EDITS) + len(SEC_APPEND) + 1 + len(SHIM_EDITS)
 
-# The four modules the firmware volume has to contain, by the UI name that ends up in the FFS.
-MODULES = ('UniXNU', 'UniXNUDxe', 'DarwinBoot', 'EnchiladaBootMemoryDxe')
+# The five modules the firmware volume has to contain, by the UI name that ends up in the FFS.
+MODULES = ('UniXNU', 'UniXNUDxe', 'DarwinBoot', 'EnchiladaBootMemoryDxe', 'EnchiladaPanicRelayDxe')
 
 
 def read(path: Path):
@@ -248,6 +260,11 @@ def patch(uefi: Path, root: Path = ROOT) -> int:
         if memory.exists():
             shutil.rmtree(memory)
         shutil.copytree(root / 'uefi/EnchiladaBootMemoryDxe', memory)
+    relay = target / 'Drivers/EnchiladaPanicRelayDxe'
+    if not (relay / 'EnchiladaPanicRelayDxe.inf').is_file():
+        if relay.exists():
+            shutil.rmtree(relay)
+        shutil.copytree(root / 'uefi/EnchiladaPanicRelayDxe', relay)
     added = 0
     for name, original, replacement, marker in EDITS:
         path = target / name
@@ -295,6 +312,7 @@ def selftest() -> int:
         _write(target / 'enchilada.fdf', '  INF SiliciumPkg/Drivers/SmBiosTableDxe/SmBiosTableDxe.inf\n')
         _write(target / 'Include/DXE.inc', '  INF MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf\n')
         _write(root / 'uefi/EnchiladaBootMemoryDxe/EnchiladaBootMemoryDxe.inf', '[Defines]\n')
+        _write(root / 'uefi/EnchiladaPanicRelayDxe/EnchiladaPanicRelayDxe.inf', '[Defines]\n')
         sec = root / 'uefi/Silicon/Silicium/SiliciumPkg'
         _write(sec / 'SiliciumPkg.dec',
                '[Guids]\n  gSiliciumPkgTokenSpaceGuid          = { 0x055720A6, 0xA739, 0x0047, { 0xBE, 0xC1, 0x67, 0xFC, 0x38, 0x34, 0x54, 0x53 } }\n')
@@ -310,6 +328,7 @@ def selftest() -> int:
         for name in MODULES:
             assert name in text or name in (target / 'enchilada.fdf').read_text(encoding='utf-8'), name
         assert (target / 'Drivers/EnchiladaBootMemoryDxe/EnchiladaBootMemoryDxe.inf').is_file()
+        assert (target / 'Drivers/EnchiladaPanicRelayDxe/EnchiladaPanicRelayDxe.inf').is_file()
         assert 'gSiliciumEntryArgHobGuid' in (sec / 'SiliciumPkg.dec').read_text(encoding='utf-8')
         assert patch(root / 'uefi', root) == 0, 'a patched checkout is left alone'
 

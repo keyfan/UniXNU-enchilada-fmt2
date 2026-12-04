@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Check that the firmware this board builds carries the four modules it boots through.
+"""Check that the firmware this board builds carries the five modules it boots through.
 
 The pinned Mu-Silicium checkout ships `Platforms/OnePlus/enchiladaPkg` -- display, UFS, USB --
 but not the boot path: no boot manager application, no driver that publishes its boot option, no
@@ -12,9 +12,9 @@ seconds with no menu and no kernel execution.
 This checker holds both halves of the fix:
 
   * the source: board.toml runs `scripts/patch-firmware.py` before EDK II, and that script names
-    all four modules and can prove itself with `--selftest`;
+    all five modules and can prove itself with `--selftest`;
   * the artifact: with `UNIXNU_BOOT_IMAGE` (or --image), the firmware volume inside a produced
-    boot image contains those four modules by their FFS UI names -- `UniXNU`, `UniXNUDxe`,
+    boot image contains those five modules by their FFS UI names -- `UniXNU`, `UniXNUDxe`,
     `DarwinBoot`, `EnchiladaBootMemoryDxe`.
 
 The image half is what the old check could not do: a comparison of the working 2026-12-01 image
@@ -38,7 +38,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / 'board.toml'
 PATCHER = ROOT / 'scripts/patch-firmware.py'
-MODULES = ('UniXNU', 'UniXNUDxe', 'DarwinBoot', 'EnchiladaBootMemoryDxe')
+MODULES = ('UniXNU', 'UniXNUDxe', 'DarwinBoot', 'EnchiladaBootMemoryDxe', 'EnchiladaPanicRelayDxe')
 # The INF path that has to appear in a patcher edit for each UI name.  Checking the path rather
 # than the bare name is the difference between "the word is somewhere in the file" and "this
 # module is added to a package or a flash map".
@@ -47,6 +47,7 @@ MODULE_INF = {
     'UniXNUDxe': 'UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf',
     'DarwinBoot': 'DarwinBootPkg/Driver/DarwinBoot.inf',
     'EnchiladaBootMemoryDxe': 'enchiladaPkg/Drivers/EnchiladaBootMemoryDxe/EnchiladaBootMemoryDxe.inf',
+    'EnchiladaPanicRelayDxe': 'enchiladaPkg/Drivers/EnchiladaPanicRelayDxe/EnchiladaPanicRelayDxe.inf',
 }
 PATCH_ENTRY = 'scripts/patch-firmware.py'
 
@@ -159,7 +160,7 @@ def check_source(board, problems):
     preflight = firmware.get('preflight', [])
     if PATCH_ENTRY not in preflight:
         problems.append(f'board.toml [firmware] preflight is {preflight!r}, not [{PATCH_ENTRY!r}]: '
-                        'nothing patches the four boot-path modules into the checkout')
+                        'nothing patches the five boot-path modules into the checkout')
     if not PATCHER.is_file():
         problems.append(f'{PATCH_ENTRY} is missing')
         return
@@ -262,10 +263,10 @@ def main():
         print(f'FAIL: {problem}')
     if problems:
         return 1
-    print('ok: board.toml runs scripts/patch-firmware.py before EDK II, the patch names the four '
+    print('ok: board.toml runs scripts/patch-firmware.py before EDK II, the patch names the five '
           f'boot-path modules ({", ".join(MODULES)}), and its selftest patches a fixture and is idempotent')
     if image:
-        print(f'ok: {image} carries the four modules the boot needs in its firmware volume')
+        print(f'ok: {image} carries the five modules the boot needs in its firmware volume')
     return 0
 
 
