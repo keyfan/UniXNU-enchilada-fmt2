@@ -6932,3 +6932,34 @@ kernel does not necessarily map, and reading it back needs a second stage that
 runs before the payload allocator reuses the range -- while the frame buffer only
 exists after the very point where this kernel dies.  Getting the file and line
 out is now a loader-side job, not a XNU-side one.
+
+### The message now leaves the kernel, and the firmware reads it (2026-12-04)
+
+The loader-side job is built and waiting for one flash.  Two changes carry it:
+
+* `scripts/xnu-panic-screen.c` writes the formatted message into the board's
+  panic_log range (`0xac300000`, 1 MiB) before it parks.  It can: the bootstrap
+  V=P identity table is still installed at the panic point, so the physical
+  range is its own address, and `writable()` asks the MMU with `AT S1E1W`
+  before the first store -- a second fault inside `panic()` would lose the
+  message.  The record is `u64 magic` (`"XUNXPNR"`), `u32 length`,
+  `u32 generation`, text at offset 16; length and magic are published after the
+  text, so a record cut short is never read as a whole one.
+  `patch-xnu-entry-probe.py --panic-record BASE:SIZE` defines the range, and
+  `scripts/unixnu/payload.py` passes the board's own `panic_log` value, so the
+  kernel and the devicetree name one range.  The page counters are gone from the
+  output: they cost more than the padding had left (`0x9c8` bytes of a `0xa30`
+  budget) and the message is what this run asks.
+* `uefi/EnchiladaPanicRelayDxe` reads that range on the next boot and prints it
+  on the panel before BDS repaints the screen, then spins.  With no record it
+  writes a marker (`"XUNXMRK"` plus a generation) instead.  The marker is the
+  control: if the next boot finds it, a `PSCI SYSTEM_RESET` leaves DRAM alone
+  and the channel works; if it does not, the reset clears DRAM and the record
+  has to be read without one.  Either answer is worth the flash, and the
+  absence of both is itself a result.
+
+The driver is built through the same device-repo path as
+`EnchiladaBootMemoryDxe`: `scripts/patch-firmware.py` copies it into the
+checkout and adds it to `enchilada.dsc` and `Include/DXE.inc`, and
+`scripts/check-firmware-modules.py` now pins five modules instead of four.
+

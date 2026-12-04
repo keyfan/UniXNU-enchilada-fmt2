@@ -20,10 +20,12 @@
     * a record is present -> print it and spin.  Nothing after this driver
       (BDS, DarwinBoot's banner) runs, so the panel keeps the text and the
       phone can be photographed.
-    * no record -> write a marker.  If the next boot finds that marker, then a
-      PSCI SYSTEM_RESET leaves DRAM contents alone and the whole channel works;
-      if it does not, the reset clears DRAM and the record has to be read
-      without a reset (a different experiment).
+    * no record, no marker -> write a marker and let the boot continue.  If the
+      next boot finds that marker, then a PSCI SYSTEM_RESET leaves DRAM contents
+      alone and the whole channel works; if it does not, the reset clears DRAM
+      and the record has to be read without a reset (a different experiment).
+    * no record, marker present -> print it and spin.  The marker surviving is
+      itself the answer, and the panel is the only place it can be read.
 
   The marker file has no hardware address hard-coded beyond the range the
   board already declares for this purpose.
@@ -128,7 +130,7 @@ PrintRecord (
   }
 
   gST->ConOut->OutputString (gST->ConOut, L"\r\n");
-  AsciiPrint ("XNU PANIC RECORD: generation %u, %u bytes\r\n", Record->Generation, Record->Length);
+  AsciiPrint ("XNU PANIC RECORD: %u bytes\r\n", Record->Length);
   gST->ConOut->OutputString (gST->ConOut, L"----------------------------------------\r\n");
 
   /* One line at a time, widened to CHAR16: OutputString takes UTF-16 and the
@@ -180,10 +182,19 @@ EnchiladaPanicRelayDxeEntry (
     CpuDeadLoop ();
   }
 
-  /* No message: say whether this is the first boot of this driver or a later one.
-   * "SURVIVED" after a PSCI SYSTEM_RESET proves DRAM kept its contents across the
-   * reset, which is the precondition for the record channel above. */
-  Generation = (Record->Magic == MARK_MAGIC) ? Record->Generation + 1 : 1;
+  /* A marker from an earlier boot: the kernel ran, reset the phone without
+   * leaving a record, and DRAM still holds what this driver wrote.  Print that
+   * and spin -- it is the answer to the question the marker exists for, and a
+   * photograph is the only way to read it. */
+  if (Record->Magic == MARK_MAGIC) {
+    AsciiPrint ("DRAM SURVIVED %u: no panic record, the range still holds the marker\r\n", Record->Generation);
+    DEBUG ((DEBUG_ERROR, "PANICRELAY: marker survived, generation %u\n", Record->Generation));
+    CpuDeadLoop ();
+  }
+
+  /* No message and no marker: first boot of this driver.  Write the marker so
+   * the next boot can answer whether a PSCI SYSTEM_RESET keeps DRAM. */
+  Generation = 1;
   MarkerLength = AsciiSPrint (
                    Marker,
                    sizeof (Marker),
