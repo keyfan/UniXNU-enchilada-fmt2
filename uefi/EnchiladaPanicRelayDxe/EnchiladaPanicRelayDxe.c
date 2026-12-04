@@ -31,6 +31,7 @@
   board already declares for this purpose.
 **/
 
+#include <PiDxe.h>
 #include <Uefi.h>
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
