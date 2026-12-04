@@ -6991,3 +6991,35 @@ Why the panic screen still cannot draw the text: the frame buffer description
 skips pixel writes and keeps only the log.  The record is the channel that does
 not depend on the display working, which is why it is the one worth fixing.
 
+### DRAM survives the reset, and the mapping test was always false (2026-12-04)
+
+The relay driver ran on every attempt and printed the same line: `PANICRELAY: marker
+survived, generation 1`.  Two things follow.
+
+* A `PSCI SYSTEM_RESET` leaves DRAM alone.  The marker the driver wrote at
+  `0xb0800000` on one boot was still there on the next, so the record channel is
+  sound: the kernel can write a message and the firmware can read it after the
+  phone has come back.  Nothing about the reset destroys it.
+* The kernel never wrote the record, and the reason was in the test, not the
+  address.  `writable()` asked `AT S1E1W` and then checked `(par >> 60) != 0`.
+  `PAR_EL1` bits [63:52] are RES0 -- the architecture makes that test always
+  false -- so the hook concluded "not mapped" on every panic it ever took and
+  skipped the write silently, which is why the panel stayed empty while the phone
+  reset itself correctly.  Both helpers now test bit 0 (the fault) and then check
+  that the translated page is the page asked for, which is the identity mapping
+  the code wants.
+
+Two smaller facts from the same run, both worth keeping:
+
+* `DEBUG()` does not go where `AsciiPrint()` goes.  The driver's `DEBUG` lines
+  reached the panel through Mu-Silicium's frame buffer serial port, while
+  `AsciiPrint` went to the UART: at the point a DXE driver in `DXE.inc` runs,  
+  `ConOut` is still `SimpleTextInOutSerial`, and `ConSplitter`/`GraphicsConsole`
+  start later.  Anything that has to be read off a photograph must not go through
+  `ConOut`, which is why the driver now answers in colour on the frame buffer.
+* Once `pmap_bootstrap()` has replaced the bootstrap `TTBR0`, the V=P identity
+  window is gone and the physical range is only reachable as
+  `physmap_base + pa`.  `physmap_base` is set inside `arm_vm_init()` itself, so
+  the hook now falls back to `*(u64 *)&physmap_base + pa` when the identity
+  address faults, and gives up quietly when the variable is still zero.
+
