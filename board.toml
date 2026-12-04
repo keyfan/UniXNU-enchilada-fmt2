@@ -380,13 +380,13 @@ kernel_args = [
 # of kernel.macho: panic() and its common funnel are redirected to a freestanding
 # renderer that draws the formatted message on the frame buffer, so the next
 # attempt shows the faulting file and line instead of stopping silently.
-# On for the run after stage 3: stage 3 answered "the kernel reaches the MMU
-# enable" (R684, 2026-12-04, with the prelinked kernel) and was removed, so its
-# cave is free.  The probe prints "panic screen is 0xa1f bytes at
-# 0xfffffff007404620, the padding ends at 0xfffffff007404ff0", i.e. the panic
-# screen fills the cave from stage 3's bar to the end of the padding, which is
-# why it cannot share a kernel with stage 3 (run 43034417057).  One instrument
-# per run.
+# On, and now it resets: R685/R686 froze on the loader frame with no text because
+# the renderer parks when the frame buffer is not usable yet, which swallowed the
+# panic and left the SoC spinning.  scripts/xnu-panic-screen.c now skips the pixel
+# stores in that case, still formats the message, and finishes with PSCI
+# SYSTEM_RESET, so the phone reboots instead of hanging.  One instrument per run:
+# the screen fills the cave from stage 3's bar to the end of the padding, so it
+# cannot share a kernel with stage 3 or stage 4 (run 43034417057).
 panic_screen = true
 
 # The entry probe has two reset modes and one rule: set ONE of them, and none
@@ -402,13 +402,12 @@ panic_screen = true
 # so a reboot means the call returned.  This key alone arms the probe -- it does
 # not need the delay, and setting both is refused by scripts/check-probe-knobs.py.
 #
-# Stage 3's job is done: on 2026-12-04 the prelinked kernel painted stage 1 and
-# stage 2 on the panel and then left the bus for 120 s, coming back only after the
-# slot's retry counter drained, so the kernel does reach the MMU enable at
-# arm_vm_init.  Earlier this session "does PE_init_platform return?" and "does
-# pmap_bootstrap return?" had already been answered without a payload (the screen
-# goes to the cockpit and the diagnostic mode instead).  The instrument is now the
-# panic screen, so the delay is 0 and the probe only keeps stages 1 and 2.
+# Stage 3's job is done: R684 (2026-12-04) painted stage 1 and stage 2 and then
+# left the bus until the slot's retry counter drained, so the kernel does reach
+# the MMU enable at arm_vm_init.  R685 and R686 then showed the kernel does not
+# panic there: it hangs.  A hang has no message to draw, so the only instrument
+# left is a reset after a named call, one call per run.  Stage 4 asks the earliest
+# question after the MMU: does _pmap_bootstrap return?
 entry_probe_reset_delay = 0
 # entry_probe_reset_after = "_pmap_bootstrap"
 entry_probe_reset_in = "_arm_vm_init"

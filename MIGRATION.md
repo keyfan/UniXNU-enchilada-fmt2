@@ -6889,10 +6889,46 @@ has nothing to do.  The screen is also silent when the renderer finds no 32-bit
 `g.base == 0 || v->v_depth != 32`) -- so a frozen frame cannot tell "hung" from
 "panicked before the frame buffer was usable".
 
-**The next run removes both ambiguities.**  `panic_screen = true`,
-`entry_probe_reset_delay = 0` and `panic-reset=1`: a panic then resets the SoC,
-and the next boot's banner repaints the text the renderer copied into the
-panic-text region, so the message is readable even if the frame buffer write
-fails; a hang resets nothing, so the phone stays on the frozen frame and the
-missing reset is itself the answer.  `scripts/check-panic-reset.py` now accepts
-`panic-reset=0` only for the attended panic-screen run it was written to allow.
+**The next run removes the first ambiguity and only the first.**  The renderer
+used to `park()` the core when it found no usable frame buffer, which swallowed
+a real panic and left the SoC spinning -- that is why the R685/R686 frame looked
+frozen.  `scripts/xnu-panic-screen.c` now skips the pixel stores in that case,
+still formats the message, and finishes with `PSCI SYSTEM_RESET` (the same
+`smc #0` / `0x84000009` call `native-panic-reset.patch` makes at
+`skip_to_haltRestart`).  With `panic_screen = true`, `entry_probe_reset_delay = 0`
+and `panic-reset=1` a panic therefore reboots the phone instead of hanging on a
+frame; a hang still resets nothing, so the frozen frame is the answer.
+`scripts/check-panic-reset.py` accepts `panic-reset=0` only for the attended
+panic-screen run it was written to allow.
+
+### The prelinked kernel panics, and the click is now a reset (2026-12-04)
+
+Flashing `r689_payload.img` (the same volume as R685, with the unbaked r686
+kernel repatched `--panic-screen --no-reset`, panic screen 0x9ff bytes at
+`0xfffffff00742d5c0`) to `system_b` + `boot_b` and `fastboot --set-active=b`
+armed slot b with seven tries.  The phone stayed off the bus for the full 180 s
+watch, then came up in **Android 10 on slot a** with `ro.boot.bootreason`
+`bootloader` and an uptime of 198 s.  The slot table as the bootloader left it:
+
+    current-slot: a          slot-unbootable:b: yes
+    slot-retry-count:a: 7    slot-retry-count:b: 0
+    slot-successful:a: yes   slot-successful:b: no
+
+Seven tries were consumed and slot b was marked unbootable -- every single
+attempt ended in a reset.  The contrast with R686 is the point: the same renderer,
+the same kernel, the same payload, only `park()` replaced by `PSCI SYSTEM_RESET`,
+and the phone now reboots instead of freezing while `slot-retry-count:b` stays
+put.  So the kernel does panic, the panic is what stops it before kext loading,
+and the phone no longer needs a fifteen-second power hold to come back.
+
+**What it still cannot say.**  There is no message.  `_boot_progress_panic_text`
+is not among the kernel's symbols (51,575 of them in the r686 image), so the
+patcher's `-DPANIC_TEXT=` defines nothing, `g.log` stays 0 and the renderer has
+nowhere to copy the string; the frame buffer is not usable at the panic point, so
+nothing is drawn either.  The one remaining channel is the kernel's own pram log
+at `0xac300000` (`board.toml`, `panic_log = "0xac300000:0x100000"`, wired through
+`native-dt-panic-region.patch`), but that range is `no-map` reserved memory the
+kernel does not necessarily map, and reading it back needs a second stage that
+runs before the payload allocator reuses the range -- while the frame buffer only
+exists after the very point where this kernel dies.  Getting the file and line
+out is now a loader-side job, not a XNU-side one.
