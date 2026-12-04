@@ -356,6 +356,13 @@ def check_recovery_baseline(flash, baseline, migration, porting, problems):
         problems.append("scripts/recover-phone.py does not carry the BCAB magic of the slot table")
     if "--mark-successful" not in recover:
         problems.append("scripts/recover-phone.py has no way to mark a slot successful from TWRP")
+    # Marking slot a successful is not enough to probe slot b: on 2026-12-04 this
+    # phone read `slot-unbootable:b: yes` with `slot-retry-count:b: 0`, and a slot
+    # the table calls unbootable is never tried even after `--set-active=b` is
+    # accepted -- the retry budget has to be written into the table itself.
+    if "--repair-slot" not in recover or "def probe_block(" not in recover:
+        problems.append("scripts/recover-phone.py cannot hand a probe to slot b: a slot the bootloader has "
+                        "marked unbootable is never tried, so the table itself has to carry a retry budget")
     if (ROOT / "scripts" / "recover-phone.py").is_file():
         import contextlib
         import importlib.util
@@ -413,7 +420,11 @@ def main():
           "slot's payload volume, a probe on slot b boots when slot-retry-count:b is not zero (measured 2026-12-03: the same image reaches the same CrashDump on either slot, so the crash does not depend on the slot), --restore "
           "writes the recovery image back but needs --replace-android because boot_a holds Android now, "
           "and a return in under fifteen seconds is reported as too quick to "
-          "be a probe verdict; slot-successful:a is a warning because this phone measured it at no)")
+          "be a probe verdict; slot-successful:a is a warning because this phone measured it at no; --repair-slot b "
+          "writes the A/B slot table that hands the next boot to slot b (priority 15, seven tries, not yet "
+          "successful, slot a 14 and successful) because this phone read slot-unbootable:b yes with "
+          "slot-retry-count:b 0 on 2026-12-04 and --set-active=b alone does not start a slot the table calls "
+          "unbootable)")
     return 0
 
 

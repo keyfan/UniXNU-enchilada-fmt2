@@ -220,6 +220,24 @@ touching anything; when the phone is off the bus it prints the key sequence
 (hold power about 15 seconds, then power alone for TWRP, or power +
 volume-down for fastboot) and exits 1.
 
+The same tool owns the other half of a probe, because the slot table is what
+decides which slot the bootloader tries:
+
+```sh
+python scripts/recover-phone.py --repair-slot b   # hand the next boots to slot b
+python scripts/recover-phone.py --repair-slot a   # put back the table Android keeps
+```
+
+`--repair-slot b` writes the 32-byte `struct bootloader_control` at `misc+2048`
+with slot b at priority 15, seven tries and **not** marked successful, and slot a
+at 14 and successful. `getvar` on 2026-12-04 read `slot-unbootable:b: yes` and
+`slot-retry-count:b: 0` on this handset: a slot the table calls unbootable is not
+tried even when `--set-active=b` is accepted, so the retry budget has to be
+written, not just the active slot named. From fastboot it writes the whole 1 MiB
+`misc` partition (the measured `partition-size:misc`) and reads `current-slot`
+back; from TWRP it writes the 32 bytes and reads them back. A trial slot spends
+one try per start and falls back to slot a by itself once they run out.
+
 ## A probe run carries its own payload, and slot b does start one here
 
 Measured on serial 27f4f45d on 2026-12-02, in this order:

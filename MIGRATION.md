@@ -6104,6 +6104,38 @@ about to replace, and `--restore` writes that image back into `boot_a` and sets
 the active slot to `a` without needing the payload, the probe build or any
 assumption about the slot the phone is on.
 
+### The slot the table calls unbootable is the one that is not tried
+
+`fastboot getvar all` on 2026-12-04 read `slot-unbootable:b: yes` with
+`slot-retry-count:b: 0` on this handset, and `slot-unbootable:a: no` with
+`slot-retry-count:a: 7`.  That is the same shape the four-second returns of
+2026-12-02 were telling: `--set-active=b` is accepted and still does not start
+`b`, because the bootloader only names an active slot — the choice it boots is
+the highest-priority slot that its own table calls bootable, and `b` is not.
+Naming the slot and clearing the mark are two different writes, and only the
+second one is in the table.
+
+So the probe's other half is a table write, and it is now a flag instead of a
+paragraph in a note:
+
+```sh
+python scripts/recover-phone.py --repair-slot b   # slot b: priority 15, seven tries, not yet successful
+python scripts/recover-phone.py --repair-slot a   # back to the table Android keeps
+```
+
+`--repair-slot b` writes the 32-byte `struct bootloader_control` at `misc+2048`
+with `b` at priority 15 and seven tries and `successful_boot` at 0, `a` at 14 and
+successful.  Leaving `successful_boot` at 0 is the point: the bootloader spends
+one try per start and, when they run out, marks `b` unbootable and falls back to
+`a` by itself, so a probe that dies before it can say anything returns the phone
+to Android without a hand on the power key.  From fastboot the tool writes the
+whole 1 MiB `misc` partition — `fastboot` cannot patch 32 bytes in place — after
+checking `partition-size:misc` against the measured `0x100000`, and then reads
+`current-slot` back; from TWRP it writes the 32 bytes with `dd` and reads them
+back, which is the path the first version of this tool needed to stop the retry
+loop.  `--repair-slot a` is the way back: slot `a` at 15 and successful, `b` at
+14, which is the table Android keeps after a good boot.
+
 ## One command puts the phone back
 
 Every probe attempt in this port has ended the same way: the handset stops
