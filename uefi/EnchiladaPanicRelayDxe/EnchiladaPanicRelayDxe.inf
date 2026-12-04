@@ -23,7 +23,9 @@
   UefiLib
 
 [Protocols]
+  gEfiGraphicsOutputProtocolGuid   ## CONSUMES
   gEfiSimpleTextOutProtocolGuid                 ## CONSUMES
 
 [Depex]
+  gEfiGraphicsOutputProtocolGuid AND
   gEfiSimpleTextOutProtocolGuid

@@ -46,6 +46,7 @@
 #include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
+#include <Protocol/GraphicsOutput.h>
 
 #define PANIC_BASE      0xb0800000ULL
 #define PANIC_SIZE      0x100000ULL
@@ -53,7 +54,16 @@
 #define MARK_MAGIC      0x4b524d58554e4958ULL   /* "XUNXMRK": this driver's survival marker */
 #define PANIC_TEXT_MAX  0xF0000ULL              /* the 1 MiB less the header */
 #define PANIC_HEADER    16ULL
-#define HOLD_US         5000000ULL  /* how long the line stays on the panel */
+#define HOLD_US         3000000ULL  /* how long the answer stays on the panel */
+
+/* The console is still the serial port when this driver is dispatched: ConSplitter and
+ * GraphicsConsole start later, so AsciiPrint goes to a wire nobody can see on a phone.
+ * The answer is therefore a colour the panel shows by itself, written straight into the
+ * graphics output frame buffer, and the text is only a second copy for hosts that have a
+ * console attached. */
+#define PANEL_RED       0x00C00000U  /* nothing at all: this driver's first run, or DRAM cleared */
+#define PANEL_BLUE      0x000000C0U  /* the marker survived: DRAM outlives PSCI SYSTEM_RESET */
+#define PANEL_GREEN     0x0000C000U  /* a panic record is there and can be read */
 
 typedef struct {
   UINT64  Magic;
@@ -177,6 +187,39 @@ PrintRecord (
   gST->ConOut->OutputString (gST->ConOut, L"\r\n");
 }
 
+STATIC
+VOID
+FillPanel (
+  IN UINT32  Colour
+  )
+{
+  EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop;
+  UINT32                        *Pixels;
+  UINTN                         Width;
+  UINTN                         Height;
+  UINTN                         Stride;
+  UINTN                         X;
+  UINTN                         Y;
+
+  if (EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop))) {
+    return;
+  }
+  if ((Gop->Mode == NULL) || (Gop->Mode->Info == NULL) || (Gop->Mode->FrameBufferBase == 0)) {
+    return;
+  }
+
+  Width  = Gop->Mode->Info->HorizontalResolution;
+  Height = Gop->Mode->Info->VerticalResolution;
+  Stride = Gop->Mode->Info->PixelsPerScanLine;
+  Pixels = (UINT32 *)(UINTN)Gop->Mode->FrameBufferBase;
+
+  for (Y = 0; Y < Height; Y++) {
+    for (X = 0; X < Width; X++) {
+      Pixels[Y * Stride + X] = Colour;
+    }
+  }
+}
+
 EFI_STATUS
 EFIAPI
 EnchiladaPanicRelayDxeEntry (
@@ -208,6 +251,7 @@ EnchiladaPanicRelayDxeEntry (
       (Record->Length > 0) &&
       (Record->Length < PANIC_TEXT_MAX))
   {
+    FillPanel (PANEL_GREEN);
     DEBUG ((DEBUG_ERROR, "PANICRELAY: record present, %u bytes, generation %u\n", Record->Length, Record->Generation));
     PrintRecord ((CONST PANIC_RECORD *)Record);
     HoldPanel ();
@@ -219,6 +263,7 @@ EnchiladaPanicRelayDxeEntry (
    * and spin -- it is the answer to the question the marker exists for, and a
    * photograph is the only way to read it. */
   if (Record->Magic == MARK_MAGIC) {
+    FillPanel (PANEL_BLUE);
     AsciiPrint ("DRAM SURVIVED %u: no panic record, the range still holds the marker\r\n", Record->Generation);
     DEBUG ((DEBUG_ERROR, "PANICRELAY: marker survived, generation %u\n", Record->Generation));
     HoldPanel ();
@@ -229,6 +274,7 @@ EnchiladaPanicRelayDxeEntry (
    * this driver is dispatched -- so hold it on the panel long enough to film,
    * then let the boot continue: the kernel needs its run, and the marker below
    * needs its chance to survive the reset. */
+  FillPanel (PANEL_RED);
   AsciiPrint ("PANICRELAY: nothing at 0x%lx, holding the panel %u s\r\n", (UINT64)PANIC_BASE, (UINT32)(HOLD_US / 1000000));
   HoldPanel ();
 
