@@ -6963,3 +6963,31 @@ The driver is built through the same device-repo path as
 checkout and adds it to `enchilada.dsc` and `Include/DXE.inc`, and
 `scripts/check-firmware-modules.py` now pins five modules instead of four.
 
+### The record range is not the pram range, and the driver says whether it runs (2026-12-04)
+
+The first record attempt wrote nothing and showed nothing.  Two independent
+causes, both settled from the hand-off the loader printed:
+
+* The bootstrap tables map exactly two blocks: the kernel's own physical run as
+  V=P, and the kernel virtual range (`osfmk/arm64/start.s`).  On the 2026-12-04
+  hand-off the image landed at physical `0xac4a4000` (entry `0xac82d488`), so
+  the V=P window begins there.  The pram range, `0xac300000`, is 1.6 MiB
+  *below* it -- not mapped at all when the hook runs.  `writable()` was telling
+  the truth; there was simply nowhere to write.  The record now uses
+  `[payload.adt] panic_record = "0xb0800000:0x100000"`, 64 MiB above the image
+  base: inside the window for any image the prelink step can produce, clear of
+  the boot args at `0xad6ac000`.  `check-panic-log.py` holds the driver's
+  `PANIC_BASE` and this key to the same number, because two files that must
+  agree will sooner or later disagree.
+* The relay driver could not report its own existence.  Every branch except the
+  empty one returned silently, so "not dispatched" and "dispatched, nothing to
+  read" looked identical on the panel.  It now prints the magic and length it
+  finds, holds the panel for five seconds, and then boots on -- a dead loop
+  would leave the phone hanging in firmware on every boot and it has to keep
+  falling back to the other slot by itself.
+
+Why the panic screen still cannot draw the text: the frame buffer description
+`VINFO` carries may be unusable this early, and when it is, the hook deliberately
+skips pixel writes and keeps only the log.  The record is the channel that does
+not depend on the display working, which is why it is the one worth fixing.
+

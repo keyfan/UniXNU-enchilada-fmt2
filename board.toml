@@ -465,6 +465,18 @@ unique_chip_id = "required"
 # megabyte, which is the size the checker holds this key to.
 # Set it to "" to leave both the property and the pram node out.
 panic_log = "0xac300000:0x100000"
+# Where the panic-screen hook leaves the message for the firmware to read back.
+# Not the pram range above: the hook runs inside arm_vm_init() with only the
+# bootstrap tables installed, and those map exactly two blocks -- the kernel's
+# own physical run as V=P (identity) and the kernel virtual range.  The live
+# hand-off put the kernel image at physical 0xac4a4000 (entry 0xac82d488), so
+# the V=P window starts there and 0xac300000 sits 1.6 MiB below it, in memory
+# the hook cannot address at all.  This range is 64 MiB above the image base:
+# inside the window for any image the prelink step can produce, clear of the
+# boot args at 0xad6ac000, and inside DRAM.  EnchiladaPanicRelayDxe reads it on
+# the next boot, and check-panic-log.py holds the driver and this key together.
+# Set it to "" to leave the record out; the screen then keeps the message alone.
+panic_record = "0xb0800000:0x100000"
 
 # Early SWEET pe_fiq uses /arm-io/gic; late ArmCpu uses /arm-io/intc.
 # This register-only view is excluded from platform nubs by SWEET createNubs.

@@ -2,30 +2,36 @@
   Put XNU's early panic message on the panel.
 
   XNU keeps its panic log at the physical range board.toml's
-  [kernel] panic_log names (0xac300000, 1 MiB) and its DT carries that range as
-  the pram node, so pe_init.c's check_for_panic_log() would map it and the
-  panic path would write the message there.  That never happens on this board:
+  [payload.adt] panic_log names and its DT carries that range as the pram node,
+  so pe_init.c's check_for_panic_log() would map it and the panic path would
+  write the message there.  That never happens on this board:
   the kernel panics inside arm_vm_init(), before PE_create_console() calls
   check_for_panic_log() and before debug_log_init() gives debug_putc a buffer
   (osfmk/kern/debug.c: debug_buf_size starts at 0).  At that point gPanicBase is
   still NULL, so the text has nowhere to go.
 
   The panic screen hook (scripts/xnu-panic-screen.c) is the one thing that does
-  run, and it can reach this range through the bootstrap V=P mapping, which is
-  still installed until arm_vm_init() reaches pmap_bootstrap().  So the record
-  is written by the hook, and this driver reads it on the next boot.
+  run, and it can reach its range through the bootstrap V=P mapping, which is
+  still installed until arm_vm_init() reaches pmap_bootstrap().  That mapping
+  starts at the kernel image's own physical base -- 0xac4a4000 on the hand-off
+  measured on 2026-12-04 -- so the record range is not the pram range: it is
+  [payload.adt] panic_record, 64 MiB above the image base.  The hook writes the
+  record, and this driver reads it on the next boot.
 
   Two jobs:
 
-    * a record is present -> print it and spin.  Nothing after this driver
-      (BDS, DarwinBoot's banner) runs, so the panel keeps the text and the
-      phone can be photographed.
-    * no record, no marker -> write a marker and let the boot continue.  If the
-      next boot finds that marker, then a PSCI SYSTEM_RESET leaves DRAM contents
-      alone and the whole channel works; if it does not, the reset clears DRAM
-      and the record has to be read without a reset (a different experiment).
-    * no record, marker present -> print it and spin.  The marker surviving is
-      itself the answer, and the panel is the only place it can be read.
+    * a record is present -> print it, hold the panel, boot on.
+    * no record, marker present -> print that, hold the panel, boot on.  The
+      marker surviving is itself the answer to whether a PSCI SYSTEM_RESET
+      leaves DRAM alone.
+    * neither -> say what is there, hold the panel, then write the marker and
+      boot on.  The line is the experiment: if it never appears on the panel,
+      this driver is not being dispatched, and no record can be read however
+      well the kernel writes it.
+
+  Every branch holds the panel with gBS->Stall() and then returns: a dead loop
+  would leave the phone hanging in firmware on every boot, and the phone has to
+  keep falling back to the other slot on its own.
 
   The marker file has no hardware address hard-coded beyond the range the
   board already declares for this purpose.
@@ -41,12 +47,13 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
 
-#define PANIC_BASE      0xac300000ULL
+#define PANIC_BASE      0xb0800000ULL
 #define PANIC_SIZE      0x100000ULL
 #define PANIC_MAGIC     0x52504e58554e4958ULL   /* "XUNXPNR": a message the kernel left */
 #define MARK_MAGIC      0x4b524d58554e4958ULL   /* "XUNXMRK": this driver's survival marker */
 #define PANIC_TEXT_MAX  0xF0000ULL              /* the 1 MiB less the header */
 #define PANIC_HEADER    16ULL
+#define HOLD_US         5000000ULL  /* how long the line stays on the panel */
 
 typedef struct {
   UINT64  Magic;
@@ -108,6 +115,17 @@ MapRange (
       ));
     Base = PieceEnd;
   }
+}
+
+STATIC
+VOID
+HoldPanel (
+  VOID
+  )
+{
+  /* The panel is the only output this board has, and a photograph is the
+   * reader, so the line has to stay up long enough to be filmed. */
+  gBS->Stall ((UINTN)HOLD_US);
 }
 
 STATIC
@@ -174,13 +192,26 @@ EnchiladaPanicRelayDxeEntry (
   MapRange ("panic record", PANIC_BASE, PANIC_BASE + PANIC_SIZE);
 
   Record = (volatile PANIC_RECORD *)(UINTN)PANIC_BASE;
+
+  /* Say what is there before deciding anything.  Whether this driver runs at all
+   * is one of the unknowns, and one line on the panel settles it: if the line
+   * never appears, the driver is not being dispatched and no record can be read
+   * however well the kernel writes it. */
+  AsciiPrint (
+    "PANICRELAY: at 0x%lx magic 0x%lx length %u\r\n",
+    (UINT64)PANIC_BASE,
+    (UINT64)Record->Magic,
+    (UINT32)Record->Length
+    );
+
   if ((Record->Magic == PANIC_MAGIC) &&
       (Record->Length > 0) &&
       (Record->Length < PANIC_TEXT_MAX))
   {
     DEBUG ((DEBUG_ERROR, "PANICRELAY: record present, %u bytes, generation %u\n", Record->Length, Record->Generation));
     PrintRecord ((CONST PANIC_RECORD *)Record);
-    CpuDeadLoop ();
+    HoldPanel ();
+    return EFI_SUCCESS;
   }
 
   /* A marker from an earlier boot: the kernel ran, reset the phone without
@@ -190,8 +221,16 @@ EnchiladaPanicRelayDxeEntry (
   if (Record->Magic == MARK_MAGIC) {
     AsciiPrint ("DRAM SURVIVED %u: no panic record, the range still holds the marker\r\n", Record->Generation);
     DEBUG ((DEBUG_ERROR, "PANICRELAY: marker survived, generation %u\n", Record->Generation));
-    CpuDeadLoop ();
+    HoldPanel ();
+    return EFI_SUCCESS;
   }
+
+  /* Nothing at all.  The line above is the experiment -- it answers whether
+   * this driver is dispatched -- so hold it on the panel long enough to film,
+   * then let the boot continue: the kernel needs its run, and the marker below
+   * needs its chance to survive the reset. */
+  AsciiPrint ("PANICRELAY: nothing at 0x%lx, holding the panel %u s\r\n", (UINT64)PANIC_BASE, (UINT32)(HOLD_US / 1000000));
+  HoldPanel ();
 
   /* No message and no marker: first boot of this driver.  Write the marker so
    * the next boot can answer whether a PSCI SYSTEM_RESET keeps DRAM. */
