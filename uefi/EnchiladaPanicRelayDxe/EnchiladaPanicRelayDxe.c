@@ -231,6 +231,8 @@ EnchiladaPanicRelayDxeEntry (
   UINT32                 Generation;
   CHAR8                  Marker[32];
   UINT32                 MarkerLength;
+  UINTN                  i;
+  CHAR8                  c;
 
   MapRange ("panic record", PANIC_BASE, PANIC_BASE + PANIC_SIZE);
 
@@ -251,10 +253,26 @@ EnchiladaPanicRelayDxeEntry (
       (Record->Length > 0) &&
       (Record->Length < PANIC_TEXT_MAX))
   {
+    /*
+      The text has to be on the panel, not on the serial line: panic() writes the file
+      and the line into the first two hundred bytes, and a photograph of those two
+      hundred bytes is worth more than any later retry.
+    */
     FillPanel (PANEL_GREEN);
-    DEBUG ((DEBUG_ERROR, "PANICRELAY: record present, %u bytes, generation %u\n", Record->Length, Record->Generation));
+    AsciiPrint ("PANICRELAY: RECORD, %u bytes\r\n", Record->Length);
+    for (i = 0; (i < Record->Length) && (i < 2000); i++) {
+      c = Record->Text[i];
+      if (c == '\n') {
+        AsciiPrint ("\r\n");
+      } else if ((c >= 0x20) && (c < 0x7f)) {
+        AsciiPrint ("%c", c);
+      } else if (c == '\t') {
+        AsciiPrint ("  ");
+      }
+    }
+    AsciiPrint ("\r\nPANICRELAY: end of record\r\n");
     PrintRecord ((CONST PANIC_RECORD *)Record);
-    HoldPanel ();
+    gBS->Stall ((UINTN)(HOLD_US * 6));
     return EFI_SUCCESS;
   }
 
