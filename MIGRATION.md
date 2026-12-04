@@ -6806,7 +6806,13 @@ come from the 17.7.11 cache while the kernel is the XNU baseline built here, so
 whether those 31 roots graft onto this kernel without a version fault is the
 question a flash answers, not this paragraph.  Two steps also still sit between
 this file and the phone: the kernel has to go back into the payload's FAT32
-volume (`/EFI/UniXNU/Payloads/kernel`), and that volume has to be written to
-`system_a` from fastboot.  Nothing in `board.toml` or the workflow changes yet --
-the compile gate still builds `--skip-prelink` on purpose, because on CI it has
-no cache input.
+volume (`/EFI/UniXNU/Payloads/kernel`), and that volume has to be written to a
+`system_*` partition from fastboot.  Which one is not a detail: slot a is the
+Android this handset still boots, so the write goes to the probe slot's volume --
+`system_b` -- and `scripts/flash-first-boot.py --probe --probe-slot b` is the
+path that does it, asking for `--overwrite-slot-b-boot` because the stock image
+in `boot_b` cannot be read back on a user build.  The first-boot plan that
+writes `system_a` and `boot_a` needs `--replace-android` and is the other
+decision, not this experiment.  Nothing in `board.toml` or the workflow changes
+yet -- the compile gate still builds `--skip-prelink` on purpose, because on CI
+it has no cache input.
