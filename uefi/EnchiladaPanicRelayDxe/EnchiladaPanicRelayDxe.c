@@ -201,14 +201,36 @@ FindRecord (
   VOID
   )
 {
-  UINT64                  Address;
-  volatile PANIC_RECORD  *Candidate;
+  EFI_STATUS                       Status;
+  EFI_GCD_MEMORY_SPACE_DESCRIPTOR  Descriptor;
+  UINT64                           At;
+  UINT64                           End;
+  UINT64                           Address;
+  volatile PANIC_RECORD           *Candidate;
 
-  for (Address = REC_SCAN_START; Address < REC_SCAN_END; Address += REC_SCAN_STEP) {
-    Candidate = (volatile PANIC_RECORD *)(UINTN)Address;
-    if (Candidate->Magic == PANIC_MAGIC) {
-      return Candidate;
+  /* A bare sweep of 0x80000000..0xc0000000 reads inside holes the firmware
+   * never mapped, and the resulting Data abort (translation fault, third level)
+   * is fatal here: the CPU exception handler asserts.  So follow the GCD
+   * descriptors and read only pages the firmware calls SystemMemory. */
+  At = REC_SCAN_START & ~(UINT64)EFI_PAGE_MASK;
+  while (At < REC_SCAN_END) {
+    Status = gDS->GetMemorySpaceDescriptor (At, &Descriptor);
+    if (EFI_ERROR (Status) || (Descriptor.Length == 0)) {
+      At += REC_SCAN_STEP;
+      continue;
     }
+
+    End = MIN (REC_SCAN_END, Descriptor.BaseAddress + Descriptor.Length);
+    if (Descriptor.GcdMemoryType == EfiGcdMemoryTypeSystemMemory) {
+      for (Address = ALIGN_VALUE (At, REC_SCAN_STEP); Address < End; Address += REC_SCAN_STEP) {
+        Candidate = (volatile PANIC_RECORD *)(UINTN)Address;
+        if (Candidate->Magic == PANIC_MAGIC) {
+          return Candidate;
+        }
+      }
+    }
+
+    At = End;
   }
   return NULL;
 }
