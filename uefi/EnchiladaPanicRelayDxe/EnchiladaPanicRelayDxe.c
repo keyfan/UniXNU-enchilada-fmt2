@@ -207,12 +207,16 @@ FindRecord (
   UINT64                           At;
   UINT64                           End;
   UINT64                           Address;
+  UINT64                           Attributes;
   volatile PANIC_RECORD           *Candidate;
 
   /* A bare sweep of 0x80000000..0xc0000000 reads inside holes the firmware
    * never mapped, and the resulting Data abort (translation fault, third level)
    * is fatal here: the CPU exception handler asserts.  So follow the GCD
-   * descriptors and read only pages the firmware calls SystemMemory. */
+   * descriptors.  Being SystemMemory in GCD is still not the same as being
+   * present in the page tables, so the attributes have to say write-back and
+   * not read-protected before a byte is read.  Each descriptor is named on the
+   * panel before it is touched: if the sweep dies, the last line says where. */
   At = REC_SCAN_START & ~(UINT64)EFI_PAGE_MASK;
   while (At < REC_SCAN_END) {
     Status = gDS->GetMemorySpaceDescriptor (At, &Descriptor);
@@ -227,13 +231,30 @@ FindRecord (
     if (End <= At) {
       End = At + REC_SCAN_STEP;
     }
-    if (Descriptor.GcdMemoryType == EfiGcdMemoryTypeSystemMemory) {
+
+    Attributes = Descriptor.Attributes;
+    DEBUG ((
+      DEBUG_ERROR,
+      "PANICRELAY: range 0x%lx-0x%lx type %u attr 0x%lx cap 0x%lx\n",
+      At,
+      End - 1,
+      (UINT32)Descriptor.GcdMemoryType,
+      Attributes,
+      Descriptor.Capabilities
+      ));
+
+    if ((Descriptor.GcdMemoryType == EfiGcdMemoryTypeSystemMemory) &&
+        ((Attributes & EFI_MEMORY_WB) != 0) &&
+        ((Attributes & EFI_MEMORY_RP) == 0))
+    {
       for (Address = ALIGN_VALUE (At, REC_SCAN_STEP); Address < End; Address += REC_SCAN_STEP) {
         Candidate = (volatile PANIC_RECORD *)(UINTN)Address;
         if (Candidate->Magic == PANIC_MAGIC) {
           return Candidate;
         }
       }
+    } else {
+      DEBUG ((DEBUG_ERROR, "PANICRELAY: skip 0x%lx, not readable write-back memory\n", At));
     }
 
     At = End;
