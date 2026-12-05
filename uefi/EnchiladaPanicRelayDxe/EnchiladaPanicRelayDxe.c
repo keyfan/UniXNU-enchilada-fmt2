@@ -66,7 +66,7 @@
 #define MARK_MAGIC      0x4b524d58554e4958ULL   /* "XUNXMRK": this driver's survival marker */
 #define PANIC_TEXT_MAX  0xF0000ULL              /* the 1 MiB less the header */
 #define PANIC_HEADER    16ULL
-#define HOLD_US         3000000ULL  /* how long the answer stays on the panel */
+#define HOLD_US         8000000ULL  /* how long the answer stays on the panel */
 
 /* The console is still the serial port when this driver is dispatched: ConSplitter and
  * GraphicsConsole start later, so AsciiPrint goes to a wire nobody can see on a phone --
@@ -84,6 +84,59 @@ typedef struct {
   UINT32  Generation;
   CHAR8   Text[1];
 } PANIC_RECORD;
+
+/* The colour fill paints over whatever the log already holds, so the sweep's
+ * own lines have to be written after the panel is cleared.  Everything the
+ * sweep wants to say is collected here and flushed once, after FillPanel(). */
+STATIC CHAR8  mReport[1536];
+STATIC UINTN  mReportLen;
+
+STATIC
+VOID
+Report (
+  IN CONST CHAR8  *Fmt,
+  ...
+  )
+{
+  VA_LIST  Marker;
+
+  if (mReportLen >= sizeof (mReport) - 1) {
+    return;
+  }
+  VA_START (Marker, Fmt);
+  mReportLen += AsciiVSPrint (mReport + mReportLen, sizeof (mReport) - mReportLen, Fmt, Marker);
+  VA_END (Marker);
+  if (mReportLen > sizeof (mReport) - 1) {
+    mReportLen = sizeof (mReport) - 1;
+  }
+  mReport[mReportLen] = 0;
+}
+
+STATIC
+VOID
+FlushReport (
+  VOID
+  )
+{
+  UINTN  At;
+  UINTN  End;
+  CHAR8  Hold;
+
+  /* DebugPrint expands its format into a fixed buffer, so a long report is
+   * handed over in pieces instead of being truncated. */
+  for (At = 0; At < mReportLen; At = End) {
+    End = At + 400;
+    if (End > mReportLen) {
+      End = mReportLen;
+    }
+    Hold = mReport[End];
+    mReport[End] = 0;
+    DEBUG ((DEBUG_ERROR, "%a", mReport + At));
+    mReport[End] = Hold;
+  }
+  mReport[0] = 0;
+  mReportLen = 0;
+}
 
 STATIC
 VOID
@@ -261,53 +314,49 @@ FindRecord (
         Candidate = (volatile PANIC_RECORD *)(UINTN)Address;
         Pages++;
         if (Candidate->Magic == PANIC_MAGIC) {
-          DEBUG ((
-            DEBUG_ERROR,
+          Report (
             "PANICRELAY: found 0x%lx after %u pages in %u ranges\n",
             Address,
             Pages,
             Ranges
-            ));
+            );
           return Candidate;
         }
       }
     } else {
       Skipped++;
-      DEBUG ((
-        DEBUG_ERROR,
+      Report (
         "PANICRELAY: skip 0x%lx-0x%lx type %u attr 0x%lx\n",
         At,
         End - 1,
         (UINT32)Descriptor.GcdMemoryType,
         Attributes
-        ));
+        );
     }
 
     At = End;
   }
 
-  DEBUG ((
-    DEBUG_ERROR,
+  Report (
     "PANICRELAY: scanned %u ranges, %u pages, %u skipped, no record\n",
     Ranges,
     Pages,
     Skipped
-    ));
+    );
 
   for (Probe = 0; Probe < ARRAY_SIZE (Probes); Probe++) {
     Status = gDS->GetMemorySpaceDescriptor (Probes[Probe], &Descriptor);
     if (EFI_ERROR (Status)) {
-      DEBUG ((DEBUG_ERROR, "PANICRELAY: probe 0x%lx: %r\n", Probes[Probe], Status));
+      Report ("PANICRELAY: probe 0x%lx: %r\n", Probes[Probe], Status);
       continue;
     }
-    DEBUG ((
-      DEBUG_ERROR,
+    Report (
       "PANICRELAY: probe 0x%lx type %u attr 0x%lx len 0x%lx\n",
       Probes[Probe],
       (UINT32)Descriptor.GcdMemoryType,
       Descriptor.Attributes,
       Descriptor.Length
-      ));
+      );
   }
 
   /* The record page answers a question the sweep cannot: did the kernel write
@@ -322,17 +371,16 @@ FindRecord (
       ((Descriptor.Attributes & EFI_MEMORY_RP) == 0))
   {
     volatile UINT64  *Words = (volatile UINT64 *)(UINTN)RECORD_PAGE;
-    DEBUG ((
-      DEBUG_ERROR,
+    Report (
       "PANICRELAY: page 0x%lx words %016lx %016lx %016lx %016lx\n",
       (UINT64)RECORD_PAGE,
       Words[0],
       Words[1],
       Words[2],
       Words[3]
-      ));
+      );
   } else {
-    DEBUG ((DEBUG_ERROR, "PANICRELAY: page 0x%lx unreadable, nothing to show\n", (UINT64)RECORD_PAGE));
+    Report ("PANICRELAY: page 0x%lx unreadable, nothing to show\n", (UINT64)RECORD_PAGE);
   }
 
   return NULL;
@@ -418,6 +466,7 @@ EnchiladaPanicRelayDxeEntry (
       hundred bytes is worth more than any later retry.
     */
     FillPanel (PANEL_GREEN);
+    FlushReport ();
     DEBUG ((DEBUG_ERROR, "PANICRELAY: RECORD, %u bytes\n", (UINT32)Record->Length));
     for (i = 0; (i < Record->Length) && (i < 2000); i++) {
       c = Record->Text[i];
@@ -446,6 +495,7 @@ EnchiladaPanicRelayDxeEntry (
    * photograph is the only way to read it. */
   if (Record->Magic == MARK_MAGIC) {
     FillPanel (PANEL_BLUE);
+    FlushReport ();
     DEBUG ((DEBUG_ERROR, "DRAM SURVIVED %u: no panic record, the range still holds the marker\n", (UINT32)Record->Generation));
     DEBUG ((DEBUG_ERROR, "PANICRELAY: marker survived, generation %u\n", Record->Generation));
     HoldPanel ();
@@ -457,6 +507,7 @@ EnchiladaPanicRelayDxeEntry (
    * then let the boot continue: the kernel needs its run, and the marker below
    * needs its chance to survive the reset. */
   FillPanel (PANEL_RED);
+  FlushReport ();
   DEBUG ((DEBUG_ERROR, "PANICRELAY: nothing at 0x%lx, holding the panel %u s\n", (UINT64)PANIC_BASE, (UINT32)(HOLD_US / 1000000)));
   HoldPanel ();
 
