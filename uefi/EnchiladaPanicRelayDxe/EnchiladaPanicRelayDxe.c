@@ -207,55 +207,6 @@ HoldPanel (
 }
 
 STATIC
-VOID
-PrintRecord (
-  IN CONST PANIC_RECORD  *Record
-  )
-{
-  CHAR16  Text[1024];
-  UINTN   Length;
-  UINTN   Index;
-  UINTN   Out;
-
-  if ((gST == NULL) || (gST->ConOut == NULL)) {
-    return;
-  }
-
-  Length = Record->Length;
-  if (Length > PANIC_TEXT_MAX) {
-    Length = PANIC_TEXT_MAX;
-  }
-
-  gST->ConOut->OutputString (gST->ConOut, L"\r\n");
-  DEBUG ((DEBUG_ERROR, "XNU PANIC RECORD: %u bytes\n", Record->Length));
-  gST->ConOut->OutputString (gST->ConOut, L"----------------------------------------\r\n");
-
-  /* One line at a time, widened to CHAR16: OutputString takes UTF-16 and the
-   * record is ASCII.  Text is not necessarily NUL terminated when the kernel
-   * filled the range, so the length is the authority. */
-  for (Index = 0, Out = 0; Index < Length; Index++) {
-    if (Record->Text[Index] == '\n' || Out == ARRAY_SIZE (Text) - 2) {
-      Text[Out++] = L'\r';
-      Text[Out++] = L'\n';
-      Text[Out]   = L'\0';
-      gST->ConOut->OutputString (gST->ConOut, Text);
-      Out = 0;
-      if (Record->Text[Index] == '\n') {
-        continue;
-      }
-    }
-    if ((Record->Text[Index] >= 0x20) && (Record->Text[Index] < 0x7f)) {
-      Text[Out++] = (CHAR16)Record->Text[Index];
-    }
-  }
-  if (Out != 0) {
-    Text[Out] = L'\0';
-    gST->ConOut->OutputString (gST->ConOut, Text);
-  }
-  gST->ConOut->OutputString (gST->ConOut, L"\r\n");
-}
-
-STATIC
 volatile PANIC_RECORD *
 FindRecord (
   VOID
@@ -442,25 +393,36 @@ EnchiladaPanicRelayDxeEntry (
     */
     FillPanel (PANEL_GREEN);
     FlushReport ();
-    DEBUG ((DEBUG_ERROR, "PANICRELAY: RECORD, %u bytes\n", (UINT32)Record->Length));
-    for (i = 0; (i < Record->Length) && (i < 2000); i++) {
+    Report ("PANICRELAY: RECORD, %u bytes\n", (UINT32)Record->Length);
+    for (i = 0; (i < Record->Length) && (i < 1800); i++) {
       c = Record->Text[i];
       if (c == '\n') {
-        AsciiPrint ("\r\n");
+        Report ("\n", 0);
       } else if ((c >= 0x20) && (c < 0x7f)) {
-        AsciiPrint ("%c", c);
+        Report ("%c", (UINT32)c);
       } else if (c == '\t') {
-        AsciiPrint ("  ");
+        Report ("  ", 0);
       }
     }
-    AsciiPrint ("\r\nPANICRELAY: end of record\r\n");
-    PrintRecord ((CONST PANIC_RECORD *)Record);
+    Report ("\nPANICRELAY: end of record\n", 0);
+    FlushReport ();
     /*
-      A record is the one answer worth stopping for: hold it on the panel for good, so
-      it can be read whenever somebody looks, and let the power button start the phone
-      again.  Nothing is gained by rebooting here -- the kernel has already panicked.
+      The record is the answer the whole channel exists for, so it stays on the
+      panel long enough to be read or filmed, and then the boot continues: a phone
+      left spinning in firmware is a phone that cannot fall back to Android.
     */
-    CpuDeadLoop ();
+    gBS->Stall ((UINTN)(HOLD_US * 4));
+    return EFI_SUCCESS;
+  }
+
+  /* The kernel reached the record page and set its magic, but never published a
+   * length: it faulted between arming the record and finishing the text.  That
+   * is a different answer from "no record at all" and worth its own panel. */
+  if ((Record->Magic == PANIC_MAGIC) && (Record->Length == 0xFFFFFFFFU)) {
+    FillPanel (PANEL_BLUE);
+    Report ("PANICRELAY: record armed at 0x%lx, text never finished\n", (UINT64)(UINTN)Record);
+    FlushReport ();
+    gBS->Stall ((UINTN)(HOLD_US * 4));
     return EFI_SUCCESS;
   }
 
