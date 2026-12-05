@@ -59,6 +59,9 @@
 #define REC_SCAN_START      0x80000000ULL
 #define REC_SCAN_END        0xC0000000ULL
 #define REC_SCAN_STEP       0x1000ULL
+/* Where the record should land: the kernel loads at 0xac400000 (read off the
+ * loader's hand-off line) and PANIC_SLOT sits 0xb4c000 into the image. */
+#define RECORD_PAGE         0xacf4c000ULL
 #define PANIC_MAGIC     0x52504e58554e4958ULL   /* "XUNXPNR": a message the kernel left */
 #define MARK_MAGIC      0x4b524d58554e4958ULL   /* "XUNXMRK": this driver's survival marker */
 #define PANIC_TEXT_MAX  0xF0000ULL              /* the 1 MiB less the header */
@@ -305,6 +308,31 @@ FindRecord (
       Descriptor.Attributes,
       Descriptor.Length
       ));
+  }
+
+  /* The record page answers a question the sweep cannot: did the kernel write
+   * anything at all?  A page of zeros means the hook never got a writable slot
+   * (or never ran); any other content means it wrote and the address is just
+   * not where the sweep looked.  Read four words only, and only where the GCD
+   * says write-back memory, so a hole cannot abort the driver. */
+  Status = gDS->GetMemorySpaceDescriptor (RECORD_PAGE, &Descriptor);
+  if (!EFI_ERROR (Status) &&
+      (Descriptor.GcdMemoryType == EfiGcdMemoryTypeSystemMemory) &&
+      ((Descriptor.Attributes & EFI_MEMORY_WB) != 0) &&
+      ((Descriptor.Attributes & EFI_MEMORY_RP) == 0))
+  {
+    volatile UINT64  *Words = (volatile UINT64 *)(UINTN)RECORD_PAGE;
+    DEBUG ((
+      DEBUG_ERROR,
+      "PANICRELAY: page 0x%lx words %016lx %016lx %016lx %016lx\n",
+      (UINT64)RECORD_PAGE,
+      Words[0],
+      Words[1],
+      Words[2],
+      Words[3]
+      ));
+  } else {
+    DEBUG ((DEBUG_ERROR, "PANICRELAY: page 0x%lx unreadable, nothing to show\n", (UINT64)RECORD_PAGE));
   }
 
   return NULL;
