@@ -11,12 +11,13 @@
   still NULL, so the text has nowhere to go.
 
   The panic screen hook (scripts/xnu-panic-screen.c) is the one thing that does
-  run, and it can reach its range through the bootstrap V=P mapping, which is
-  still installed until arm_vm_init() reaches pmap_bootstrap().  That mapping
-  starts at the kernel image's own physical base -- 0xac4a4000 on the hand-off
-  measured on 2026-12-04 -- so the record range is not the pram range: it is
-  [payload.adt] panic_record, 64 MiB above the image base.  The hook writes the
-  record, and this driver reads it on the next boot.
+  run.  It writes the record into a page of the kernel's own writable data
+  (PANIC_SLOT, the page holding _panic_text_len), because the physical range it
+  would otherwise use is not reachable from where the panic happens.  This
+  driver does not know that page's physical address, so it finds the record by
+  walking the GCD descriptors and reading the pages that are write-back memory,
+  looking for the magic.  Measured on 2026-12-04 the kernel is loaded at
+  0xac404000, so that page is around 0xacf50000.
 
   Two jobs:
 
@@ -208,16 +209,30 @@ FindRecord (
   UINT64                           End;
   UINT64                           Address;
   UINT64                           Attributes;
+  UINT32                           Ranges;
+  UINT32                           Pages;
+  UINT32                           Skipped;
+  UINTN                            Probe;
   volatile PANIC_RECORD           *Candidate;
+  STATIC CONST UINT64              Probes[] = { 0xac400000ULL, 0xac404000ULL, 0xacf4c000ULL, 0xacf50000ULL, 0xb0800000ULL };
 
   /* A bare sweep of 0x80000000..0xc0000000 reads inside holes the firmware
    * never mapped, and the resulting Data abort (translation fault, third level)
    * is fatal here: the CPU exception handler asserts.  So follow the GCD
    * descriptors.  Being SystemMemory in GCD is still not the same as being
    * present in the page tables, so the attributes have to say write-back and
-   * not read-protected before a byte is read.  Each descriptor is named on the
-   * panel before it is touched: if the sweep dies, the last line says where. */
+   * not read-protected before a byte is read.
+   *
+   * One line per range scrolled the answer off the panel, so the sweep now says
+   * only what it skipped and what it covered.  The three probes name the GCD
+   * view of the pages that matter: the kernel's load address (0xac400000, read
+   * off the loader's own hand-off line), the page the kernel writes the record
+   * into (0xacf4c000, that address plus the record slot's offset in the image)
+   * and the range the driver itself reserved. */
   At = REC_SCAN_START & ~(UINT64)EFI_PAGE_MASK;
+  Ranges = 0;
+  Pages = 0;
+  Skipped = 0;
   while (At < REC_SCAN_END) {
     Status = gDS->GetMemorySpaceDescriptor (At, &Descriptor);
     if (EFI_ERROR (Status) || (Descriptor.Length == 0)) {
@@ -233,15 +248,7 @@ FindRecord (
     }
 
     Attributes = Descriptor.Attributes;
-    DEBUG ((
-      DEBUG_ERROR,
-      "PANICRELAY: range 0x%lx-0x%lx type %u attr 0x%lx cap 0x%lx\n",
-      At,
-      End - 1,
-      (UINT32)Descriptor.GcdMemoryType,
-      Attributes,
-      Descriptor.Capabilities
-      ));
+    Ranges++;
 
     if ((Descriptor.GcdMemoryType == EfiGcdMemoryTypeSystemMemory) &&
         ((Attributes & EFI_MEMORY_WB) != 0) &&
@@ -249,16 +256,57 @@ FindRecord (
     {
       for (Address = ALIGN_VALUE (At, REC_SCAN_STEP); Address < End; Address += REC_SCAN_STEP) {
         Candidate = (volatile PANIC_RECORD *)(UINTN)Address;
+        Pages++;
         if (Candidate->Magic == PANIC_MAGIC) {
+          DEBUG ((
+            DEBUG_ERROR,
+            "PANICRELAY: found 0x%lx after %u pages in %u ranges\n",
+            Address,
+            Pages,
+            Ranges
+            ));
           return Candidate;
         }
       }
     } else {
-      DEBUG ((DEBUG_ERROR, "PANICRELAY: skip 0x%lx, not readable write-back memory\n", At));
+      Skipped++;
+      DEBUG ((
+        DEBUG_ERROR,
+        "PANICRELAY: skip 0x%lx-0x%lx type %u attr 0x%lx\n",
+        At,
+        End - 1,
+        (UINT32)Descriptor.GcdMemoryType,
+        Attributes
+        ));
     }
 
     At = End;
   }
+
+  DEBUG ((
+    DEBUG_ERROR,
+    "PANICRELAY: scanned %u ranges, %u pages, %u skipped, no record\n",
+    Ranges,
+    Pages,
+    Skipped
+    ));
+
+  for (Probe = 0; Probe < ARRAY_SIZE (Probes); Probe++) {
+    Status = gDS->GetMemorySpaceDescriptor (Probes[Probe], &Descriptor);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "PANICRELAY: probe 0x%lx: %r\n", Probes[Probe], Status));
+      continue;
+    }
+    DEBUG ((
+      DEBUG_ERROR,
+      "PANICRELAY: probe 0x%lx type %u attr 0x%lx len 0x%lx\n",
+      Probes[Probe],
+      (UINT32)Descriptor.GcdMemoryType,
+      Descriptor.Attributes,
+      Descriptor.Length
+      ));
+  }
+
   return NULL;
 }
 
