@@ -7023,3 +7023,28 @@ Two smaller facts from the same run, both worth keeping:
   the hook now falls back to `*(u64 *)&physmap_base + pa` when the identity
   address faults, and gives up quietly when the variable is still zero.
 
+
+### The firmware may only read pages its own descriptors describe (2026-12-05)
+
+* Naming a fixed physical address for the record was the wrong end of the
+  problem.  At the point `panic()` runs the kernel has neither address space:
+  `pmap_bootstrap()` has already replaced the bootstrap `TTBR0` that held the
+  V=P identity window, and `physmap_base` is still zero because it is assigned
+  inside `arm_vm_init()`, after the page tables the record would need.  Both
+  probes therefore failed and the panel stayed blue, the colour that means "the
+  marker survived, there is no record".
+* The record is now written into a page the kernel owns and can always write:
+  the 4 KiB page that holds `_panic_text_len` (`0xfffffff007b50000`), handed to
+  the hook as `-DPANIC_SLOT` by `scripts/patch-xnu-entry-probe.py`.  The only
+  test is MMU write permission (`AT S1E1W` and `PAR_EL1.F`), not an identity
+  comparison against the address itself.
+* The relay driver cannot know that address, so it looks for
+  `0x52504e58554e4958` ("XUNXPNR") on 4 KiB boundaries.  A bare sweep from
+  `0x80000000` is wrong: the first hole raises `Data abort: Translation fault,
+  third level` (`ESR EC 0x25`, `ISS 0x7`) and `ArmCpuDxe` asserts in
+  `CpuExceptionHandlerLib.c(438)`, stopping the phone before the UniXNU menu --
+  the 2026-12-05 photograph is that assert, not a kernel panic.
+* The sweep therefore walks the GCD instead: `gDS->GetMemorySpaceDescriptor()`
+  one descriptor at a time, reading only `EfiGcdMemoryTypeSystemMemory` pages and
+  jumping to each descriptor's end to skip holes.  Firmware only maps what it
+  describes, and a page it calls SystemMemory is one it can read.

@@ -65,10 +65,11 @@
 #define HOLD_US         3000000ULL  /* how long the answer stays on the panel */
 
 /* The console is still the serial port when this driver is dispatched: ConSplitter and
- * GraphicsConsole start later, so AsciiPrint goes to a wire nobody can see on a phone.
- * The answer is therefore a colour the panel shows by itself, written straight into the
- * graphics output frame buffer, and the text is only a second copy for hosts that have a
- * console attached. */
+ * GraphicsConsole start later, so AsciiPrint goes to a wire nobody can see on a phone --
+ * and a blocked serial write there hangs the boot with nothing on the panel.
+ * DEBUG(), by contrast, reaches the panel (the driver's own lines appear in the DXE log
+ * photographed on 2026-12-05), so every sentence this driver says goes through DEBUG.
+ * The colour fill stays as a second answer for a reader who cannot read small text. */
 #define PANEL_RED       0x00C00000U  /* nothing at all: this driver's first run, or DRAM cleared */
 #define PANEL_BLUE      0x000000C0U  /* the marker survived: DRAM outlives PSCI SYSTEM_RESET */
 #define PANEL_GREEN     0x0000C000U  /* a panic record is there and can be read */
@@ -167,7 +168,7 @@ PrintRecord (
   }
 
   gST->ConOut->OutputString (gST->ConOut, L"\r\n");
-  AsciiPrint ("XNU PANIC RECORD: %u bytes\r\n", Record->Length);
+  DEBUG ((DEBUG_ERROR, "XNU PANIC RECORD: %u bytes\n", Record->Length));
   gST->ConOut->OutputString (gST->ConOut, L"----------------------------------------\r\n");
 
   /* One line at a time, widened to CHAR16: OutputString takes UTF-16 and the
@@ -221,6 +222,11 @@ FindRecord (
     }
 
     End = MIN (REC_SCAN_END, Descriptor.BaseAddress + Descriptor.Length);
+    /* Never let At stand still: a descriptor that does not move it past the
+     * current page turns the sweep into a silent spin. */
+    if (End <= At) {
+      End = At + REC_SCAN_STEP;
+    }
     if (Descriptor.GcdMemoryType == EfiGcdMemoryTypeSystemMemory) {
       for (Address = ALIGN_VALUE (At, REC_SCAN_STEP); Address < End; Address += REC_SCAN_STEP) {
         Candidate = (volatile PANIC_RECORD *)(UINTN)Address;
@@ -283,10 +289,12 @@ EnchiladaPanicRelayDxeEntry (
   CHAR8                  c;
 
   MapRange ("panic record", PANIC_BASE, PANIC_BASE + PANIC_SIZE);
+  DEBUG ((DEBUG_ERROR, "PANICRELAY: scan start\n"));
 
   /* The record is in the kernel's own data, wherever the kernel was loaded;
    * find it by its magic before falling back to the marker range. */
   Record = FindRecord ();
+  DEBUG ((DEBUG_ERROR, "PANICRELAY: scan done, record 0x%lx\n", (UINT64)(UINTN)Record));
   if (Record == NULL) {
     Record = (volatile PANIC_RECORD *)(UINTN)PANIC_BASE;
   }
@@ -295,12 +303,13 @@ EnchiladaPanicRelayDxeEntry (
    * is one of the unknowns, and one line on the panel settles it: if the line
    * never appears, the driver is not being dispatched and no record can be read
    * however well the kernel writes it. */
-  AsciiPrint (
-    "PANICRELAY: at 0x%lx magic 0x%lx length %u\r\n",
+  DEBUG ((
+    DEBUG_ERROR,
+    "PANICRELAY: at 0x%lx magic 0x%lx length %u\n",
     (UINT64)(UINTN)Record,
     (UINT64)Record->Magic,
     (UINT32)Record->Length
-    );
+    ));
 
   if ((Record->Magic == PANIC_MAGIC) &&
       (Record->Length > 0) &&
@@ -312,7 +321,7 @@ EnchiladaPanicRelayDxeEntry (
       hundred bytes is worth more than any later retry.
     */
     FillPanel (PANEL_GREEN);
-    AsciiPrint ("PANICRELAY: RECORD, %u bytes\r\n", Record->Length);
+    DEBUG ((DEBUG_ERROR, "PANICRELAY: RECORD, %u bytes\n", (UINT32)Record->Length));
     for (i = 0; (i < Record->Length) && (i < 2000); i++) {
       c = Record->Text[i];
       if (c == '\n') {
@@ -340,7 +349,7 @@ EnchiladaPanicRelayDxeEntry (
    * photograph is the only way to read it. */
   if (Record->Magic == MARK_MAGIC) {
     FillPanel (PANEL_BLUE);
-    AsciiPrint ("DRAM SURVIVED %u: no panic record, the range still holds the marker\r\n", Record->Generation);
+    DEBUG ((DEBUG_ERROR, "DRAM SURVIVED %u: no panic record, the range still holds the marker\n", (UINT32)Record->Generation));
     DEBUG ((DEBUG_ERROR, "PANICRELAY: marker survived, generation %u\n", Record->Generation));
     HoldPanel ();
     return EFI_SUCCESS;
@@ -351,7 +360,7 @@ EnchiladaPanicRelayDxeEntry (
    * then let the boot continue: the kernel needs its run, and the marker below
    * needs its chance to survive the reset. */
   FillPanel (PANEL_RED);
-  AsciiPrint ("PANICRELAY: nothing at 0x%lx, holding the panel %u s\r\n", (UINT64)PANIC_BASE, (UINT32)(HOLD_US / 1000000));
+  DEBUG ((DEBUG_ERROR, "PANICRELAY: nothing at 0x%lx, holding the panel %u s\n", (UINT64)PANIC_BASE, (UINT32)(HOLD_US / 1000000)));
   HoldPanel ();
 
   /* No message and no marker: first boot of this driver.  Write the marker so
