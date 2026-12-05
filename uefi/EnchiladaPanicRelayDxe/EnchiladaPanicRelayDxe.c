@@ -57,11 +57,13 @@
  * magic instead.  The kernel is loaded low on this board (0xac4a4000 on the
  * 2026-12-04 hand-off), so the window below is where the record lands. */
 #define KERNEL_WINDOW_START 0xac000000ULL
-#define KERNEL_WINDOW_END   0xae000000ULL
+#define KERNEL_WINDOW_END   0xb0000000ULL
 #define REC_SCAN_STEP       0x1000ULL
 /* Where the record should land: the kernel loads at 0xac400000 (read off the
  * loader's hand-off line) and PANIC_SLOT sits 0xb4c000 into the image. */
 #define RECORD_PAGE         0xacff0000ULL
+#define MACHO_MAGIC         0xFEEDFACFu
+#define PANIC_SLOT_OFFSET   0xb4c000ULL
 #define PANIC_MAGIC     0x52504e58554e4958ULL   /* "XUNXPNR": a message the kernel left */
 #define MARK_MAGIC      0x4b524d58554e4958ULL   /* "XUNXMRK": this driver's survival marker */
 #define PANIC_TEXT_MAX  0xF0000ULL              /* the 1 MiB less the header */
@@ -265,6 +267,8 @@ FindRecord (
   UINT32                           Pages;
   UINT32                           NonZero;
   UINT64                           FirstNonZero;
+  UINT64                           KernelBase;
+  UINT64                           Page;
   UINTN                            Probe;
   volatile PANIC_RECORD           *Candidate;
   STATIC CONST UINT64              Probes[] = { 0xac400000ULL, 0xac4a4000ULL, 0xacf4c000ULL, 0xacff0000ULL, 0xb0800000ULL };
@@ -286,9 +290,14 @@ FindRecord (
   Pages = 0;
   NonZero = 0;
   FirstNonZero = 0;
+  KernelBase = 0;
   for (Address = KERNEL_WINDOW_START; Address < KERNEL_WINDOW_END; Address += REC_SCAN_STEP) {
     Candidate = (volatile PANIC_RECORD *)(UINTN)Address;
     Pages++;
+    if ((KernelBase == 0) && ((UINT32)Candidate->Magic == MACHO_MAGIC)) {
+      KernelBase = Address;
+      Report ("PANICRELAY: kernel image at 0x%lx\n", Address);
+    }
     if (Candidate->Magic == PANIC_MAGIC) {
       Report (
         "PANICRELAY: found 0x%lx after %u pages\n",
@@ -334,19 +343,19 @@ FindRecord (
   /* Four words of the page the record should be on: zeros mean the hook never
    * wrote, anything else means it did and the address above is where to look
    * next time. */
-  Status = gDS->GetMemorySpaceDescriptor (RECORD_PAGE, &Descriptor);
-  if (!EFI_ERROR (Status) && (Descriptor.GcdMemoryType != EfiGcdMemoryTypeNonExistent)) {
-    volatile UINT64  *Words = (volatile UINT64 *)(UINTN)RECORD_PAGE;
+  Page = KernelBase ? (KernelBase + PANIC_SLOT_OFFSET) : (UINT64)RECORD_PAGE;
+  if ((Page >= KERNEL_WINDOW_START) && (Page < KERNEL_WINDOW_END)) {
+    volatile UINT64  *Words = (volatile UINT64 *)(UINTN)Page;
     Report (
       "PANICRELAY: page 0x%lx words %016lx %016lx %016lx %016lx\n",
-      (UINT64)RECORD_PAGE,
+      Page,
       Words[0],
       Words[1],
       Words[2],
       Words[3]
       );
   } else {
-    Report ("PANICRELAY: page 0x%lx still not described\n", (UINT64)RECORD_PAGE);
+    Report ("PANICRELAY: record page 0x%lx is outside the window\n", Page);
   }
 
   return NULL;
