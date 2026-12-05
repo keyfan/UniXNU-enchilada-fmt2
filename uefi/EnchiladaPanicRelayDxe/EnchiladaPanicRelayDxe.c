@@ -50,6 +50,14 @@
 
 #define PANIC_BASE      0xb0800000ULL
 #define PANIC_SIZE      0x100000ULL
+/* The kernel writes the record into a page of its own writable data, so its
+ * physical address is the kernel's load address plus a fixed offset -- which
+ * the driver cannot know before the kernel is loaded.  It scans DRAM for the
+ * magic instead.  The kernel is loaded low on this board (0xac4a4000 on the
+ * 2026-12-04 hand-off), so the window below is where the record lands. */
+#define REC_SCAN_START      0x80000000ULL
+#define REC_SCAN_END        0xC0000000ULL
+#define REC_SCAN_STEP       0x1000ULL
 #define PANIC_MAGIC     0x52504e58554e4958ULL   /* "XUNXPNR": a message the kernel left */
 #define MARK_MAGIC      0x4b524d58554e4958ULL   /* "XUNXMRK": this driver's survival marker */
 #define PANIC_TEXT_MAX  0xF0000ULL              /* the 1 MiB less the header */
@@ -188,6 +196,24 @@ PrintRecord (
 }
 
 STATIC
+volatile PANIC_RECORD *
+FindRecord (
+  VOID
+  )
+{
+  UINT64                  Address;
+  volatile PANIC_RECORD  *Candidate;
+
+  for (Address = REC_SCAN_START; Address < REC_SCAN_END; Address += REC_SCAN_STEP) {
+    Candidate = (volatile PANIC_RECORD *)(UINTN)Address;
+    if (Candidate->Magic == PANIC_MAGIC) {
+      return Candidate;
+    }
+  }
+  return NULL;
+}
+
+STATIC
 VOID
 FillPanel (
   IN UINT32  Colour
@@ -236,7 +262,12 @@ EnchiladaPanicRelayDxeEntry (
 
   MapRange ("panic record", PANIC_BASE, PANIC_BASE + PANIC_SIZE);
 
-  Record = (volatile PANIC_RECORD *)(UINTN)PANIC_BASE;
+  /* The record is in the kernel's own data, wherever the kernel was loaded;
+   * find it by its magic before falling back to the marker range. */
+  Record = FindRecord ();
+  if (Record == NULL) {
+    Record = (volatile PANIC_RECORD *)(UINTN)PANIC_BASE;
+  }
 
   /* Say what is there before deciding anything.  Whether this driver runs at all
    * is one of the unknowns, and one line on the panel settles it: if the line
@@ -244,7 +275,7 @@ EnchiladaPanicRelayDxeEntry (
    * however well the kernel writes it. */
   AsciiPrint (
     "PANICRELAY: at 0x%lx magic 0x%lx length %u\r\n",
-    (UINT64)PANIC_BASE,
+    (UINT64)(UINTN)Record,
     (UINT64)Record->Magic,
     (UINT32)Record->Length
     );
