@@ -7048,3 +7048,43 @@ Two smaller facts from the same run, both worth keeping:
   one descriptor at a time, reading only `EfiGcdMemoryTypeSystemMemory` pages and
   jumping to each descriptor's end to skip holes.  Firmware only maps what it
   describes, and a page it calls SystemMemory is one it can read.
+
+
+### The GCD does not describe this phone's DRAM, so the sweep found nothing (2026-12-05)
+
+The 2026-12-05 r705 photograph settled the previous section's open question and
+inverted it.  The screen carried the sweep's own skip lines:
+
+    PANICRELAY: skip 0x80600000-0x853FDFFF type 0 attr 0
+    PANICRELAY: skip 0x85700000-0x85CFFFFF type 2 attr 0x4001
+    PANICRELAY: skip 0xA0000000-0xB07FFFFF type 0 attr 0
+    PANICRELAY: skip 0xB0800000-0xB08FFFFF type 1 attr 0
+
+* `type 0` is `EfiGcdMemoryTypeNonExistent`.  The span the kernel is loaded into,
+  `0xA0000000-0xB07FFFFF`, is described by the firmware as **non-existent**, and
+  most of the rest is either `NonExistent` or `Reserved`.  The few ranges that
+  are `EfiGcdMemoryTypeSystemMemory` carry `attr 0x2` (write-combining) or
+  `0x4001` (uncached plus execute-never), never `EFI_MEMORY_WB`.
+* The filter added in the previous section (`SystemMemory && WB && !RP`) was
+  therefore correct by its own premise and useless in fact: it skipped every
+  range, `Pages` stayed 0, and the record page `0xacf4c000` -- inside the
+  non-existent span -- was never read.  "The kernel did not write the record"
+  was never tested.
+* What does build a translation is `MapRange()`: it calls `AddMemorySpace` plus
+  `SetMemorySpaceAttributes(EFI_MEMORY_WB)`, the firmware builds the pages, and
+  the read then works.  That is exactly how the marker at `0xb0800000` -- also
+  reported `type 1 attr 0` -- is read back and printed as `DRAM SURVIVED`.
+  So the driver now claims the window the kernel image occupies
+  (`0xac000000-0xae000000`) with `MapRange()` and reads every page in it, rather
+  than asking the GCD which pages are allowed.
+* The page to inspect is `0xacff0000`, not `0xacf4c000`: the kernel loads at
+  physical `0xac4a4000` (the loader prints it at hand-off) and `_panic_text_len`
+  sits `0xb4c000` into the image, so the record lands at `0xac4a4000 + 0xb4c000`.
+  `0xacf4c000` was computed from a base of `0xac404000` that the loader has never
+  reported.
+
+The lesson generalises past this driver: on a Qualcomm firmware that hands the
+OS a hand-built memory map, the GCD is a bookkeeping table for what the firmware
+allocated, not a description of installed DRAM.  Any code that must touch raw
+physical memory has to declare the range first (`AddMemorySpace` +
+`SetMemorySpaceAttributes`) and then read it.

@@ -56,12 +56,12 @@
  * the driver cannot know before the kernel is loaded.  It scans DRAM for the
  * magic instead.  The kernel is loaded low on this board (0xac4a4000 on the
  * 2026-12-04 hand-off), so the window below is where the record lands. */
-#define REC_SCAN_START      0x80000000ULL
-#define REC_SCAN_END        0xC0000000ULL
+#define KERNEL_WINDOW_START 0xac000000ULL
+#define KERNEL_WINDOW_END   0xae000000ULL
 #define REC_SCAN_STEP       0x1000ULL
 /* Where the record should land: the kernel loads at 0xac400000 (read off the
  * loader's hand-off line) and PANIC_SLOT sits 0xb4c000 into the image. */
-#define RECORD_PAGE         0xacf4c000ULL
+#define RECORD_PAGE         0xacff0000ULL
 #define PANIC_MAGIC     0x52504e58554e4958ULL   /* "XUNXPNR": a message the kernel left */
 #define MARK_MAGIC      0x4b524d58554e4958ULL   /* "XUNXMRK": this driver's survival marker */
 #define PANIC_TEXT_MAX  0xF0000ULL              /* the 1 MiB less the header */
@@ -261,88 +261,60 @@ FindRecord (
 {
   EFI_STATUS                       Status;
   EFI_GCD_MEMORY_SPACE_DESCRIPTOR  Descriptor;
-  UINT64                           At;
-  UINT64                           End;
   UINT64                           Address;
-  UINT64                           Attributes;
-  UINT32                           Ranges;
   UINT32                           Pages;
-  UINT32                           Skipped;
+  UINT32                           NonZero;
+  UINT64                           FirstNonZero;
   UINTN                            Probe;
   volatile PANIC_RECORD           *Candidate;
-  STATIC CONST UINT64              Probes[] = { 0xac400000ULL, 0xac404000ULL, 0xacf4c000ULL, 0xacf50000ULL, 0xb0800000ULL };
+  STATIC CONST UINT64              Probes[] = { 0xac400000ULL, 0xac4a4000ULL, 0xacf4c000ULL, 0xacff0000ULL, 0xb0800000ULL };
 
-  /* A bare sweep of 0x80000000..0xc0000000 reads inside holes the firmware
-   * never mapped, and the resulting Data abort (translation fault, third level)
-   * is fatal here: the CPU exception handler asserts.  So follow the GCD
-   * descriptors.  Being SystemMemory in GCD is still not the same as being
-   * present in the page tables, so the attributes have to say write-back and
-   * not read-protected before a byte is read.
+  /* The GCD is not a map of DRAM on this board: on 2026-12-05 it reported the
+   * whole 0xa0000000-0xb07fffff span as type 0 (NonExistent), even though the
+   * kernel was loaded into it.  Following descriptors therefore skipped exactly
+   * the memory the record lands in.  What does work is MapRange(): it tells the
+   * firmware a range exists and asks for write-back, the page tables get built,
+   * and a read then succeeds (that is how the marker at 0xb0800000 is read).
    *
-   * One line per range scrolled the answer off the panel, so the sweep now says
-   * only what it skipped and what it covered.  The three probes name the GCD
-   * view of the pages that matter: the kernel's load address (0xac400000, read
-   * off the loader's own hand-off line), the page the kernel writes the record
-   * into (0xacf4c000, that address plus the record slot's offset in the image)
-   * and the range the driver itself reserved. */
-  At = REC_SCAN_START & ~(UINT64)EFI_PAGE_MASK;
-  Ranges = 0;
+   * So: claim the window the kernel image occupies, then read every page in it.
+   * The loader put the kernel at 0xac4a4000 with its image ending near
+   * 0xad6f0000; 0xac000000..0xae000000 covers it with room on both sides, and
+   * a page of the kernel's own data anywhere in there is what is being looked
+   * for.  Only 8 MiB is touched, so a wrong guess costs a second, not a boot. */
+  MapRange ("kernel window", KERNEL_WINDOW_START, KERNEL_WINDOW_END);
+
   Pages = 0;
-  Skipped = 0;
-  while (At < REC_SCAN_END) {
-    Status = gDS->GetMemorySpaceDescriptor (At, &Descriptor);
-    if (EFI_ERROR (Status) || (Descriptor.Length == 0)) {
-      At += REC_SCAN_STEP;
-      continue;
-    }
-
-    End = MIN (REC_SCAN_END, Descriptor.BaseAddress + Descriptor.Length);
-    /* Never let At stand still: a descriptor that does not move it past the
-     * current page turns the sweep into a silent spin. */
-    if (End <= At) {
-      End = At + REC_SCAN_STEP;
-    }
-
-    Attributes = Descriptor.Attributes;
-    Ranges++;
-
-    if ((Descriptor.GcdMemoryType == EfiGcdMemoryTypeSystemMemory) &&
-        ((Attributes & EFI_MEMORY_WB) != 0) &&
-        ((Attributes & EFI_MEMORY_RP) == 0))
-    {
-      for (Address = ALIGN_VALUE (At, REC_SCAN_STEP); Address < End; Address += REC_SCAN_STEP) {
-        Candidate = (volatile PANIC_RECORD *)(UINTN)Address;
-        Pages++;
-        if (Candidate->Magic == PANIC_MAGIC) {
-          Report (
-            "PANICRELAY: found 0x%lx after %u pages in %u ranges\n",
-            Address,
-            Pages,
-            Ranges
-            );
-          return Candidate;
-        }
-      }
-    } else {
-      Skipped++;
+  NonZero = 0;
+  FirstNonZero = 0;
+  for (Address = KERNEL_WINDOW_START; Address < KERNEL_WINDOW_END; Address += REC_SCAN_STEP) {
+    Candidate = (volatile PANIC_RECORD *)(UINTN)Address;
+    Pages++;
+    if (Candidate->Magic == PANIC_MAGIC) {
       Report (
-        "PANICRELAY: skip 0x%lx-0x%lx type %u attr 0x%lx\n",
-        At,
-        End - 1,
-        (UINT32)Descriptor.GcdMemoryType,
-        Attributes
+        "PANICRELAY: found 0x%lx after %u pages\n",
+        Address,
+        Pages
         );
+      return Candidate;
     }
-
-    At = End;
+    if ((Candidate->Magic != 0) && (FirstNonZero == 0)) {
+      FirstNonZero = Address;
+    }
+    if (Candidate->Magic != 0) {
+      NonZero++;
+    }
   }
 
   Report (
-    "PANICRELAY: scanned %u ranges, %u pages, %u skipped, no record\n",
-    Ranges,
+    "PANICRELAY: scanned %u pages in 0x%lx-0x%lx, %u non-zero, no record\n",
     Pages,
-    Skipped
+    (UINT64)KERNEL_WINDOW_START,
+    (UINT64)KERNEL_WINDOW_END - 1,
+    NonZero
     );
+  if (FirstNonZero != 0) {
+    Report ("PANICRELAY: first non-zero page was 0x%lx\n", FirstNonZero);
+  }
 
   for (Probe = 0; Probe < ARRAY_SIZE (Probes); Probe++) {
     Status = gDS->GetMemorySpaceDescriptor (Probes[Probe], &Descriptor);
@@ -359,17 +331,11 @@ FindRecord (
       );
   }
 
-  /* The record page answers a question the sweep cannot: did the kernel write
-   * anything at all?  A page of zeros means the hook never got a writable slot
-   * (or never ran); any other content means it wrote and the address is just
-   * not where the sweep looked.  Read four words only, and only where the GCD
-   * says write-back memory, so a hole cannot abort the driver. */
+  /* Four words of the page the record should be on: zeros mean the hook never
+   * wrote, anything else means it did and the address above is where to look
+   * next time. */
   Status = gDS->GetMemorySpaceDescriptor (RECORD_PAGE, &Descriptor);
-  if (!EFI_ERROR (Status) &&
-      (Descriptor.GcdMemoryType == EfiGcdMemoryTypeSystemMemory) &&
-      ((Descriptor.Attributes & EFI_MEMORY_WB) != 0) &&
-      ((Descriptor.Attributes & EFI_MEMORY_RP) == 0))
-  {
+  if (!EFI_ERROR (Status) && (Descriptor.GcdMemoryType != EfiGcdMemoryTypeNonExistent)) {
     volatile UINT64  *Words = (volatile UINT64 *)(UINTN)RECORD_PAGE;
     Report (
       "PANICRELAY: page 0x%lx words %016lx %016lx %016lx %016lx\n",
@@ -380,7 +346,7 @@ FindRecord (
       Words[3]
       );
   } else {
-    Report ("PANICRELAY: page 0x%lx unreadable, nothing to show\n", (UINT64)RECORD_PAGE);
+    Report ("PANICRELAY: page 0x%lx still not described\n", (UINT64)RECORD_PAGE);
   }
 
   return NULL;
