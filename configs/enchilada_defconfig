@@ -46,7 +46,12 @@ CONFIG_XNU_DT_PANIC_REGION=y
 CONFIG_XNU_PANIC_RESET=y
 CONFIG_XNU_NATIVE_ARCH_TIMER=y
 CONFIG_XNU_NATIVE_PAN=y
-CONFIG_XNU_TRUST_CACHE_RUNTIME=y
+# Trust cache runtime: the runtime reads img4if and amfi, and both are registered by
+# kexts (com.apple.kec.corecrypto / AppleImage4, AppleMobileFileIntegrity).  This
+# payload boots a bare kernel.macho with no kexts loaded, so both pointers stay NULL
+# and kern_trustcache.c:471 panics before the kernel reaches launchd.  The switch
+# comes back with the prelinked collection that carries those kexts.
+CONFIG_XNU_TRUST_CACHE_RUNTIME=n
 
 # source, not prelinked: this payload boots a bare kernel.macho, not the
 # prelinked kernel collection that would carry com.apple.kec.corecrypto.  In
