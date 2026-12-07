@@ -340,10 +340,21 @@ dram_size = "0x17d4a0000"
 # panic-text region, which survives the reset; a hang resets nothing, so the
 # phone simply stays on the frozen frame and the missing reset is itself the
 # answer.
+# cpus=4, not 8: this kernel is built with MAX_CPUS 4
+# (pexpert/pexpert/arm64/board_config.h:137, the ARM64_BOARD_CONFIG_BCM2837
+# branch), while the payload's device tree publishes cpu0 through cpu7.  With
+# cpus=8 osfmk/arm64/machine_routines.c:1033 hands the fifth node
+# cpu_id = 4 and the assert on line 1061 fires -- before PE_create_console
+# exists, so the phone hangs or resets with nothing on the panel.  A
+# --stamp bisection over _arm_init walked into exactly that: the kernel
+# stopped returning from ml_parse_cpu_topology and resumed the moment this
+# argument dropped to 4.  The SoC repository's patches/xnu/series is empty, so
+# the MAX_CPUS 8 that sm8550-common applies is not in this kernel.  Raise this
+# back to 8 only together with that patch.
 kernel_args = [
   "debug=0x8",
   "serial=3",
-  "cpus=8",
+  "cpus=4",
   "sweetsmp=1",
   "keepsyms=1",
   "-noprogress",

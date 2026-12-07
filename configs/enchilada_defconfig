@@ -48,7 +48,24 @@ CONFIG_XNU_NATIVE_ARCH_TIMER=y
 CONFIG_XNU_NATIVE_PAN=y
 CONFIG_XNU_TRUST_CACHE_RUNTIME=y
 
-CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
+# source, not prelinked: this payload boots a bare kernel.macho, not the
+# prelinked kernel collection that would carry com.apple.kec.corecrypto.  In
+# prelinked mode scripts/build-xnu-4k-baseline.sh:196 compiles prng_random.c
+# with -UXNU_SOURCE_CORECRYPTO14, which deletes the only thing that would call
+# corecrypto_kext_start(): libkern/crypto/register_crypto.c:35 leaves
+# g_crypto_funcs NULL and nothing in the kernel ever writes it.  On the device
+# that showed up as a data abort in _sha1_init (FAR 0x28,
+# generatePlatformUUID <- IOPlatformExpertDevice::init) and, once the device
+# tree's chip-id properties were renamed to dodge that one caller, immediately
+# again in _crypto_random_kmem_ctx_size (FAR 0x150, kmem_crypto_init).  Source
+# mode keeps the STARTUP(EARLY_BOOT, STARTUP_RANK_FIRST) in prng_random.c, links
+# build/corecrypto-2023/libcorecrypto_kernel_noasm-namespaced.a (already in
+# [kernel] archives) and finishes with scripts/seal-source-crypto-kernel.py,
+# which fills the POST HMAC over the final text.  This is the step
+# docs/.vitepress/device-records/enchilada-dragon120820.toml:80 records as the
+# next candidate: select the real software provider, keep the default fips_mode,
+# keep the POST and the failure panics.
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
 
 # NativeAdreno links the Adreno650 driver and its kits (build/adreno740/libAdreno740.a, produced by
 # component:Adreno650 -> scripts/build-adreno650.py). No IOKit personality is installed: the board probe
