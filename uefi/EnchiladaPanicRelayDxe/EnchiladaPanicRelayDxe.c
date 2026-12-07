@@ -218,6 +218,7 @@ FindRecord (
   UINT32                           Pages;
   UINT32                           NonZero;
   UINT64                           FirstNonZero;
+  UINT64                           FirstDump[4];
   UINT64                           KernelBase;
   UINT64                           Page;
   UINTN                            Probe;
@@ -241,6 +242,10 @@ FindRecord (
   Pages = 0;
   NonZero = 0;
   FirstNonZero = 0;
+  FirstDump[0] = 0;
+  FirstDump[1] = 0;
+  FirstDump[2] = 0;
+  FirstDump[3] = 0;
   KernelBase = 0;
   for (Address = KERNEL_WINDOW_START; Address < KERNEL_WINDOW_END; Address += REC_SCAN_STEP) {
     Candidate = (volatile PANIC_RECORD *)(UINTN)Address;
@@ -262,6 +267,14 @@ FindRecord (
     }
     if (Candidate->Magic != 0) {
       NonZero++;
+      if ((FirstNonZero == 0) || (Address == PANIC_BASE)) {
+        /* The record page itself always gets a dump: "the hook never wrote it"
+         * and "something else owns it" look the same in a count. */
+        FirstDump[0] = Candidate->Magic;
+        FirstDump[1] = Candidate->Length;
+        FirstDump[2] = Candidate->Generation;
+        FirstDump[3] = *(volatile UINT64 *)((UINTN)Address + 16);
+      }
     }
   }
 
@@ -275,6 +288,14 @@ FindRecord (
   if (FirstNonZero != 0) {
     Report ("PANICRELAY: first non-zero page was 0x%lx\n", FirstNonZero);
   }
+  Report (
+    "PANICRELAY: record page 0x%lx at first read %016lx %016lx %016lx %016lx\n",
+    (UINT64)PANIC_BASE,
+    FirstDump[0],
+    FirstDump[1],
+    FirstDump[2],
+    FirstDump[3]
+    );
 
   for (Probe = 0; Probe < ARRAY_SIZE (Probes); Probe++) {
     Status = gDS->GetMemorySpaceDescriptor (Probes[Probe], &Descriptor);
