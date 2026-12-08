@@ -7088,3 +7088,91 @@ OS a hand-built memory map, the GCD is a bookkeeping table for what the firmware
 allocated, not a description of installed DRAM.  Any code that must touch raw
 physical memory has to declare the range first (`AddMemorySpace` +
 `SetMemorySpaceAttributes`) and then read it.
+
+
+## The loader's last window is now instrumented, and it is not where the hang is
+
+The panel kept the UniXNU menu, the hand-off page and the four words of the
+loader's own large-type screen, no green hand-off square appeared, and the
+arrow keys did not move the selection.  That last fact was the useful one: a
+CPU parked in `WaitForEvent` would have redrawn the menu.  A CPU that loops
+would not.  Everything pointed at `ExitBootServices` and the two calls beside
+it -- `GetMemoryMap` and `DescribeWindow` -- and nothing in that window could
+be seen.
+
+So `drivers/DarwinBoot` is now carried by this repository.  `feeds.py` resolves
+a device directory before the catalogue's git source (`components.py`
+`_priority`: device 4, base 6, git 7; `check-unixnu.py` asserts `device beats
+base`), and `drivers/Adreno650` is the same arrangement.  The directory is the
+pinned catalogue revision `98f528dd` verbatim, so the firmware build compiles
+what is reviewed here, and `board.toml`'s `packages` already names
+`{tree}/drivers/DarwinBoot` for `PACKAGES_PATH`.
+
+`DiagDraw` gets four marks inside the `ExitBootServices` retry loop.  They are
+words on the panel, not `DEBUG` lines, and nothing in that loop may `Print`: a
+console write allocates, and an allocation changes the memory map key the very
+next `ExitBootServices` presents.  The order is `1 map` after `GetMemoryMap`,
+`2 inputs` after the input records, `3 outside` after the free-memory table,
+`4 window` after `DescribeWindow`.  The last word on the screen is the call
+that never came back.
+
+A photograph of the run answered it, and the answer inverted the hypothesis.
+The screen carried `1 map` and `2 inputs`, and the three 24x24 squares in a row
+in the bottom-right corner were green, blue and magenta.  Those are exactly
+`Entry.S`'s slot 0 (`x = width-120`) and the entry probe's stage 1 slot 1
+(`width-84`) and stage 2 slot 2 (`width-48`); `patch-xnu-entry-probe.py`'s
+`PAINT` template says so in a comment, and the menu draws only its version
+string there.  The green square is painted by `DarwinEnter`, which the loop
+calls only after `ExitBootServices` returns `EFI_SUCCESS`.  So the loader's
+exit succeeded, and the kernel entry ran both of its bars.  The boot does not
+stop in the loader at all: it stops after the MMU is enabled, which is where
+stage 2 hands over.
+
+`board.toml` therefore turns the panic screen off and asks stage 4: reset six
+seconds after `_pmap_bootstrap` returns inside `_arm_vm_init`.  A reboot means
+the call returned and the fault is later; a frozen panel means the bootstrap
+pool stopped the cursor inside it.  One instrument per run -- the panic screen
+fills the same cave.
+
+Two smaller corrections came out of the same reading.  The kernel's physmap is
+a linear map of physical memory, `VA = physmap_base + pa`, so a record address
+must be added to `physmap_base` unchanged; subtracting a kernel base produces a
+`0xfffffff0070b080000`-shaped address that is unmapped, and the first store
+there faults.  And `PANIC_SLOT_OFFSET` in `EnchiladaPanicRelayDxe.c` (0xb4c000)
+is 0x40000 short of the measured `_panic_text_len` offset (0xb8c000 from the
+link address 0xfffffff007004000).
+
+## Building the firmware on Windows, without CI
+
+The firmware can be built on this machine in under a minute.  `format2.yml`
+line 482 is the only place that ever invoked it:
+`unixnu build firmware --uefi ../uefi --edk2 ../uefi/Mu_Basecore --target "$target"`,
+and `scripts/unixnu/firmware.py` is a thin wrapper around EDK II.  Reproduced
+by hand, the pieces that matter are:
+
+* `PYTHON_COMMAND` must be a real interpreter.  The Microsoft Store alias
+  `python3.exe` resolves to a stub; a copy of the CPython 3.12 executable named
+  `python3.exe` on `PATH` fixes it.
+* `PYTHONPATH` needs `<edk2>/BaseTools/Source/Python`, or `build.py` fails with
+  `No module named 'AutoGen'`.
+* `BASE_TOOLS_PATH` must be set.  `BinWrappers/WindowsLike/Trim.bat` and
+  `build.bat` both expand it, and an unset value shows up as
+  `can't open file 'X:\Source\Python\Trim\Trim.py'`.
+* `<edk2>/BaseTools/BinWrappers/WindowsLike` must be on `PATH`, not the
+  `PosixLike` directory: these are bash scripts and Windows needs the `.bat`
+  twins.
+* `CLANG_BIN` and `CLANG_HOST_BIN` both point at `llvm-mingw/bin`;
+  `tools_def.template` reads `ENV(CLANG_BIN)` for the target prefix and
+  `ENV(CLANG_HOST_BIN)make` for the make program.
+* `PACKAGES_PATH` is the `packages` list from `board.toml` joined with `;`.
+  `CONF_PATH` is a directory holding `target.txt`, `tools_def.txt` and
+  `build_rule.txt` copied from `BaseTools/Conf/*.template`.
+* The tree is deep enough to break `MAX_PATH`; `subst X: <workspace>` and
+  build from `X:` -- otherwise `Worker [n]: [WinError 3]`.
+
+The build command is the one `firmware.py` assembles: `build.py -p
+Platforms/OnePlus/enchiladaPkg/enchilada.dsc -a AARCH64 -b DEBUG -t CLANGPDB
+-n 8` plus the `[firmware.defines]` list and `FD_BASE`/`FD_SIZE`/`FD_BLOCKS`
+from `Resources/Configs/enchilada.toml`.  It produces a 3,145,728-byte
+`SILICIUM_UEFI.fd` and compiles `{tree}/drivers/DarwinBoot`, which is the point:
+a loader change no longer needs a push and a seven-minute workflow to see.
