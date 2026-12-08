@@ -398,7 +398,9 @@ kernel_args = [
 # SYSTEM_RESET, so the phone reboots instead of hanging.  One instrument per run:
 # the screen fills the cave from stage 3's bar to the end of the padding, so it
 # cannot share a kernel with stage 3 or stage 4 (run 43034417057).
-panic_screen = true
+# OFF for the stage-4 bisection: the panic screen and a stage-4 reset cannot share
+# one kernel (the screen fills the cave from stage 3's bar to the end of the padding).
+panic_screen = false
 
 # The entry probe has two reset modes and one rule: set ONE of them, and none
 # while the panic screen is on.
@@ -420,7 +422,7 @@ panic_screen = true
 # left is a reset after a named call, one call per run.  Stage 4 asks the earliest
 # question after the MMU: does _pmap_bootstrap return?
 entry_probe_reset_delay = 0
-# entry_probe_reset_after = "_pmap_bootstrap"
+entry_probe_reset_after = "_pmap_bootstrap"
 entry_probe_reset_in = "_arm_vm_init"
 [payload.adt]
 # Read by scripts/unixnu/devicetree.py generate() in schema 2, and it decides what
