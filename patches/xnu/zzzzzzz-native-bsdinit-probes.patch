@@ -13,10 +13,11 @@ behind its own exponential backoff.
 This board draws kprintf on the panel, so the last line on screen is the
 last step that was reached. Set DEBUG_BSDINIT back to 0 for a quiet build.
 
+
 diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -495,7 +495,13 @@
+@@ -582,7 +582,13 @@
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif
  
@@ -31,7 +32,7 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  
  #if DEBUG_BSDINIT
  #define bsd_init_kprintf(x, ...) kprintf("bsd_init: " x, ## __VA_ARGS__)
-@@ -515,9 +521,11 @@
+@@ -602,9 +608,11 @@
  	/* Initialize kauth subsystem before instancing the first credential */
  	bsd_init_kprintf("calling kauth_init\n");
  	kauth_init();
@@ -43,7 +44,7 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  
  	/* Set the parent of kernproc to itself */
  	kernproc->p_pptr = kernproc;
-@@ -539,6 +547,7 @@
+@@ -626,6 +634,7 @@
  	kauth_cred_set(&kernproc_ro_data.p_ucred.__smr_ptr, vfs_context0.vc_ucred);
  	kernproc->p_proc_ro = proc_ro_alloc(kernproc, &kernproc_ro_data,
  	    kernel_task, &kerntask_ro_data);
@@ -51,7 +52,7 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  
  	/* give kernproc a name */
  	bsd_init_kprintf("calling process_name\n");
-@@ -876,6 +885,7 @@
+@@ -997,6 +1006,7 @@
  
  	bsd_init_kprintf("calling inittodr\n");
  	inittodr(0);
@@ -59,7 +60,7 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  
  	/* Mount the root file system. */
  	while (TRUE) {
-@@ -883,6 +893,8 @@
+@@ -1004,6 +1014,8 @@
  
  		bsd_init_kprintf("calling setconf\n");
  		setconf();
@@ -68,15 +69,15 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  #if CONFIG_NETBOOT
  		netboot = (mountroot == netboot_mountroot);
  #endif
-@@ -891,6 +903,7 @@
- 		if (0 == (err = vfs_mountroot())) {
+@@ -1014,6 +1026,7 @@
+ 			boot_progress_stage("vfs_mountroot mounted; authentication pending");
  			break;
  		}
 +		bsd_init_kprintf("vfs_mountroot failed: errno=%d\n", err);
  		rootdevice[0] = '\0';
  #if CONFIG_NETBOOT
  		if (netboot) {
-@@ -909,6 +922,7 @@
+@@ -1032,6 +1045,7 @@
  	}
  
  	IOSecureBSDRoot(rootdevice);
@@ -84,7 +85,7 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  
  	mountlist.tqh_first->mnt_flag |= MNT_ROOTFS;
  
-@@ -917,6 +931,8 @@
+@@ -1040,6 +1054,8 @@
  	if (VFS_ROOT(mountlist.tqh_first, &init_rootvnode, vfs_context_kernel())) {
  		panic("bsd_init: cannot find root vnode: %s", PE_boot_args());
  	}
@@ -93,7 +94,7 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  	(void)vnode_ref(init_rootvnode);
  	(void)vnode_put(init_rootvnode);
  
-@@ -924,6 +940,7 @@
+@@ -1047,6 +1063,7 @@
  	set_rootvnode(init_rootvnode);
  	lck_rw_unlock_exclusive(&rootvnode_rw_lock);
  	init_rootvnode = NULLVP;  /* use rootvnode after this point */
@@ -101,15 +102,15 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  
  
  	if (!bsd_rooted_ramdisk()) {
-@@ -942,6 +959,7 @@
+@@ -1065,6 +1082,7 @@
  		if (require_rootauth) {
  			/* enforce sealedness */
  			int autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());
 +			bsd_init_kprintf("FSIOC_KERNEL_ROOTAUTH returned %d\n", autherr);
- 			if (autherr) {
- 				panic("rootvp not authenticated after mounting");
- 			}
-@@ -976,6 +994,8 @@
+ 			int owner_authorized = 0;
+ #if defined(XNU_OWNER_ROOT_AUDIT) && XNU_OWNER_ROOT_AUDIT
+ 			{
+@@ -1131,6 +1149,8 @@
  	 * switch the root vnode to point to it
  	 */
  	imageboot_type_t imageboot_type = imageboot_needed();
@@ -118,7 +119,7 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  	if (netboot == FALSE && imageboot_type) {
  		/*
  		 * An image was found.  No turning back: we're booted
-@@ -990,6 +1010,7 @@
+@@ -1145,6 +1165,7 @@
  
  	/* set initial time; all other resource data is  already zero'ed */
  	microtime_with_abstime(&kernproc->p_start, &kernproc->p_stats->ps_start);
@@ -126,7 +127,7 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  
  #if DEVFS
  	{
-@@ -997,6 +1018,7 @@
+@@ -1152,6 +1173,7 @@
  
  		bsd_init_kprintf("calling devfs_kernel_mount\n");
  		devfs_kernel_mount(mounthere);
@@ -134,7 +135,7 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  	}
  #endif /* DEVFS */
  
-@@ -1040,11 +1062,14 @@
+@@ -1195,11 +1217,14 @@
  	/* Initialize signal state for process 0. */
  	bsd_init_kprintf("calling siginit\n");
  	siginit(kernproc);
@@ -149,7 +150,7 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  
  	bsd_init_kprintf("calling mountroot_post_hook\n");
  
-@@ -1076,15 +1101,18 @@
+@@ -1257,15 +1282,18 @@
  	proc_t p = current_proc();
  
  	process_name("init", p);
@@ -168,7 +169,7 @@ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
  
  #if CONFIG_XNUPOST
  	int result = bsd_list_tests();
-@@ -1096,6 +1124,7 @@
+@@ -1277,6 +1305,7 @@
  
  	bsd_init_kprintf("bsd_do_post - done");
  

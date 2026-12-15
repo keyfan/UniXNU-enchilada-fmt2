@@ -1,30 +1,27 @@
 Report the board's GPU windows before bsd_init returns
 
-The GPU window set has no IOKit personality in this native-only kernel:
-nothing publishes an IOPlatformDevice for it, so NativeAdrenoGpuService
-never starts.  native_gpu_kernel_start() in package/Sdm845KernelHooks.c is
-the board's own way in: it maps the seven windows with ml_io_map and prints
-the first dword of each.  It is gated on -native-gpu-bringup 1, so an
-unarmed boot is a no-op.
+native_gpu_kernel_start() maps the seven Adreno register windows with
+ml_io_map and prints one line per window.  It is gated on -native-gpu-bringup,
+so an unarmed boot prints nothing and pays nothing.
 
-The call sits after dtrace_postinit(), when the kernel has finished the
-early work and before bsd_autoconf().  This patch is applied last in the
-series, after zzzzzzz-native-bsdinit-probes.patch.
+The call sits ahead of the mount loop on purpose: a root volume that never
+mounts must not be able to hide whether the kernel can see the GPU blocks.
+
 
 diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -815,6 +815,13 @@
+@@ -931,6 +931,13 @@
+ #if CONFIG_DTRACE
  	dtrace_postinit();
  #endif
- 
++
 +	/* The board's GPU windows: map and report only.  The entry itself is
 +	 * -native-gpu-bringup gated, so an unarmed boot is a no-op. */
 +	{
 +		extern int native_gpu_kernel_start(void);
 +		(void)native_gpu_kernel_start();
 +	}
-+
- 	/*
- 	 * We attach the loopback interface *way* down here to ensure
- 	 * it happens after autoconf(), otherwise it becomes the
+ #if (DEVELOPMENT || DEBUG) && defined(XNU_NATIVE_OFFLINE_GPU) && XNU_NATIVE_OFFLINE_GPU
+ 	extern void native_offline_gpu_publish(void);
+ 	native_offline_gpu_publish();

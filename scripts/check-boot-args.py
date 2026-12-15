@@ -80,11 +80,15 @@ FRAMEWORK = {
     "rpmhtcs", "sweetfb_offy",
 }
 
-# Read by the kernel patch rather than by a board source: PE_panic_reset_armed()
-# in native-panic-reset.patch asks for "panic-reset" and defaults to armed when
-# the argument is absent.  check-panic-reset.py holds the other end of this name.
+# Read outside the literal scan above.  PE_panic_reset_armed() in
+# native-panic-reset.patch asks for "panic-reset" and defaults to armed when the
+# argument is absent; check-panic-reset.py holds that end of the name.
+# "native-gpu-bringup" is read by a board source, but through SDM845_GPU_KERNEL_ARG
+# in package/Sdm845KernelHooks.c rather than a literal, so the scan cannot see it;
+# check-kernel-hooks.py holds that end.
 KERNEL = {
     "panic-reset": "the PSCI reset switch on the panic halt path",
+    "native-gpu-bringup": "the board GPU window probe in package/Sdm845KernelHooks.c",
 }
 
 # The board must pass these: the code has no default that survives, so their
