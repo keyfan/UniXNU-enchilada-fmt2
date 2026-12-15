@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+﻿/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Sdm845GpuAttach.h -- the one call a driver makes with plain addresses.
  *
  * Sdm845GpuProbe takes six prepared things: four register adapters (GCC, GPUCC, the GMU's three windows and the
@@ -137,6 +137,14 @@ typedef struct {
     unsigned smmu_cbndx;  /* 0: context bank 0 */
     const Sdm845GpuAttachTables *tables;
     const Sdm845GmuStartupLimits *limits; /* null: the four defaults above */
+    /* A board with no IOKit providers has no adapter objects to pass: it has the GCC, GPUCC and
+     * adreno SMMU ranges mapped and nothing else, so it says so here and the probe adapts them.
+     * Zero keeps the default shape -- three adapters this function builds over `windows`, which is
+     * what a caller with its own manager wants. Non-zero means the GCC, GPUCC and SMMU entries of
+     * `windows` are taken as they are, and then those three windows are required: a missing one,
+     * one below its module's minimum, or one that is not word aligned is refused before any
+     * register is read, exactly as it would be in the adapter path. */
+    unsigned flat_windows;
 } Sdm845GpuAttachRequest;
 
 typedef struct {

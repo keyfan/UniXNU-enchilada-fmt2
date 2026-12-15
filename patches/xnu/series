@@ -9,4 +9,5 @@ zzze-native-fd2-probe.patch
 zzzz-native-cryptex-preboot.patch
 zzzzz-native-namei-redirect.patch
 zzzzzz-native-mac-allow.patch
+zzzzzzz-native-bsdinit-probes.patch
 zzzzzzz-native-gpu-windows.patch

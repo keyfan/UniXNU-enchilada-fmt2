@@ -1,0 +1,178 @@
+Trace every bsd_init() checkpoint on the console
+
+A boot that stops between two bsd_init() steps leaves no evidence: the
+function prints nothing of its own, the checkpoint macro is compiled out at
+DEBUG_BSDINIT 0, and the steps that can hang -- kauth_init through
+kauth_cred_set, vfs_mountroot, VFS_ROOT, the sealed-root ioctl,
+devfs_kernel_mount -- sit inside gaps long enough to hide the boundary.
+Turning the macro on makes each existing checkpoint print, and the probes
+added here name the return of every step that had none. The mount loop also
+reports the errno it is about to retry on, which the loop otherwise discards
+behind its own exponential backoff.
+
+This board draws kprintf on the panel, so the last line on screen is the
+last step that was reached. Set DEBUG_BSDINIT back to 0 for a quiet build.
+
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -495,7 +495,13 @@
+ 	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
+ #endif
+ 
+-#define DEBUG_BSDINIT 0
++/*
++ * [LOCAL] Bring-up probe: every bsd_init() checkpoint prints to the kernel
++ * console. This board draws kprintf on the panel through its software
++ * framebuffer, so a boot that stops making progress leaves its last
++ * checkpoint visible. Set back to 0 for a quiet build.
++ */
++#define DEBUG_BSDINIT 1
+ 
+ #if DEBUG_BSDINIT
+ #define bsd_init_kprintf(x, ...) kprintf("bsd_init: " x, ## __VA_ARGS__)
+@@ -515,9 +521,11 @@
+ 	/* Initialize kauth subsystem before instancing the first credential */
+ 	bsd_init_kprintf("calling kauth_init\n");
+ 	kauth_init();
++	bsd_init_kprintf("kauth_init returned\n");
+ 
+ 	/* kernel_task->proc = kernproc; */
+ 	set_bsdtask_info(kernel_task, (void *)kernproc);
++	bsd_init_kprintf("set_bsdtask_info returned\n");
+ 
+ 	/* Set the parent of kernproc to itself */
+ 	kernproc->p_pptr = kernproc;
+@@ -539,6 +547,7 @@
+ 	kauth_cred_set(&kernproc_ro_data.p_ucred.__smr_ptr, vfs_context0.vc_ucred);
+ 	kernproc->p_proc_ro = proc_ro_alloc(kernproc, &kernproc_ro_data,
+ 	    kernel_task, &kerntask_ro_data);
++	bsd_init_kprintf("kauth_cred_set and proc_ro_alloc returned\n");
+ 
+ 	/* give kernproc a name */
+ 	bsd_init_kprintf("calling process_name\n");
+@@ -876,6 +885,7 @@
+ 
+ 	bsd_init_kprintf("calling inittodr\n");
+ 	inittodr(0);
++	bsd_init_kprintf("inittodr returned\n");
+ 
+ 	/* Mount the root file system. */
+ 	while (TRUE) {
+@@ -883,6 +893,8 @@
+ 
+ 		bsd_init_kprintf("calling setconf\n");
+ 		setconf();
++		bsd_init_kprintf("setconf returned: rootdevice=%s mountroot=%p\n",
++		    rootdevice, (void *)mountroot);
+ #if CONFIG_NETBOOT
+ 		netboot = (mountroot == netboot_mountroot);
+ #endif
+@@ -891,6 +903,7 @@
+ 		if (0 == (err = vfs_mountroot())) {
+ 			break;
+ 		}
++		bsd_init_kprintf("vfs_mountroot failed: errno=%d\n", err);
+ 		rootdevice[0] = '\0';
+ #if CONFIG_NETBOOT
+ 		if (netboot) {
+@@ -909,6 +922,7 @@
+ 	}
+ 
+ 	IOSecureBSDRoot(rootdevice);
++	bsd_init_kprintf("IOSecureBSDRoot returned\n");
+ 
+ 	mountlist.tqh_first->mnt_flag |= MNT_ROOTFS;
+ 
+@@ -917,6 +931,8 @@
+ 	if (VFS_ROOT(mountlist.tqh_first, &init_rootvnode, vfs_context_kernel())) {
+ 		panic("bsd_init: cannot find root vnode: %s", PE_boot_args());
+ 	}
++	bsd_init_kprintf("VFS_ROOT returned init_rootvnode=%p\n",
++	    (void *)init_rootvnode);
+ 	(void)vnode_ref(init_rootvnode);
+ 	(void)vnode_put(init_rootvnode);
+ 
+@@ -924,6 +940,7 @@
+ 	set_rootvnode(init_rootvnode);
+ 	lck_rw_unlock_exclusive(&rootvnode_rw_lock);
+ 	init_rootvnode = NULLVP;  /* use rootvnode after this point */
++	bsd_init_kprintf("root vnode installed\n");
+ 
+ 
+ 	if (!bsd_rooted_ramdisk()) {
+@@ -942,6 +959,7 @@
+ 		if (require_rootauth) {
+ 			/* enforce sealedness */
+ 			int autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());
++			bsd_init_kprintf("FSIOC_KERNEL_ROOTAUTH returned %d\n", autherr);
+ 			if (autherr) {
+ 				panic("rootvp not authenticated after mounting");
+ 			}
+@@ -976,6 +994,8 @@
+ 	 * switch the root vnode to point to it
+ 	 */
+ 	imageboot_type_t imageboot_type = imageboot_needed();
++	bsd_init_kprintf("imageboot_needed returned %d (netboot=%d)\n",
++	    (int)imageboot_type, (int)netboot);
+ 	if (netboot == FALSE && imageboot_type) {
+ 		/*
+ 		 * An image was found.  No turning back: we're booted
+@@ -990,6 +1010,7 @@
+ 
+ 	/* set initial time; all other resource data is  already zero'ed */
+ 	microtime_with_abstime(&kernproc->p_start, &kernproc->p_stats->ps_start);
++	bsd_init_kprintf("microtime_with_abstime returned\n");
+ 
+ #if DEVFS
+ 	{
+@@ -997,6 +1018,7 @@
+ 
+ 		bsd_init_kprintf("calling devfs_kernel_mount\n");
+ 		devfs_kernel_mount(mounthere);
++		bsd_init_kprintf("devfs_kernel_mount returned\n");
+ 	}
+ #endif /* DEVFS */
+ 
+@@ -1040,11 +1062,14 @@
+ 	/* Initialize signal state for process 0. */
+ 	bsd_init_kprintf("calling siginit\n");
+ 	siginit(kernproc);
++	bsd_init_kprintf("siginit returned\n");
+ 
+ 	bsd_init_kprintf("calling bsd_utaskbootstrap\n");
+ 	bsd_utaskbootstrap();
++	bsd_init_kprintf("bsd_utaskbootstrap returned\n");
+ 
+ 	pal_kernel_announce();
++	bsd_init_kprintf("pal_kernel_announce returned\n");
+ 
+ 	bsd_init_kprintf("calling mountroot_post_hook\n");
+ 
+@@ -1076,15 +1101,18 @@
+ 	proc_t p = current_proc();
+ 
+ 	process_name("init", p);
++	bsd_init_kprintf("bsdinit_task: process_name done\n");
+ 
+ 	/* Set up exception-to-signal reflection */
+ 	ux_handler_setup();
++	bsd_init_kprintf("bsdinit_task: ux_handler_setup done\n");
+ 
+ #if CONFIG_MACF
+ 	mac_cred_label_associate_user(proc_ucred_unsafe(p)); /* in init */
+ #endif
+ 
+ 	vm_init_before_launchd();
++	bsd_init_kprintf("bsdinit_task: vm_init_before_launchd done\n");
+ 
+ #if CONFIG_XNUPOST
+ 	int result = bsd_list_tests();
+@@ -1096,6 +1124,7 @@
+ 
+ 	bsd_init_kprintf("bsd_do_post - done");
+ 
++	bsd_init_kprintf("bsdinit_task: loading the init program\n");
+ 	load_init_program(p);
+ 	lock_trace = 1;
+ }

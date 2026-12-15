@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+﻿/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Sdm845GpuAttach.c -- the adapter join between a driver's mapped windows and the board's four-stage bring-up.
  * See Sdm845GpuAttach.h for the window table and for what this module deliberately does not do. */
 #include "Sdm845GpuAttach.h"
@@ -162,6 +162,12 @@ Sdm845GpuAttachStatus Sdm845GpuAttach(const Sdm845GpuAttachRequest *request, Sdm
     Sdm845GmuSmmuIo smmu_io;
     Sdm845GmuIo gmu_io;
     Sdm845GmuServices services;
+    /* The probe has two ways in: the four adapters this function builds, or the three flat windows
+     * over the same ranges. Both describe one set of registers, so only one of them may be named. */
+    const Sdm845GccIo *gcc_in;
+    const Sdm845GpuccIo *gpucc_in;
+    const Sdm845GmuSmmuIo *smmu_in;
+    Sdm845GpuProbeWindows windows;
     Sdm845GpuProbePlan plan;
     Sdm845GpuAttachSpan rscc;
     Sdm845GpuProbeStatus probe_status;
@@ -310,12 +316,37 @@ Sdm845GpuAttachStatus Sdm845GpuAttach(const Sdm845GpuAttachRequest *request, Sdm
     sid = request->smmu_sid ? request->smmu_sid : 5u;
     cbndx = request->smmu_cbndx ? request->smmu_cbndx : 0u;
 
+    /* A request that names its three windows hands them to the probe as they are, which is the
+     * board with no IOKit providers: it has mapped ranges, not adapters. A request that does not,
+     * gets the adapters built over the spans above -- the driver's own mapping, a second volatile
+     * view of the same registers for a caller that already had one. */
+    if (request->flat_windows) {
+        gcc_in = NULL;
+        gpucc_in = NULL;
+        smmu_in = NULL;
+        memset(&windows, 0, sizeof(windows));
+        windows.gcc = request->windows[Sdm845GpuAttachGcc].base;
+        windows.gcc_bytes = request->windows[Sdm845GpuAttachGcc].bytes;
+        windows.gpucc = request->windows[Sdm845GpuAttachGpucc].base;
+        windows.gpucc_bytes = request->windows[Sdm845GpuAttachGpucc].bytes;
+        windows.smmu = request->windows[Sdm845GpuAttachSmmu].base;
+        windows.smmu_bytes = request->windows[Sdm845GpuAttachSmmu].bytes;
+        windows.cookie = request->cookie;
+        windows.now_us = request->now_us;
+        windows.wait_us = request->wait_us;
+    } else {
+        gcc_in = &gcc_io;
+        gpucc_in = &gpucc_io;
+        smmu_in = &smmu_io;
+    }
+
     memset(&plan, 0, sizeof(plan));
-    plan.gcc = &gcc_io;
-    plan.gpucc = &gpucc_io;
+    plan.gcc = gcc_in;
+    plan.gpucc = gpucc_in;
     plan.gmu_io = &gmu_io;
     plan.gmu_services = &services;
-    plan.smmu_io = &smmu_io;
+    plan.smmu_io = smmu_in;
+    plan.windows = request->flat_windows ? &windows : NULL;
     plan.firmware = firmware;
     plan.firmware_bytes = firmware_bytes;
     plan.arena = request->arena;

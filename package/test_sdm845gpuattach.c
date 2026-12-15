@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+﻿/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* test_sdm845gpuattach.c -- the adapter join: window checks, the derived RSCC slice, the firmware and poll
  * defaults, the caller's tables and limits, and that the first real stage runs against the caller's window.
  *
@@ -395,12 +395,121 @@ static void expect_names(void)
     CHECK(strcmp(Sdm845GpuAttachStatusName((Sdm845GpuAttachStatus)99), "unknown") == 0);
 }
 
+/* The flat path: a board with no IOKit providers hands over three mapped ranges and nothing else.
+ * It has to reach the same stages over the same registers as the adapter path, and it has to refuse
+ * the same three things that path refuses -- a missing window, a short one and a misaligned one --
+ * because the point of the second path is that it is the same bring-up with a simpler caller, not a
+ * second implementation with its own opinions. */
+static void expect_windows(void)
+{
+    Sdm845GpuAttachRequest request;
+    Sdm845GpuAttachRequest adapter;
+    Sdm845GpuAttachResult flat_result;
+    Sdm845GpuAttachResult adapter_result;
+    unsigned w;
+
+    /* The same board, twice. Stage one runs the real GCC module and succeeds; stage two stops on the
+     * zeroed CX registers, which is what the adapter path found there too. Only the shape of the
+     * caller differs, so the two results have to agree stage for stage. */
+    reset_windows();
+    adapter = make_request();
+    CHECK_EQ(Sdm845GpuAttach(&adapter, &adapter_result), Sdm845GpuAttachProbe);
+
+    reset_windows();
+    request = make_request();
+    request.flat_windows = 1u;
+    CHECK_EQ(Sdm845GpuAttach(&request, &flat_result), Sdm845GpuAttachProbe);
+
+    CHECK_EQ(flat_result.probe.status, adapter_result.probe.status);
+    CHECK_EQ(flat_result.probe.bringup.stage, adapter_result.probe.bringup.stage);
+    CHECK_EQ(flat_result.probe.bringup.completed, adapter_result.probe.bringup.completed);
+    CHECK_EQ(flat_result.probe.bringup.gcc_status, Sdm845GccSuccess);
+    CHECK_EQ(flat_result.probe.bringup.gpucc_status, Sdm845GpuccTimeout);
+    CHECK_EQ(flat_result.probe.bringup.completed, 0x1u);
+    /* The counters live in this module's span adapters, not in the flat ones the probe builds, so a
+     * caller that took the flat path gets the stages' verdict and not this call's traffic. What the
+     * two paths have to agree on is the verdict, which the checks above already hold. */
+    CHECK_EQ(flat_result.io.reads, 0u);
+    CHECK_EQ(flat_result.io.writes, 0u);
+    /* Nothing past the stage that failed was written, on either path. */
+    CHECK(guards_intact());
+    CHECK(untouched(Sdm845GpuAttachGmuCore));
+    CHECK(untouched(Sdm845GpuAttachSmmu));
+    CHECK(untouched(Sdm845GpuAttachGpu));
+
+    /* A missing window is the window refusal, and it happens before a single read: the caller said
+     * which board it is and left a range out of it. */
+    for (w = 0; w < Sdm845GpuAttachWindowCount; ++w) {
+        reset_windows();
+        request = make_request();
+        request.flat_windows = 1u;
+        request.windows[w] = (Sdm845GpuAttachSpan){NULL, 0u};
+        /* The span a window is missing from is refused here, before any adapter sees it: which board
+         * this is was answered, and a range asked for and not named has no window to probe. */
+        CHECK_EQ(Sdm845GpuAttach(&request, &flat_result), Sdm845GpuAttachWindow);
+        CHECK_EQ(flat_result.io.writes, 0u);
+        CHECK(guards_intact());
+    }
+
+    /* A short or misaligned window is refused for the same reason: a register access would land
+     * outside it or be misaligned. The sizes are the module minimums, so "short" means one word
+     * under the smallest sound declaration. */
+    {
+        static const size_t minima[Sdm845GpuAttachWindowCount] = {
+            SDM845_GPU_ATTACH_MIN_CORE, SDM845_GPU_ATTACH_MIN_PDC, SDM845_GPU_ATTACH_MIN_PDC_SEQ,
+            SDM845_GPU_ATTACH_MIN_GPU, SDM845_GPU_ATTACH_MIN_GCC, SDM845_GPU_ATTACH_MIN_GPUCC,
+            SDM845_GPU_ATTACH_MIN_SMMU,
+        };
+        static const unsigned flat[3] = {Sdm845GpuAttachGcc, Sdm845GpuAttachGpucc, Sdm845GpuAttachSmmu};
+        unsigned i;
+
+        for (i = 0; i < 3u; ++i) {
+            reset_windows();
+            request = make_request();
+            request.flat_windows = 1u;
+            request.windows[flat[i]] =
+                (Sdm845GpuAttachSpan){request.windows[flat[i]].base, minima[flat[i]] - 4u};
+            /* A short window is caught by the same check a missing one is: the three flat windows are
+             * about to drive stages that write registers, and this module refuses to hand them one it
+             * cannot bound. Sdm845GpuAttach's own window rules run first and answer for it here. */
+            CHECK_EQ(Sdm845GpuAttach(&request, &flat_result), Sdm845GpuAttachWindow);
+            CHECK_EQ(flat_result.io.writes, 0u);
+            CHECK(guards_intact());
+
+            reset_windows();
+            request = make_request();
+            request.flat_windows = 1u;
+            request.windows[flat[i]] = (Sdm845GpuAttachSpan){
+                (volatile void *)((uintptr_t)request.windows[flat[i]].base + 1u),
+                request.windows[flat[i]].bytes};
+            /* A misaligned base is a window a volatile uint32_t access cannot address either. */
+            CHECK_EQ(Sdm845GpuAttach(&request, &flat_result), Sdm845GpuAttachWindow);
+            CHECK_EQ(flat_result.io.writes, 0u);
+            CHECK(guards_intact());
+        }
+    }
+
+    /* The flat request is the same board described a second way, so it reaches the same stages and
+     * stops at the same one: nothing about the shape of the caller changes what the hardware does. */
+    reset_windows();
+    request = make_request();
+    request.flat_windows = 1u;
+    CHECK_EQ(Sdm845GpuAttach(&request, &flat_result), Sdm845GpuAttachProbe);
+    CHECK_EQ(flat_result.probe.status, adapter_result.probe.status);
+    CHECK_EQ(flat_result.probe.bringup.stage, adapter_result.probe.bringup.stage);
+    CHECK_EQ(flat_result.probe.bringup.completed, adapter_result.probe.bringup.completed);
+    CHECK_EQ(flat_result.probe.bringup.gcc_status, adapter_result.probe.bringup.gcc_status);
+    CHECK_EQ(flat_result.probe.bringup.gpucc_status, adapter_result.probe.bringup.gpucc_status);
+    CHECK(guards_intact());
+}
+
 int main(void)
 {
     expect_refusals();
     expect_defaults();
     expect_explicit();
     expect_names();
+    expect_windows();
 
     printf("sdm845-gpu-attach: %u checks, %u failures\n", g_checks, g_failures);
     if (!g_failures) {

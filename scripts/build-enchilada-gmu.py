@@ -112,8 +112,13 @@ SOURCES = [
 # that only the kernel job can see (the host build gets -I per test from
 # run-board-tests.py).  Sdm845GmuSmmuTable.h is the first board header that includes a kit
 # other than AdrenoFirmware: kits/ArmSmmu4K/ArmSmmu4K.h.
+# SDM845_GPU_KERNEL turns on the kernel entry in Sdm845KernelHooks.c -- the one
+# place in this archive that calls into XNU (ml_io_map, kprintf,
+# PE_parse_boot_argn).  It is defined here and only here: the host tests compile
+# the same file through run-driver-tests.py without it, because they have no
+# ml_io_map and adding one to test a hook would test the stub, not the board.
 EXTRA = ['-I', str(PACKAGE), '-I', str(OUT), '-I', str(ROOT / 'kits/AdrenoFirmware'),
-         '-I', str(ROOT / 'kits/ArmSmmu4K'),
+         '-I', str(ROOT / 'kits/ArmSmmu4K'), '-DSDM845_GPU_KERNEL=1',
          '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unknown-warning-option']
 
 # The XNU record is the Objective-C++ compile of IOPlatformExpert.cpp: it names `-xc++`,

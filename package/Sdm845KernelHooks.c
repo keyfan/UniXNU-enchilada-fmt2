@@ -112,3 +112,117 @@ void *native_gop_handoff_memory(void)
 {
     return NULL;
 }
+
+/*
+ * ---------------------------------------------------------------------------
+ * The kernel's way in: native_gpu_kernel_start().
+ *
+ * The six hooks above are answers to symbols other people's code asks for.  This
+ * one is the other direction -- the board asking the kernel to map its own
+ * device windows -- and it exists because the GPU package's entry
+ * (Sdm845GpuAttach) expects mapped windows, and only the kernel knows what it
+ * mapped.  The mapping is the part that can be proved in isolation, so it is the
+ * part this file does: seven ml_io_map calls, one line each, and the first dword
+ * of every window so a log shows whether the block answered at all.
+ *
+ * The cold start is deliberately NOT attempted here.  Sdm845GpuAttach's SMMU path
+ * finishes the GMU's page tables from the firmware image's address, and the
+ * kernel's copy of a630_gmu.bin lives in __DATA, whose physical address (not its
+ * KVA) is what the GMU has to read; the payload path works because that image is
+ * identity mapped there.  A cold start before that address is taught to
+ * Sdm845GpuAttach would program a translation pointing at a kernel virtual
+ * address -- a silent half-start, which is the failure mode this port keeps
+ * finding.  So the entry stops at the windows and says so.
+ *
+ * Opt-in: -native-gpu-bringup 1.  Absent or any other value leaves the GPU
+ * untouched, so a stray boot-arg cannot power a rail before the image address is
+ * known.  Returns 0 (not requested / refused), 1 (every window mapped), 2 (a
+ * window did not map) -- the caller does not branch on it yet.
+ *
+ * Compiled only when the board build says SDM845_GPU_KERNEL=1
+ * (scripts/build-enchilada-gmu.py); the host tests compile this same file without
+ * it, because they have no ml_io_map and must not grow one to test a hook.
+ */
+#if defined(SDM845_GPU_KERNEL) && SDM845_GPU_KERNEL
+
+/* Declared with their ABI instead of by including XNU headers: the board archive
+ * is compiled from the XNU build record, whose include paths do not carry
+ * osfmk/pexpert, and these four are the whole contract.  On arm64 vm_offset_t and
+ * vm_size_t are uintptr_t (unsigned long), boolean_t is int. */
+extern unsigned long ml_io_map(unsigned long phys_addr, unsigned long size);
+extern int kprintf(const char *format, ...);
+extern int PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len);
+
+#define SDM845_GPU_KERNEL_ARG "native-gpu-bringup"
+
+typedef struct {
+    unsigned long phys;
+    unsigned long bytes;
+    const char *name;
+} Sdm845GpuKernelWindow;
+
+/* dts/sdm845.dtsi, in Sdm845GpuAttach.h's window order: gmu reg[0], reg[1],
+ * reg[2], gpu reg[0], gcc, gpucc, adreno_smmu.  The sizes are the minimums
+ * Sdm845GpuAttach enforces, not round numbers, so a mapping that is right here is
+ * one the attach gate will accept.  RSCC is not a window: it is core + 0x23000. */
+static const Sdm845GpuKernelWindow sdm845_gpu_kernel_windows[] = {
+    { 0x0506a000ul, 0x30000ul,  "gmu" },
+    { 0x0b280000ul, 0x10000ul,  "gmu_pdc" },
+    { 0x0b480000ul, 0x10000ul,  "gmu_pdc_seq" },
+    { 0x05000000ul, 0x40000ul,  "kgsl_3d0" },
+    { 0x00100000ul, 0x1f0000ul, "gcc" },
+    { 0x05090000ul, 0x9000ul,   "gpucc" },
+    { 0x05040000ul, 0x10000ul,  "adreno_smmu" }
+};
+
+#define SDM845_GPU_KERNEL_WINDOW_COUNT \
+    (unsigned)(sizeof(sdm845_gpu_kernel_windows) / sizeof(sdm845_gpu_kernel_windows[0]))
+
+int native_gpu_kernel_start(void)
+{
+    unsigned level = 0;
+    unsigned mapped = 0;
+    unsigned i;
+
+    if (!PE_parse_boot_argn(SDM845_GPU_KERNEL_ARG, &level, (int)sizeof(level))) {
+        return 0;
+    }
+    if (level != 1u) {
+        kprintf("NATIVE_GPU: -%s %u refused: only 1 (map and report) is implemented, "
+                "because the cold start needs the firmware image's physical address\n",
+                SDM845_GPU_KERNEL_ARG, level);
+        return 0;
+    }
+
+    kprintf("NATIVE_GPU: begin, %u windows\n", SDM845_GPU_KERNEL_WINDOW_COUNT);
+    for (i = 0; i < SDM845_GPU_KERNEL_WINDOW_COUNT; i++) {
+        const Sdm845GpuKernelWindow *window = &sdm845_gpu_kernel_windows[i];
+        unsigned long base = ml_io_map(window->phys, window->bytes);
+
+        if (!base) {
+            kprintf("NATIVE_GPU: window %u %s pa 0x%lx bytes 0x%lx map failed\n",
+                    i, window->name, window->phys, window->bytes);
+            continue;
+        }
+        mapped++;
+        /* One read per window.  Offset 0 of a device block is a register, not a
+         * pointer, and reading it is the cheapest proof that the mapping is live:
+         * a wrong physical range reads as zeros or all-ones, which is why the
+         * value is printed rather than compared against a constant nobody has
+         * measured on this board yet. */
+        kprintf("NATIVE_GPU: window %u %s pa 0x%lx bytes 0x%lx -> 0x%lx d0 0x%08x\n",
+                i, window->name, window->phys, window->bytes, base,
+                *(volatile unsigned int *)(uintptr_t)(base + 0));
+    }
+
+    kprintf("NATIVE_GPU: mapped %u of %u windows\n", mapped,
+            SDM845_GPU_KERNEL_WINDOW_COUNT);
+    if (mapped != SDM845_GPU_KERNEL_WINDOW_COUNT) {
+        return 2;
+    }
+    kprintf("NATIVE_GPU: windows ready; cold start not attempted "
+            "(a630_gmu.bin has no physical address in this kernel yet)\n");
+    return 1;
+}
+
+#endif /* SDM845_GPU_KERNEL */

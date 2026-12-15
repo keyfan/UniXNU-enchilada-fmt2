@@ -43,12 +43,40 @@ typedef enum {
     Sdm845GpuProbeSmmuTable    /* the pool is too small for the spans, or its MAIR index disagrees */
 } Sdm845GpuProbeStatus;
 
+/* Three register windows as the board maps them, at the addresses Sdm845GpuAttach.h records
+ * (GCC 0x00100000+0x1f0000, GPUCC 0x05090000+0x9000, adreno SMMU 0x05040000+0x10000).
+ *
+ * A board with no IOKit nub has no GCC/GPUCC/SMMU providers, so nothing hands it a Sdm845GccIo, a
+ * Sdm845GpuccIo or a Sdm845GmuSmmuIo; it has three mapped ranges and nothing else. This struct is
+ * what that board passes instead: the probe adapts the three windows itself and runs the same
+ * bring-up. A window is required once `windows` is set, because a flat adapter cannot refuse a
+ * missing span the way a null pointer refuses a missing provider -- and a window smaller than its
+ * module's minimum, or not word aligned, is refused before any register is written.
+ *
+ * The GMU stage is not run from these windows: its cold start wants the GMU's four windows, the
+ * HFI startup tables and the arena's IOVAs, which stay the caller's (see Sdm845GpuAttach). */
+typedef struct {
+    volatile void *gcc;
+    size_t gcc_bytes;
+    volatile void *gpucc;
+    size_t gpucc_bytes;
+    volatile void *smmu;
+    size_t smmu_bytes;
+    void *cookie;
+    int (*now_us)(void *cookie, uint64_t *microseconds);
+    int (*wait_us)(void *cookie, unsigned microseconds);
+} Sdm845GpuProbeWindows;
+
 typedef struct {
     const Sdm845GccIo *gcc;
     const Sdm845GpuccIo *gpucc;
     const Sdm845GmuIo *gmu_io;
     const Sdm845GmuServices *gmu_services;
     const Sdm845GmuSmmuIo *smmu_io;
+    /* A board with no adapter providers passes its three windows here and leaves gcc, gpucc and
+     * smmu_io null; the probe then builds the three adapters. Set both and the call is refused:
+     * one call cannot mean two different windows. */
+    const Sdm845GpuProbeWindows *windows;
     const void *firmware;
     uint32_t firmware_bytes;
     void *arena;

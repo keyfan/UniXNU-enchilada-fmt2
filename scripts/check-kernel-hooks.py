@@ -93,11 +93,57 @@ def check_definitions(text: str) -> None:
     if not re.search(r"volatile\s+uint32_t\s+native_gpu_dcvs\s*\[\s*15\s*\]\s*;", text):
         fail("native_gpu_dcvs is not the 15-word volatile array")
 
-    if re.search(r"kIOReturnSuccess|return\s+1\s*;", text):
-        fail("package/Sdm845KernelHooks.c claims a success some caller would believe")
+    # The six hooks answer for features this board does not have, so none of them
+    # may report success.  Only the hook bodies are held to that: the kernel entry
+    # further down answers a different question (did the mapping work) and does
+    # report a 1.
+    for name in ("native_pmap_user_mappings", "boot_log_export_put",
+                 "native_gop_handoff_call", "native_gop_handoff_memory"):
+        hook = body(text, name)
+        if hook is not None and re.search(r"kIOReturnSuccess|return\s+1\s*;", hook):
+            fail(f"{name} claims a success some caller would believe")
 
     if f"0x{UNSUPPORTED:08X}u" not in text:
         fail(f"the unsupported code is not pinned to 0x{UNSUPPORTED:08X}")
+
+
+def check_kernel_entry(text: str) -> None:
+    """native_gpu_kernel_start: gated, mapping only, and honest about it.
+
+    The entry exists because this native-only kernel publishes no GPU node, so
+    nothing else ever maps the board's windows.  What it may NOT do is call the
+    cold start: Sdm845GpuAttach would then program the GMU's page tables from the
+    kernel's virtual address of a630_gmu.bin, which is not where the image is in
+    physical memory.  So the checks below are about the gate and the stopping
+    point as much as about the mapping.
+    """
+    entry = body(text, "native_gpu_kernel_start")
+    if entry is None:
+        fail("package/Sdm845KernelHooks.c does not define native_gpu_kernel_start")
+        return
+
+    if 'PE_parse_boot_argn(SDM845_GPU_KERNEL_ARG' not in entry:
+        fail("native_gpu_kernel_start is not gated on its boot argument")
+    if "ml_io_map(" not in entry:
+        fail("native_gpu_kernel_start does not map the windows with ml_io_map")
+    if "return 2;" not in entry:
+        fail("native_gpu_kernel_start does not report a window that failed to map")
+    for forbidden in ("Sdm845GpuAttach(", "Sdm845GpuBoot(", "Sdm845GpuStart(",
+                      "Sdm845GmuColdStart("):
+        if forbidden in entry:
+            fail(f"native_gpu_kernel_start calls {forbidden} -- the cold start needs "
+                 "the firmware image's physical address, which this kernel does not have")
+
+    # The whole entry is compiled out for the host tests, which have no ml_io_map.
+    guard = "#if defined(SDM845_GPU_KERNEL) && SDM845_GPU_KERNEL"
+    if guard not in text:
+        fail(f"the kernel entry is not guarded by {guard}")
+    if text.index(guard) > text.index("int native_gpu_kernel_start(void)"):
+        fail("the SDM845_GPU_KERNEL guard starts after the entry it is meant to guard")
+
+    if "SDM845_GPU_KERNEL=1" not in (ROOT / "scripts" / "build-enchilada-gmu.py").read_text(encoding="utf-8"):
+        fail("scripts/build-enchilada-gmu.py does not define SDM845_GPU_KERNEL=1")
+
 
 
 def check_cmd_db_header(text: str) -> None:
@@ -131,6 +177,7 @@ def main() -> int:
 
     hooks_text = HOOKS.read_text(encoding="utf-8")
     check_definitions(hooks_text)
+    check_kernel_entry(hooks_text)
     check_cmd_db_header(CMDD_B.read_text(encoding="utf-8"))
     check_recipe(RECIPE.read_text(encoding="utf-8"))
 
@@ -142,7 +189,8 @@ def main() -> int:
     print("ok: the board answers the six platform hooks the components declare "
           "(pmap 0, DCVS zeroed, export 0, hand-off 0xe00002c7, hand-off memory NULL, "
           "sleep hook NULL), the C reader the C++ service includes has C linkage, "
-          "and the archive compiles the file")
+          "the archive compiles the file, and the GPU entry maps the seven windows "
+          "behind -native-gpu-bringup without reaching for the cold start")
     return 0
 
 

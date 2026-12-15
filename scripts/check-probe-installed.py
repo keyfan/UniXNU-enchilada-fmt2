@@ -65,6 +65,21 @@ WHAT = {
     3: "the reset after the MMU is on",
     4: "the reset after a named call",
 }
+# The first bytes of each stage's cave, as the patcher's linker emits them.  A
+# stage whose rebased cave reads zero is looked up by these instead, because the
+# patcher relocates the caves into a zero range of the kernel it is given.
+# Stage 3 starts with `mov x0, #0x300000`; stage 4's first instructions are a
+# branch to the named call, so its marker is the sequence after it -- `mov x9,
+# x0` then the `movz/movk` pair that forms the record address 0xb0800000.
+OPENING = {
+    1: "011440f9a10200b4",
+    2: "811640f9a10200b4",
+    3: "0006a0d221e03bd5",
+    4: "e90300aa",
+}
+# Stage 4's record setup sits between `mov x9, x0` and the movz/movk pair, and it
+# differs per kernel (a kernel with `_physmap_base` loads it first, a kernel
+# without forms the bare physical address).  `mov x9, x0` is the invariant.
 
 
 def segments(data):
@@ -141,12 +156,22 @@ def inspect(kernel, board):
     spec = tomllib.loads(board.read_text(encoding="utf-8"))["payload"]
     armed, screen = expected_stages(spec)
     written = set()
+    # A cave counts as written when the rebased address holds code.  The patcher
+    # moves the caves into whatever zero range the kernel has when the fixed
+    # padding is not empty (every kernel built from source), and then the rebased
+    # address is either zero or -- worse -- unrelated bytes the original kernel
+    # had there.  So the fixed address is only believed when it starts with the
+    # stage's own opening; otherwise the image is searched for that opening.
     for stage in sorted(CAVES):
         chunk = cave_bytes(listed, data, sites[stage])
-        if chunk is None:
-            problems.append("stage %d: %s is not inside a segment of this kernel" % (stage, WHAT[stage]))
-            continue
-        if any(chunk):
+        opening = bytes.fromhex(OPENING[stage])
+        if chunk is not None and chunk.startswith(opening):
+            written.add(stage)
+        elif stage != 3 and opening in data:
+            # Relocated: the patcher moved this stage into a zero range, so the
+            # fixed address is not where it lives.  Stage 3 is excluded because
+            # a stage-4 kernel's cave 5 opens with the same two instructions
+            # (wait, then reset), and that is not evidence for stage 3.
             written.add(stage)
     for stage in sorted(armed - written):
         problems.append(
