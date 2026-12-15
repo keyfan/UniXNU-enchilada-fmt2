@@ -122,17 +122,19 @@ void *native_gop_handoff_memory(void)
  * device windows -- and it exists because the GPU package's entry
  * (Sdm845GpuAttach) expects mapped windows, and only the kernel knows what it
  * mapped.  The mapping is the part that can be proved in isolation, so it is the
- * part this file does: seven ml_io_map calls, one line each, and the first dword
- * of every window so a log shows whether the block answered at all.
+ * part this file does: seven ml_io_map calls and one line each.  No register is
+ * read: the PDC block hangs the interconnect on any access while its rail is
+ * down, and the GMU core and GPUCC are in the CX domain.
  *
- * The cold start is deliberately NOT attempted here.  Sdm845GpuAttach's SMMU path
- * finishes the GMU's page tables from the firmware image's address, and the
- * kernel's copy of a630_gmu.bin lives in __DATA, whose physical address (not its
- * KVA) is what the GMU has to read; the payload path works because that image is
- * identity mapped there.  A cold start before that address is taught to
- * Sdm845GpuAttach would program a translation pointing at a kernel virtual
- * address -- a silent half-start, which is the failure mode this port keeps
- * finding.  So the entry stops at the windows and says so.
+ * The cold start is deliberately NOT attempted here, for two reasons.  First, the
+ * windows it needs are not powered yet: the GCC and GPUCC votes that make the GMU
+ * block readable are the first two stages of Sdm845GpuBringUp, so a cold start
+ * driven from bsd_init would have to run the whole sequence, not just the map.
+ * Second, the arena the GMU reads through its SMMU needs physical addresses,
+ * while Sdm845GmuSmmuTableFromConfig takes a span's CPU address as its physical
+ * address -- true only where the image is identity mapped (the payload path).
+ * ml_static_vtop() exists to teach it otherwise, and wiring that up is the next
+ * level, not this one.  So this entry stops at the windows and says so.
  *
  * Opt-in: -native-gpu-bringup 1.  Absent or any other value leaves the GPU
  * untouched, so a stray boot-arg cannot power a rail before the image address is
@@ -205,14 +207,15 @@ int native_gpu_kernel_start(void)
             continue;
         }
         mapped++;
-        /* One read per window.  Offset 0 of a device block is a register, not a
-         * pointer, and reading it is the cheapest proof that the mapping is live:
-         * a wrong physical range reads as zeros or all-ones, which is why the
-         * value is printed rather than compared against a constant nobody has
-         * measured on this board yet. */
-        kprintf("NATIVE_GPU: window %u %s pa 0x%lx bytes 0x%lx -> 0x%lx d0 0x%08x\n",
-                i, window->name, window->phys, window->bytes, base,
-                *(volatile unsigned int *)(uintptr_t)(base + 0));
+        /* No register is read here on purpose.  ml_io_map only builds page
+         * tables; touching a window is what faults.  The PDC block at
+         * 0x0b280000 hangs the interconnect on any access, a single read
+         * included, while its rail is down (porting.toml, the window note), and
+         * GMU core and GPUCC sit in the CX domain.  So this level proves the
+         * mapping, not the block, and the addresses are printed for the next
+         * level -- the cold start -- to use after the clocks are voted. */
+        kprintf("NATIVE_GPU: window %u %s pa 0x%lx bytes 0x%lx -> 0x%lx\n",
+                i, window->name, window->phys, window->bytes, base);
     }
 
     kprintf("NATIVE_GPU: mapped %u of %u windows\n", mapped,
@@ -221,7 +224,7 @@ int native_gpu_kernel_start(void)
         return 2;
     }
     kprintf("NATIVE_GPU: windows ready; cold start not attempted "
-            "(a630_gmu.bin has no physical address in this kernel yet)\n");
+            "(it needs the clock votes first, and the arena's physical addresses)\n");
     return 1;
 }
 

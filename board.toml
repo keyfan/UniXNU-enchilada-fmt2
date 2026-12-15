@@ -329,7 +329,15 @@ dram_size = "0x17d4a0000"
 # stays unprogrammed, with no log line saying so.  gpu-asid=1 is the one number
 # the driver cannot derive from the device tree or the SMMU table -- the stream,
 # the slot and the context bank all come from those.  ASID 0 is the SMMU's
-# "no translation" value, so the first real context uses 1.  panic-reset=1 lets
+# "no translation" value, so the first real context uses 1.  native-gpu-bringup=1
+# is a second, older switch that belongs to the board's own probe
+# (package/Sdm845KernelHooks.c, -DSDM845_GPU_KERNEL), not to the Adreno650
+# driver: it makes bsd_init map the seven Adreno register windows with ml_io_map
+# and print one line per window, which is the cheapest hardware answer to "does
+# this kernel see the GPU blocks at all".  It maps and does not touch the blocks
+# -- no register is read -- because the PDC window hangs the interconnect while
+# its rail is down.  With it unset the entry returns at its first line and
+# prints nothing.  panic-reset=1 lets
 # native-panic-reset.patch reset the SoC on the panic halt path: with it the
 # phone comes back by itself instead of sitting in CrashDump until the watchdog
 # or a held power button frees it, which is what makes an unattended probe
@@ -378,6 +386,7 @@ kernel_args = [
   "sweetfb_offy=156",
   "gpu-bringup=1",
   "gpu-asid=1",
+  "native-gpu-bringup=1",
   "panic-reset=1",
 ]
 # A panic before the root volume is mounted leaves no trace anywhere: the sweetlog
