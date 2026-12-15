@@ -1,0 +1,13 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@
+ #if CONFIG_DTRACE
+ 	dtrace_postinit();
+ #endif
++
++	/* The board's GPU windows: map and report only.  The entry itself is
++	 * -native-gpu-bringup gated, so an unarmed boot is a no-op. */
++	{
++		extern int native_gpu_kernel_start(void);
++		(void)native_gpu_kernel_start();
++	}
