@@ -154,6 +154,9 @@ void *native_gop_handoff_memory(void)
 extern unsigned long ml_io_map(unsigned long phys_addr, unsigned long size);
 extern int kprintf(const char *format, ...);
 extern int PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len);
+/* drivers/Adreno650/NativeAdrenoMetalPublish.cpp, in the Adreno650 archive: the
+ * staged Metal accelerator's publish entry (gated on its own -gpu-metal argument). */
+extern int native_adreno_publish_metal(void);
 
 #define SDM845_GPU_KERNEL_ARG "native-gpu-bringup"
 
@@ -225,6 +228,12 @@ int native_gpu_kernel_start(void)
     }
     kprintf("NATIVE_GPU: windows ready; cold start not attempted "
             "(it needs the clock votes first, and the arena's physical addresses)\n");
+    /* The staged AGXAccelerator class is linked from the Adreno650 archive
+     * (scripts/build-adreno650-accelerator.py) but cannot register itself: its
+     * IOAcceleratorES parent exists only after com.apple.iokit.IOGPUFamily
+     * loads.  Try that load here, after the windows are mapped.  The entry has
+     * its own -gpu-metal gate and records a stage/status for the probe. */
+    (void)native_adreno_publish_metal();
     return 1;
 }
 

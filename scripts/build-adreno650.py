@@ -9,8 +9,10 @@ build/adreno740/libAdreno740.a for CONFIG_XNU_NATIVE_ADRENO and does not read
 CONFIG_XNU_NATIVE_ADRENO_ARCHIVE, so the A650 objects are archived under that name.
 
 What is deliberately absent, because this board does not have it: the alioth board package
-(pipa/A650Gmu.c), its probe (GpuProbe.cpp, alioth_pcie.c), its firmware arrays (GpuFirmwareA650.c)
-and the staged accelerator (NativeAdrenoAccelerator.cpp, scripts/data/ioaccelerator-base-abi.json).
+(pipa/A650Gmu.c), its probe (GpuProbe.cpp, alioth_pcie.c) and its firmware arrays (GpuFirmwareA650.c).
+The staged Metal accelerator (NativeAdrenoAccelerator.cpp, scripts/data/ioaccelerator-base-abi.json)
+is built by scripts/build-adreno650-accelerator.py and appended to this archive afterwards: it needs
+an assembly stub for its three original-base imports, which this list cannot express.
 This board's GMU entry point is package/Sdm845Gmu.c, which travels with
 scripts/build-enchilada-gmu.py instead, so a caller links against Sdm845GmuColdStart rather than
 A650GmuColdStart.
@@ -75,7 +77,8 @@ sources += [driver / (name + '.cpp') for name in (
     'NativeAdrenoCpInit', 'NativeAdrenoIrq', 'NativeAdrenoGmuContext', 'NativeAdrenoGmuMemory',
     'NativeAdrenoPreempt', 'NativeAdrenoGmuPlatform', 'NativeAdrenoGmuConfig',
     'NativeAdrenoGmuFault',
-    'NativeAdrenoGmuService', 'NativeAdrenoSmmuService', 'NativeAdrenoService')]
+    'NativeAdrenoGmuService', 'NativeAdrenoSmmuService', 'NativeAdrenoService',
+    'NativeAdrenoMetalPublish')]
 # This board's GMU bring-up (package/Sdm845*.c) is NOT compiled here: it has its own archive entry,
 # scripts/build-enchilada-gmu.py, and compiling it twice would put two definitions of every board
 # symbol into the link. This archive is the component's own objects and kits.
@@ -153,3 +156,10 @@ absent = [s for s in required if s not in defined]
 if absent:
     sys.exit('Required definitions absent: ' + ', '.join(absent))
 print('PASS: archive verified with %d objects' % len(objects))
+
+# The staged accelerator needs an assembly stub for its three original-base imports, which the source list above cannot
+# express, so it has its own recipe.  It appends into the archive this run just built, after the symbol audit: its
+# undefined names belong to com.apple.iokit.IOGPUFamily, not to this component.
+accelerator = ROOT / 'scripts' / 'build-adreno650-accelerator.py'
+if accelerator.is_file():
+    subprocess.run([sys.executable, str(accelerator)], check=True)

@@ -26,7 +26,7 @@ DRIVER = ROOT / "drivers" / "Adreno650"
 
 # Driver translation units that are deliberately not in this archive, each with the reason.
 EXCLUDED = {
-    "NativeAdrenoAccelerator": "the staged accelerator ABI is the board's; the component exposes NativeAdrenoService",
+    "NativeAdrenoAccelerator": "the staged accelerator ABI is the board's; scripts/build-adreno650-accelerator.py builds it and appends it to this archive with its original-base stubs",
     "NativeAdrenoClient": "the ABI shim lives behind NativeAdrenoUserClient",
     "NativeAdrenoFirmwareDefaults": "weak image defaults; the board archive carries the strong images",
     "NativeAdrenoGpu": "the legacy single-ring entry; the service drives the ring and CP itself",
