@@ -91,8 +91,8 @@ def main() -> int:
             problems.append("the audited base reports operational overrides; the staged class would change behaviour")
 
     recipe = RECIPE.read_text(encoding="utf-8")
-    for needle in ("--remove-section=__DATA,__mod_init_func",
-                   "--globalize-symbol=__GLOBAL__sub_I_",
+    for needle in ("drop_section('__DATA', '__mod_init_func')",
+                   "__GLOBAL__sub_I_",
                    "libAdreno740Accelerator.late.a",
                    "build/adreno740/libAdreno740.a"):
         if needle not in recipe:

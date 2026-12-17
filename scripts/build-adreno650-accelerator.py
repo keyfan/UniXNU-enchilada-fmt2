@@ -16,15 +16,16 @@ does what the sheng board build does:
      audited in scripts/data/ioaccelerator-base-abi.json, because this kernel links no definition of
      them.
 
-Nothing here assumes a host: the compiler, archiver, nm and objcopy come from the XNU build record
-and PATH ($CC/$AR/$NM/$OBJCOPY override), so the Linux kernel job runs it too. The result is
-reported in build/adreno740-accelerator/build-report.json.
+Steps 2 and 3 read and rewrite the Mach-O object with the small reader below instead of objcopy/nm:
+the kernel object is Mach-O while the kernel job runs on Linux, and neither GNU objcopy nor GNU nm
+reads that format. The compiler and archiver come from the XNU build record and PATH ($CC/$AR
+override). The result is reported in build/adreno740-accelerator/build-report.json.
 """
 import hashlib
 import json
 import os
-import re
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -37,6 +38,12 @@ CLASS = 'NativeAdrenoAccelerator'
 BASE_CLASS = 'IOAcceleratorES'
 INSTANCE_BYTES = 136
 SERVICE_ENTRIES = 168
+
+MH_MAGIC_64 = 0xfeedfacf
+LC_SEGMENT_64 = 0x19
+LC_SYMTAB = 0x02
+NLIST_64 = 16
+N_EXT = 0x01
 
 
 def tool(name, *fallbacks):
@@ -54,12 +61,73 @@ def tool(name, *fallbacks):
 
 
 AR = tool('ar', 'llvm-ar', 'gar')
-NM = tool('nm', 'llvm-nm', 'gnm')
-OBJCOPY = tool('objcopy', 'llvm-objcopy', 'gobjcopy')
 
-out = ROOT / 'build/adreno740-accelerator'
-driver = Path(os.environ.get('ADRENO650_DRIVER', str(ROOT / 'drivers/Adreno650')))
-target_archive = ROOT / 'build/adreno740/libAdreno740.a'
+
+class MachO:
+    """The little of a 64-bit Mach-O object this recipe has to change: sections and the symbol table."""
+
+    def __init__(self, data):
+        self.data = bytearray(data)
+        magic, = struct.unpack_from('<I', self.data, 0)
+        if magic != MH_MAGIC_64:
+            raise SystemExit('not a 64-bit little-endian Mach-O object (magic 0x%08x)' % magic)
+        _, _, _, _, ncmds, sizeofcmds = struct.unpack_from('<IiIIII', self.data, 0)
+        self.sections = {}     # (segment, section) -> (offset of the section's size field, file offset, size)
+        self.symtab = None
+        at = 32
+        for _ in range(ncmds):
+            command, size = struct.unpack_from('<II', self.data, at)
+            if command == LC_SEGMENT_64:
+                nsects, = struct.unpack_from('<I', self.data, at + 64)
+                sect = at + 72
+                for _ in range(nsects):
+                    name, seg = struct.unpack_from('<16s16s', self.data, sect)
+                    size_bytes, = struct.unpack_from('<Q', self.data, sect + 40)
+                    offset, = struct.unpack_from('<I', self.data, sect + 48)
+                    self.sections[(seg.rstrip(b'\0').decode(), name.rstrip(b'\0').decode())] = (sect + 40, offset, size_bytes)
+                    sect += 80
+            elif command == LC_SYMTAB:
+                self.symtab = at
+            at += size
+
+    def _cstring(self, index, start, size):
+        end = self.data.index(b'\0', start + index)
+        return self.data[start + index:end].decode('utf-8', 'replace')
+
+    def symbols(self):
+        if self.symtab is None:
+            raise SystemExit('no LC_SYMTAB in the object')
+        symoff, nsyms, stroff, strsize = struct.unpack_from('<IIII', self.data, self.symtab + 8)
+        for index in range(nsyms):
+            at = symoff + index * NLIST_64
+            strx, ntype, nsect, ndesc, nvalue = struct.unpack_from('<IBBhQ', self.data, at)
+            yield at, strx, ntype, nsect, nvalue, self._cstring(strx, stroff, strsize)
+
+    def undefined_base_imports(self):
+        prefix = '__ZN%d%s' % (len(BASE_CLASS), BASE_CLASS)
+        found = {}
+        for at, strx, ntype, nsect, nvalue, name in self.symbols():
+            if name.startswith(prefix) and (ntype & 0x0e) == 0 and nvalue == 0:
+                found[name] = at
+        return found
+
+    def drop_section(self, segment, section):
+        """Empty a section by its header: the linker reads the size, not the file's leftovers."""
+        key = (segment, section)
+        if key not in self.sections:
+            raise SystemExit('no %s,%s section to drop' % key)
+        field, offset, size_bytes = self.sections[key]
+        struct.pack_into('<Q', self.data, field, 0)
+        return size_bytes
+
+    def globalize(self, name):
+        for at, strx, ntype, nsect, nvalue, symbol in self.symbols():
+            if symbol == name:
+                if not ntype & N_EXT:
+                    struct.pack_into('<B', self.data, at + 4, ntype | N_EXT)
+                return True
+        return False
+
 
 # The audited base ABI: a copy in scripts/data/ is the pinned seed, build/gpu-analysis/ wins when the
 # board rebuilt it from the loaded IOGPUFamily (audit-target-accelerator-base.py).
@@ -77,6 +145,8 @@ if plan.get('virtual_entries') != SERVICE_ENTRIES:
 if plan.get('operational_overrides'):
     sys.exit('base ABI reports operational overrides; the staged class would change behaviour')
 
+source = ROOT / 'drivers/Adreno650' / (CLASS + '.cpp')
+driver = Path(os.environ.get('ADRENO650_DRIVER', str(ROOT / 'drivers/Adreno650')))
 source = driver / (CLASS + '.cpp')
 header = driver / 'OriginalAcceleratorABI.h'
 for path in (source, header):
@@ -88,6 +158,8 @@ if not cxx_record.is_file():
     sys.exit(f'missing XNU build record: {cxx_record}; run the kernel recipe first')
 recipe = json.loads(cxx_record.read_text().strip().rstrip(','))
 
+out = ROOT / 'build/adreno740-accelerator'
+target_archive = ROOT / 'build/adreno740/libAdreno740.a'
 out.mkdir(parents=True, exist_ok=True)
 
 # 1. compile the accelerator, with the local base-ABI header on the include path.
@@ -117,14 +189,11 @@ if result.returncode:
     sys.exit(str(source) + ':\n' + result.stderr[-2500:])
 
 # 2. the three original-base imports this object leaves undefined.
-undefined = []
-for line in subprocess.run(NM + ['-u', obj], capture_output=True, text=True, check=True).stdout.splitlines():
-    for field in line.split():
-        if field.startswith('__ZN%d%s' % (len(BASE_CLASS), BASE_CLASS)):
-            undefined.append(field)
-undefined = sorted(set(undefined))
+staged = MachO(obj.read_bytes())
+undefined = staged.undefined_base_imports()
 if len(undefined) != 3:
-    sys.exit('expected three %s imports, found %d: %s' % (BASE_CLASS, len(undefined), ', '.join(undefined)))
+    sys.exit('expected three %s imports, found %d: %s' % (BASE_CLASS, len(undefined), ', '.join(sorted(undefined))))
+undefined = sorted(undefined)
 
 # Sort them the way the audit plan names them: constructor alias, destructor, metaclass.
 constructors = [s for s in undefined if 'C2E' in s or 'C1E' in s]
@@ -152,10 +221,11 @@ if result.returncode:
 
 # 4. stage the class's static initializer out of __mod_init_func and globalize it.
 late = out / (CLASS + '.late.o')
-shutil.copyfile(obj, late)
-subprocess.run(OBJCOPY + ['--remove-section=__DATA,__mod_init_func',
-                          '--globalize-symbol=__GLOBAL__sub_I_%s.cpp' % CLASS,
-                          str(late)], check=True)
+staged.drop_section('__DATA', '__mod_init_func')
+initializer = '__GLOBAL__sub_I_%s.cpp' % CLASS
+if not staged.globalize(initializer):
+    sys.exit('no %s in the object to globalize' % initializer)
+late.write_bytes(bytes(staged.data))
 
 # 5. archive, then append into the linked archive when the Adreno650 recipe has already run.
 archive = out / 'libAdreno740Accelerator.late.a'

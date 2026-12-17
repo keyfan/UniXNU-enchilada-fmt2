@@ -140,12 +140,19 @@ print('PASS: %d NativeAdreno a650 objects archived' % len(objects))
 # counted here, or the audit would demand a second copy of each image.
 BOARD_SUPPLIED = ('_native_adreno_firmware_image', '_native_adreno_firmware_image_size',
                   '_native_adreno_sqe_firmware_image', '_native_adreno_sqe_firmware_image_size')
+# The publish entry calls the staged accelerator through three weak names, and that class is compiled by
+# scripts/build-adreno650-accelerator.py, which appends into this same archive after this audit: its undefined
+# names belong to com.apple.iokit.IOGPUFamily, not to this component. They are expected here, and the recipe
+# below refuses to skip.
+STAGED_ACCELERATOR = ('__GLOBAL__sub_I_NativeAdrenoAccelerator.cpp',
+                      '_native_adreno_accelerator_allocate', '_native_adreno_accelerator_instance_size')
 nm = subprocess.run(NM + ['-gP', archive], capture_output=True, text=True, check=True).stdout.splitlines()
 defined = {f.split()[0] for f in nm if len(f.split()) > 1 and f.split()[1] in 'TSDBC'}
 undefined = {f.split()[0] for f in nm if len(f.split()) > 1 and f.split()[1] == 'U'}
 pattern = r'NativeAdreno|native_adreno|ArmSmmu4K|AdrenoPM4|AdrenoHfi|AdrenoFirmware'
 missing_symbols = sorted(s for s in undefined - defined
-                         if re.search(pattern, s) and s not in BOARD_SUPPLIED)
+                         if re.search(pattern, s) and s not in BOARD_SUPPLIED
+                         and s not in STAGED_ACCELERATOR)
 if missing_symbols:
     sys.exit('NativeAdreno symbols used but not built here: ' + ', '.join(missing_symbols))
 print('board-supplied: ' + ', '.join(BOARD_SUPPLIED))
