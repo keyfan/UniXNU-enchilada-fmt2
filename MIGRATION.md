@@ -299,8 +299,8 @@ mutations of the workflow fail it (`work/tmp/workflow_negatives.py`): a checker
 spelled out by hand, every invocation replaced, the pre stage dropped, the pre
 stage moved after the defconfig, and the post stage moved before it.
 
-Measured on this host: eighty checks in the table, `all-checks False` over the
-eighty rows the wrapper runs while `check-publishing.py` is red (the device
+Measured on this host: eighty-one checks in the table, `all-checks False` over the
+eighty-one rows the wrapper runs while `check-publishing.py` is red (the device
 checkout carries commits `devices.toml` does not publish yet), and a workflow
 whose hand-written `python scripts/...` lines are the two firmware generators and
 the board test runner — every other step delegates to `scripts/run-checks.py`.
