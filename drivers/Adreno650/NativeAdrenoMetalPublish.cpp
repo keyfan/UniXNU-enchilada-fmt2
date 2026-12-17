@@ -56,11 +56,10 @@ extern "C" int native_adreno_publish_metal(void)
         native_adreno_metal_publish_status = kIOReturnUnsupported;
         return native_adreno_metal_publish_status;
     }
+    /* On a prelinked iOS kernel the family is already inside the kernelcache and the load call
+     * answers "already loaded" or "not a kext on disk"; the parent class is what decides, so the
+     * load result is recorded and not required. */
     native_adreno_metal_publish_kext = OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
-    if (native_adreno_metal_publish_kext) {
-        native_adreno_metal_publish_status = native_adreno_metal_publish_kext;
-        return native_adreno_metal_publish_status;
-    }
     const OSSymbol *name = OSSymbol::withCString("IOAcceleratorES");
     const OSMetaClass *parent = name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
     OSSafeReleaseNULL(name);
