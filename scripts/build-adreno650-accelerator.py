@@ -205,16 +205,18 @@ bindings = [(constructors[0], plan['protected_compatible_constructor_aliases'][0
             (destructors[0], plan['nondeleting_destructor']),
             (metaclasses[0], plan['metaclass'])]
 
-# 3. an assembly stub per import: a branch to the audited original address. The kernel is linked at a
-# fixed slide, so these are in branch range (the prelink step resolves them; there is no veneer).
+# 3. an assembly definition per import: the audited original address is an absolute symbol, so the
+# link binds every call and the metaclass reference to it. (A word-sized `b` could not encode the
+# 600 MiB hop from __TEXT_EXEC; ld64 adds the branch island itself when the branch is out of range.)
+triple = next((command[i + 1] for i, value in enumerate(command) if value == '-target' and i + 1 < len(command)), None)
+if not triple:
+    sys.exit('the XNU compile record names no -target triple to assemble original-bindings.S for')
 assembly = out / 'original-bindings.S'
-lines = ['\t.section __TEXT,__text,regular,pure_instructions', '\t.p2align 2']
-for symbol, address in bindings:
-    lines += ['\t.globl %s' % symbol, '%s:' % symbol, '\tb %s' % address, '']
-assembly.write_text('\n'.join(lines))
+assembly.write_text(''.join('\t.globl %s\n\t.set %s, %s\n' % (symbol, symbol, address)
+                            for symbol, address in bindings))
 
 bindings_obj = out / 'original-bindings.o'
-result = subprocess.run(command[:1] + ['-c', str(assembly), '-o', str(bindings_obj)],
+result = subprocess.run(command[:1] + ['-target', triple, '-c', str(assembly), '-o', str(bindings_obj)],
                         cwd=recipe['directory'], capture_output=True, text=True)
 if result.returncode:
     sys.exit('original-bindings.S:\n' + result.stderr[-2500:])
