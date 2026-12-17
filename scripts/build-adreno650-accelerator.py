@@ -208,15 +208,30 @@ bindings = [(constructors[0], plan['protected_compatible_constructor_aliases'][0
 # 3. an assembly definition per import: the audited original address is an absolute symbol, so the
 # link binds every call and the metaclass reference to it. (A word-sized `b` could not encode the
 # 600 MiB hop from __TEXT_EXEC; ld64 adds the branch island itself when the branch is out of range.)
-triple = next((command[i + 1] for i, value in enumerate(command) if value == '-target' and i + 1 < len(command)), None)
-if not triple:
-    sys.exit('the XNU compile record names no -target triple to assemble original-bindings.S for')
 assembly = out / 'original-bindings.S'
 assembly.write_text(''.join('\t.globl %s\n\t.set %s, %s\n' % (symbol, symbol, address)
                             for symbol, address in bindings))
 
+# The record reaches the kernel target through its own flags; carry the ones that pick the
+# architecture, the SDK and the deployment, because a bare clang would assemble for the host.
+CARRIED = ('-arch', '-isysroot', '-miphoneos-version-min', '-mios-simulator-version-min', '-target', '--target')
+target = []
+index = 0
+while index < len(command):
+    value = command[index]
+    if value in CARRIED and index + 1 < len(command):
+        target += [value, command[index + 1]]
+        index += 2
+    elif value.startswith(('-target=', '--target=')):
+        target.append(value)
+        index += 1
+    else:
+        index += 1
+if not target:
+    target = ['-target', 'arm64-apple-ios17.0']
+
 bindings_obj = out / 'original-bindings.o'
-result = subprocess.run(command[:1] + ['-target', triple, '-c', str(assembly), '-o', str(bindings_obj)],
+result = subprocess.run(command[:1] + target + ['-c', str(assembly), '-o', str(bindings_obj)],
                         cwd=recipe['directory'], capture_output=True, text=True)
 if result.returncode:
     sys.exit('original-bindings.S:\n' + result.stderr[-2500:])
